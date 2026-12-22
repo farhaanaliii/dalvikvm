@@ -50,10 +50,9 @@ impl Vm {
         };
 
         let layout = self.layout_for(class_name);
-        if let Some(layout) = layout.filter(|l| !l.name_slots.is_empty()) {
-            if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(id) {
-                fields.attach_layout(layout, layout.num_slots);
-            }
+        if let Some(layout) = layout.filter(|l| !l.name_slots.is_empty())
+            && let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(id) {
+            fields.attach_layout(layout, layout.num_slots);
         }
     }
 
@@ -85,10 +84,9 @@ impl Vm {
 
             for dex in &self.dex_files {
                 if let Some(def) = dex.find_class(&current) {
-                    if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff {
-                        if let Some(sname) = dex.get_type_name(def.superclass_idx) {
-                            superclass_name = Some(sname.to_string());
-                        }
+                    if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff
+                        && let Some(sname) = dex.get_type_name(def.superclass_idx) {
+                        superclass_name = Some(sname.to_string());
                     }
 
                     break;
@@ -131,10 +129,9 @@ impl Vm {
             let mut declared_fields = Vec::new();
             for dex in &self.dex_files {
                 if let Some(def) = dex.find_class(&current) {
-                    if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff {
-                        if let Some(sname) = dex.get_type_name(def.superclass_idx) {
-                            superclass_name = Some(sname.to_string());
-                        }
+                    if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff
+                        && let Some(sname) = dex.get_type_name(def.superclass_idx) {
+                        superclass_name = Some(sname.to_string());
                     }
                     for f in &def.instance_fields {
                         if let Some((_, ftype, name)) = dex.get_field(f.field_idx) {
@@ -168,20 +165,18 @@ impl Vm {
             let mut ref_mask: Vec<u64> = Vec::new();
             let mut current_slot = 0u32;
 
-            if let Some(sname) = &superclass_name {
-                if sname != "Ljava/lang/Object;" {
-                    if let Some(super_map) = self.class_field_layouts.get(sname) {
-                        slot_map = super_map.clone();
-                    }
-                    if let Some(super_names) = self.class_slot_names.get(sname) {
-                        slot_names = super_names.clone();
-                    }
-                    if let Some(super_layout) = self.class_layouts.get(sname) {
-                        ref_mask = super_layout.ref_mask.clone();
-                    }
-                    if let Some(&super_count) = self.class_instance_field_counts.get(sname) {
-                        current_slot = super_count as u32;
-                    }
+            if let Some(sname) = &superclass_name && sname != "Ljava/lang/Object;" {
+                if let Some(super_map) = self.class_field_layouts.get(sname) {
+                    slot_map = super_map.clone();
+                }
+                if let Some(super_names) = self.class_slot_names.get(sname) {
+                    slot_names = super_names.clone();
+                }
+                if let Some(super_layout) = self.class_layouts.get(sname) {
+                    ref_mask = super_layout.ref_mask.clone();
+                }
+                if let Some(&super_count) = self.class_instance_field_counts.get(sname) {
+                    current_slot = super_count as u32;
                 }
             }
 
@@ -246,10 +241,9 @@ impl Vm {
                 if let Some(def) = dex.find_class(desc.as_ref()) {
                     class_found = true;
                     for f in &def.static_fields {
-                        if let Some((_, _, name)) = dex.get_field(f.field_idx) {
-                            if name == field_name {
-                                return Some(desc.into_owned());
-                            }
+                        if let Some((_, _, name)) = dex.get_field(f.field_idx)
+                            && name == field_name {
+                            return Some(desc.into_owned());
                         }
                     }
 
@@ -259,10 +253,9 @@ impl Vm {
                         }
                     }
 
-                    if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff {
-                        if let Some(super_name) = dex.get_type_name(def.superclass_idx) {
-                            queue.push_back(Cow::Borrowed(super_name));
-                        }
+                    if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff
+                        && let Some(super_name) = dex.get_type_name(def.superclass_idx) {
+                        queue.push_back(Cow::Borrowed(super_name));
                     }
                     break;
                 }
@@ -310,16 +303,14 @@ impl Vm {
 
     pub fn set_static_field_resolved(&mut self, decl_cls: &str, field_name: &str, val: u64) {
         let key = format!("{}#{}", decl_cls, field_name);
-        if let Some(&slot) = self.static_slot_ids.get(&key) {
-            if let Some(entry) = self.static_slots.get_mut(slot as usize) {
-                *entry = val;
-            }
+        if let Some(&slot) = self.static_slot_ids.get(&key)
+            && let Some(entry) = self.static_slots.get_mut(slot as usize) {
+            *entry = val;
         }
-        if let Some(map) = self.static_fields.get_mut(decl_cls) {
-            if let Some(entry) = map.get_mut(field_name) {
-                *entry = val;
-                return;
-            }
+        if let Some(map) = self.static_fields.get_mut(decl_cls)
+            && let Some(entry) = map.get_mut(field_name) {
+            *entry = val;
+            return;
         }
 
         self.static_fields.entry(decl_cls.to_string()).or_default().insert(field_name.to_string(), val);
