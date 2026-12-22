@@ -7521,8 +7521,7 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
             Some(Err("java.lang.UnsupportedOperationException".to_string()))
         }
 
-        ("java/util/AbstractMap$SimpleEntry", "setValue")
-        | ("java/util/Map$Entry", "setValue") => {
+        ("java/util/Map$Entry", "setValue") => {
             let this_id = ctx.this();
             if this_id == 0 {
                 return Some(Err("java.lang.NullPointerException".to_string()));
@@ -7545,9 +7544,7 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
             Some(Ok(Some(old_val as u64)))
         }
 
-        ("java/util/AbstractMap$SimpleImmutableEntry", crate::vm::METHOD_TO_STRING)
-        | ("java/util/AbstractMap$SimpleEntry", crate::vm::METHOD_TO_STRING)
-        | ("java/util/Map$Entry", crate::vm::METHOD_TO_STRING) => {
+        ("java/util/Map$Entry", crate::vm::METHOD_TO_STRING) => {
             let this_id = ctx.this();
             let (key, value) = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
@@ -7561,9 +7558,7 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
             Some(Ok(Some(ctx.vm.heap.alloc_string(&text) as u64)))
         }
 
-        ("java/util/AbstractMap$SimpleImmutableEntry", crate::vm::METHOD_HASH_CODE)
-        | ("java/util/AbstractMap$SimpleEntry", crate::vm::METHOD_HASH_CODE)
-        | ("java/util/Map$Entry", crate::vm::METHOD_HASH_CODE) => {
+        ("java/util/Map$Entry", crate::vm::METHOD_HASH_CODE) => {
             let this_id = ctx.this();
             let (key, value) = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
@@ -9312,11 +9307,7 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
             Some(Ok(Some(id as u64)))
         }
 
-        ("java/util/ArrayDeque", "descendingIterator")
-        | ("java/util/LinkedList", "descendingIterator")
-        | ("java/util/Deque", "descendingIterator")
-        | ("java/util/TreeSet", "descendingIterator")
-        | ("java/util/concurrent/ConcurrentSkipListSet", "descendingIterator")
+        ("java/util/Deque", "descendingIterator")
         | ("java/util/NavigableSet", "descendingIterator") => {
             let this_id = ctx.this();
             let (target_id, size) = if collection_is_backed(ctx.vm, this_id) {
@@ -9615,9 +9606,7 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
             Some(ctx.ok_void())
         }
 
-        ("java/util/stream/Stream", "parallel")
-        | ("java/util/stream/Stream", "sequential")
-        | ("java/util/stream/BaseStream", "parallel")
+        ("java/util/stream/BaseStream", "parallel")
         | ("java/util/stream/BaseStream", "sequential") => {
             let this_id = ctx.this();
             if ctx.method == "parallel" {
@@ -10047,8 +10036,7 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
             Some(Ok(Some(0)))
         }
 
-        ("java/util/function/Function", "identity")
-        | ("java/util/function/UnaryOperator", "identity") => {
+        ("java/util/function/Function", "identity") => {
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/util/function/Function$Identity;"),
                 fields: crate::hash::InternalMap::default().into(),

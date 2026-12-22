@@ -1,0 +1,15 @@
+entry toString=a=1 hash=96 expectedHash=96
+entry setValue old=1 now=a=2 hash=99
+immutable toString=b=3 hash=97 key=b value=3
+null entry toString=null=null hash=0
+deque descending=c,b,a
+linked descending=c,b,a
+tree descending=c,b,a
+skip descending=c,b,a
+stream parallel before=false
+stream parallel=true sequential=false
+streamOf parallel=true sequential=false
+intStream parallel=true sequential=false
+unary identity=x
+function identity=y
+done

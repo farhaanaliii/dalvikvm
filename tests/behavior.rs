@@ -472,3 +472,8 @@ fn executor_dispatch_behavior() {
 fn lock_dispatch_behavior() {
     check("LockDispatchBehavior");
 }
+
+#[test]
+fn entry_stream_dispatch_behavior() {
+    check("EntryStreamDispatchBehavior");
+}
