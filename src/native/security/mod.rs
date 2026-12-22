@@ -444,9 +444,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/security/cert/Certificate", "getEncoded")
-        | ("java/security/cert/X509Certificate", "getEncoded")
         | ("javax/security/auth/x500/X500Principal", "getEncoded")
-        | ("java/security/interfaces/RSAPublicKey", "getEncoded")
         | ("java/security/PublicKey", "getEncoded") => {
             let this_id = ctx.this();
             let enc_id = match ctx.vm.heap.get(this_id) {
@@ -459,14 +457,12 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(enc_id as u64)))
         }
 
-        ("java/security/cert/Certificate", "getType")
-        | ("java/security/cert/X509Certificate", "getType") => {
+        ("java/security/cert/Certificate", "getType") => {
             let s = ctx.vm.heap.alloc_string("X.509");
             Some(Ok(Some(s as u64)))
         }
 
-        ("java/security/cert/Certificate", "getPublicKey")
-        | ("java/security/cert/X509Certificate", "getPublicKey") => {
+        ("java/security/cert/Certificate", "getPublicKey") => {
             let this_id = ctx.this();
             let pk_id = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
@@ -538,8 +534,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(sn as u64)))
         }
 
-        ("java/security/cert/Certificate", "verify")
-        | ("java/security/cert/X509Certificate", "verify") => {
+        ("java/security/cert/Certificate", "verify") => {
             let this_id = ctx.this();
             let key_id = ctx.arg(1);
             let info = match cert_info_from_object(ctx.vm, this_id) {
@@ -711,8 +706,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(this_id as u64)))
         }
 
-        ("java/security/Principal", "getName")
-        | ("javax/security/auth/x500/X500Principal", "getName") => {
+        ("java/security/Principal", "getName") => {
             let this_id = ctx.this();
             let name_id = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
@@ -724,20 +718,17 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(name_id as u64)))
         }
 
-        ("java/security/interfaces/RSAPublicKey", "getAlgorithm")
-        | ("java/security/PublicKey", "getAlgorithm") => {
+        ("java/security/PublicKey", "getAlgorithm") => {
             let s = ctx.vm.heap.alloc_string("RSA");
             Some(Ok(Some(s as u64)))
         }
 
-        ("java/security/interfaces/RSAPublicKey", "getFormat")
-        | ("java/security/PublicKey", "getFormat") => {
+        ("java/security/PublicKey", "getFormat") => {
             let s = ctx.vm.heap.alloc_string("X.509");
             Some(Ok(Some(s as u64)))
         }
 
-        ("java/security/interfaces/RSAPublicKey", "getModulus")
-        | ("java/security/interfaces/RSAKey", "getModulus")
+        ("java/security/interfaces/RSAKey", "getModulus")
         | ("java/security/PublicKey", "getModulus") => {
             let this_id = ctx.this();
             let enc_id = match ctx.vm.heap.get(this_id) {
@@ -783,8 +774,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(0)))
         }
 
-        ("java/security/interfaces/RSAPublicKey", "getPublicExponent")
-        | ("java/security/PublicKey", "getPublicExponent") => {
+        ("java/security/PublicKey", "getPublicExponent") => {
             let this_id = ctx.this();
             let enc_id = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {

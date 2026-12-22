@@ -1,0 +1,12 @@
+cert type=X.509 encodedLen=745 encodedEq=true sigAlg=SHA256withRSA
+asCert type=X.509 encodedLen=745
+publicKey alg=RSA format=X.509 encodedLen=294
+rsa alg=RSA format=X.509 encodedLen=294 encodedEq=true modulusLarge=true exponent=65537
+rsaKey modulusLarge=true modulusEq=true
+verify self=ok
+verify other ex=SignatureException
+verify asCert=ok
+principal nameHasCn=true nameHasOrg=true encodedAttempted=true
+asPrincipal nameHasCn=true
+subject nonNull=true nameNonNull=true
+done

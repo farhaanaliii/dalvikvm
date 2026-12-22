@@ -512,3 +512,8 @@ fn url_connection_dispatch_behavior() {
 fn reference_dispatch_behavior() {
     check("ReferenceDispatchBehavior");
 }
+
+#[test]
+fn security_dispatch_behavior() {
+    check("SecurityDispatchBehavior");
+}
