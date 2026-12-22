@@ -241,7 +241,7 @@ pub(crate) fn read_stream_byte(vm: &mut Vm, id: u32) -> Result<Option<i32>, Stri
         if let Some(handle) = socket_handle {
             let args = vec![cur];
             return match crate::native::net::read_socket_stream(vm, handle, &args)? {
-                Some(v) if v == 0xffffffff => Ok(Some(-1)),
+                Some(0xffffffff) => Ok(Some(-1)),
                 Some(v) => Ok(Some(v as i32)),
                 None => Err("java.io.IOException: Socket is closed".to_string()),
             };

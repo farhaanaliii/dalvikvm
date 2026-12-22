@@ -2487,7 +2487,7 @@ pub(crate) fn string_index_of<'b>(vm: &mut crate::vm::Vm, _identity: &'b crate::
 
     let target_id = args.get(1).copied().unwrap_or(0);
     let found = match vm.heap.get_string(target_id) {
-        Some(sub) if sub.is_empty() => Some(from_byte),
+        Some("") => Some(from_byte),
         Some(sub) => s[from_byte..].find(sub).map(|i| i + from_byte),
         None => None,
     };
@@ -2516,7 +2516,7 @@ pub(crate) fn string_last_index_of<'b>(vm: &mut crate::vm::Vm, _identity: &'b cr
     };
 
     let found = match vm.heap.get_string(target_id) {
-        Some(sub) if sub.is_empty() => Some(limit_byte.min(s.len())),
+        Some("") => Some(limit_byte.min(s.len())),
         Some(sub) => s[..limit_byte.min(s.len())].rfind(sub),
         None => None,
     };
