@@ -14,11 +14,10 @@ pub fn instantiate_annotation(vm: &mut Vm, ann: &EncodedAnnotation) -> u32 {
     for dex in &vm.dex_files {
         if let Some(def) = dex.find_class(&ann.type_name) {
             for ca in &def.annotations {
-                if ca.type_name.contains("AnnotationDefault") {
-                    if let Some(AnnotationValue::Annotation(def_ann)) = ca.elements.get("value") {
-                        for (k, v) in &def_ann.elements {
-                            combined_elements.insert(k.clone(), v.clone());
-                        }
+                if ca.type_name.contains("AnnotationDefault")
+                    && let Some(AnnotationValue::Annotation(def_ann)) = ca.elements.get("value") {
+                    for (k, v) in &def_ann.elements {
+                        combined_elements.insert(k.clone(), v.clone());
                     }
                 }
             }
@@ -325,15 +324,13 @@ pub fn get_method_annotation(vm: &mut Vm, method_id: u32, ann_class_id: u32) -> 
     for dex in &vm.dex_files {
         if let Some(def) = dex.find_class(&dclass_desc) {
             for m in def.direct_methods.iter().chain(def.virtual_methods.iter()) {
-                if let Some((_, name, _)) = dex.get_method(m.method_idx) {
-                    if name == mname {
-                        if let Some(list) = def.method_annotations.get(&m.method_idx) {
-                            for ann in list {
-                                if normalize_name(&ann.type_name) == norm_req {
-                                    target_ann = Some(ann.clone());
-                                    break;
-                                }
-                            }
+                if let Some((_, name, _)) = dex.get_method(m.method_idx)
+                    && name == mname
+                    && let Some(list) = def.method_annotations.get(&m.method_idx) {
+                    for ann in list {
+                        if normalize_name(&ann.type_name) == norm_req {
+                            target_ann = Some(ann.clone());
+                            break;
                         }
                     }
                 }
@@ -372,14 +369,12 @@ pub fn get_method_annotations_array(vm: &mut Vm, method_id: u32) -> u32 {
     for dex in &vm.dex_files {
         if let Some(def) = dex.find_class(&dclass_desc) {
             for m in def.direct_methods.iter().chain(def.virtual_methods.iter()) {
-                if let Some((_, name, _)) = dex.get_method(m.method_idx) {
-                    if name == mname {
-                        if let Some(list) = def.method_annotations.get(&m.method_idx) {
-                            for ann in list {
-                                if !ann.type_name.starts_with("Ldalvik/annotation/") {
-                                    matching_anns.push(ann.clone());
-                                }
-                            }
+                if let Some((_, name, _)) = dex.get_method(m.method_idx)
+                    && name == mname
+                    && let Some(list) = def.method_annotations.get(&m.method_idx) {
+                    for ann in list {
+                        if !ann.type_name.starts_with("Ldalvik/annotation/") {
+                            matching_anns.push(ann.clone());
                         }
                     }
                 }
@@ -448,19 +443,18 @@ pub fn sig_to_type_name(sig: &str) -> String {
 pub fn get_field_signature(def: &crate::dex::ClassDef, fname: &str) -> Option<String> {
     if let Some(list) = def.field_annotations.get(fname) {
         for ann in list {
-            if ann.type_name == "Ldalvik/annotation/Signature;" {
-                if let Some(AnnotationValue::Array(items)) = ann.elements.get("value") {
-                    let mut s = String::new();
+            if ann.type_name == "Ldalvik/annotation/Signature;"
+                && let Some(AnnotationValue::Array(items)) = ann.elements.get("value") {
+                let mut s = String::new();
 
-                    for item in items {
-                        if let AnnotationValue::String(part) = item {
-                            s.push_str(part);
-                        }
+                for item in items {
+                    if let AnnotationValue::String(part) = item {
+                        s.push_str(part);
                     }
+                }
 
-                    if !s.is_empty() {
-                        return Some(s);
-                    }
+                if !s.is_empty() {
+                    return Some(s);
                 }
             }
         }

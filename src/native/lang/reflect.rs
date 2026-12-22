@@ -98,10 +98,8 @@ fn read_field_val(vm: &mut Vm, obj_id: u32, fname: &str, dclass: &str, mods: u32
                     }
                 }
 
-                if !slot_found {
-                    if let Some(&v) = fields.get(fname) {
-                        low = v;
-                    }
+                if !slot_found && let Some(&v) = fields.get(fname) {
+                    low = v;
                 }
 
                 let high = if slot_found { high_slot } else { fields.get(&format!("{}_high", fname)).copied().unwrap_or(0) };
@@ -448,10 +446,9 @@ fn is_assignable_desc(vm: &Vm, actual: &str, target: &str) -> bool {
         let desc = format!("L{};", cur);
         for dex in &vm.dex_files {
             if let Some(def) = dex.find_class(&desc) {
-                if def.superclass_idx != u32::MAX {
-                    if let Some(super_name) = dex.get_type_name(def.superclass_idx) {
-                        frontier.push(clean_class_name(super_name).to_string());
-                    }
+                if def.superclass_idx != u32::MAX
+                    && let Some(super_name) = dex.get_type_name(def.superclass_idx) {
+                    frontier.push(clean_class_name(super_name).to_string());
                 }
 
                 for &iface_idx in &def.interfaces {
@@ -1387,10 +1384,9 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
 
         ("java/lang/reflect/Type", "getTypeName") => {
             let this_id = ctx.this();
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                if let Some(&tn_id) = fields.get("typeName") {
-                    return Some(ctx.ok_val(tn_id as u64));
-                }
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id)
+                && let Some(&tn_id) = fields.get("typeName") {
+                return Some(ctx.ok_val(tn_id as u64));
             }
 
             if let Some(DalvikObject::Class(desc)) = ctx.vm.heap.get(this_id) {
@@ -1410,10 +1406,9 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
 
         ("java/lang/reflect/ParameterizedType", crate::vm::METHOD_TO_STRING) => {
             let this_id = ctx.this();
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                if let Some(&tn_id) = fields.get("typeName") {
-                    return Some(ctx.ok_val(tn_id as u64));
-                }
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id)
+                && let Some(&tn_id) = fields.get("typeName") {
+                return Some(ctx.ok_val(tn_id as u64));
             }
 
             let id = ctx.vm.heap.alloc_string("");

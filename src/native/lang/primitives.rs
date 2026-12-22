@@ -766,10 +766,9 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             let bits = (low as u64) | ((high as u64) << 32);
             let cache_key = ("Ljava/lang/Long;", bits);
 
-            if (-128..=127).contains(&(bits as i64)) {
-                if let Some(&cached) = ctx.vm.heap.valueof_cache.get(&cache_key) {
-                    return Some(ctx.ok_val(cached as u64));
-                }
+            if (-128..=127).contains(&(bits as i64))
+                && let Some(&cached) = ctx.vm.heap.valueof_cache.get(&cache_key) {
+                return Some(ctx.ok_val(cached as u64));
             }
 
             let fields = InstanceFields::wrapper(low, Some(high));
@@ -930,10 +929,8 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             let cacheable = s_val <= 127 || s_val >= 65408;
             let cache_key = ("Ljava/lang/Short;", s_val as u64);
 
-            if cacheable {
-                if let Some(&cached) = ctx.vm.heap.valueof_cache.get(&cache_key) {
-                    return Some(ctx.ok_val(cached as u64));
-                }
+            if cacheable && let Some(&cached) = ctx.vm.heap.valueof_cache.get(&cache_key) {
+                return Some(ctx.ok_val(cached as u64));
             }
 
             let fields = InstanceFields::wrapper(s_val, None);
@@ -1518,10 +1515,8 @@ pub(crate) fn integer_int_value<'b>(vm: &mut crate::vm::Vm, _identity: &'b crate
 pub(crate) fn wrapper_value_of(vm: &mut Vm, class: &'static str, low: u32, high: Option<u32>, cacheable: bool) -> Result<Option<u64>, String> {
     let bits = (low as u64) | ((high.unwrap_or(0) as u64) << 32);
     let cache_key = (class, bits);
-    if cacheable {
-        if let Some(&cached) = vm.heap.valueof_cache.get(&cache_key) {
-            return Ok(Some(cached as u64));
-        }
+    if cacheable && let Some(&cached) = vm.heap.valueof_cache.get(&cache_key) {
+        return Ok(Some(cached as u64));
     }
 
     let id = vm.heap.alloc(DalvikObject::Instance {
