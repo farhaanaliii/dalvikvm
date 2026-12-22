@@ -1,0 +1,32 @@
+named host=myhost addr=1.2.3.4 bytes=[1, 2, 3, 4] string=myhost/1.2.3.4 hash=16909060 class=Inet4Address
+equals same=true other=false null=false text=false hashEq=true unnamed=/1.2.3.4
+byName4=192.168.1.10 host=192.168.1.10 canonicalNonNull=true class=Inet4Address
+all4 len=1 first=10.0.0.7
+loop4=127.0.0.1 isLoop=true
+loop6 addr=0:0:0:0:0:0:0:1 hostNonNull=true canonicalNonNull=true bytesLen=16 last=1 class=Inet6Address stringNonNull=true
+named6 host=v6host addr=2001:db8:0:0:0:0:0:1 string=v6host/2001:db8:0:0:0:0:0:1 hashNonZero=true
+equals6 same=true loop=false hashEq=true
+all6 len=1 first=0:0:0:0:0:0:0:1
+loopVia6=127.0.0.1 class=Inet4Address
+flags any=true,false,false,false,false,false,false,false,false,false
+flags loop=false,true,false,false,false,false,false,false,false,false
+flags link=false,false,true,false,false,false,false,false,false,false
+flags site=false,false,false,true,false,false,false,false,false,false
+flags mcLink=false,false,false,false,true,false,true,false,false,false
+flags mcSite=false,false,false,false,true,false,false,true,false,false
+flags mcOrg=false,false,false,false,true,false,false,false,true,false
+flags mcGlobal=false,false,false,false,true,false,false,false,false,true
+flags plain=false,false,false,false,false,false,false,false,false,false
+flags6 any=true,false,false,false,false,false,false,false,false,false
+flags6 loop=false,true,false,false,false,false,false,false,false,false
+flags6 link=false,false,true,false,false,false,false,false,false,false
+flags6 site=false,false,false,true,false,false,false,false,false,false
+flags6 mcNode=false,false,false,false,true,true,false,false,false,false
+flags6 mcLink=false,false,false,false,true,false,true,false,false,false
+flags6 mcSite=false,false,false,false,true,false,false,true,false,false
+flags6 mcOrg=false,false,false,false,true,false,false,false,true,false
+flags6 mcGlobal=false,false,false,false,true,false,false,false,false,true
+flags6 plain=false,false,false,false,false,false,false,false,false,false
+localHost4 attempted=true
+localHost6 attempted=true
+done

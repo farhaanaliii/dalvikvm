@@ -497,3 +497,8 @@ fn collection_map_to_string_behavior() {
 fn map_clear_dispatch_behavior() {
     check("MapClearDispatchBehavior");
 }
+
+#[test]
+fn inet_address_dispatch_behavior() {
+    check("InetAddressDispatchBehavior");
+}

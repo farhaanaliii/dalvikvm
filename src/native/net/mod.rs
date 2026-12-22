@@ -1996,9 +1996,7 @@ fn close_socket_object(vm: &mut Vm, this_id: u32) {
 pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
     let clean = crate::native::common::clean_class_name(ctx.class);
     match (clean, ctx.method) {
-        ("java/net/InetAddress", "getByName")
-        | ("java/net/Inet4Address", "getByName")
-        | ("java/net/Inet6Address", "getByName") => {
+        ("java/net/InetAddress", "getByName") => {
             let host = if ctx.arg(0) == 0 { String::new() } else { ctx.string_arg(0) };
             let ip = match resolve_host(&host) {
                 Ok(ips) => ips[0],
@@ -2009,9 +2007,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(id as u64))
         }
 
-        ("java/net/InetAddress", "getAllByName")
-        | ("java/net/Inet4Address", "getAllByName")
-        | ("java/net/Inet6Address", "getAllByName") => {
+        ("java/net/InetAddress", "getAllByName") => {
             let host = if ctx.arg(0) == 0 { String::new() } else { ctx.string_arg(0) };
             let ips = match resolve_host(&host) {
                 Ok(ips) => ips,
@@ -2027,9 +2023,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(arr_id as u64))
         }
 
-        ("java/net/InetAddress", "getByAddress")
-        | ("java/net/Inet4Address", "getByAddress")
-        | ("java/net/Inet6Address", "getByAddress") => {
+        ("java/net/InetAddress", "getByAddress") => {
             let (host, addr_id) = if ctx.args.len() > 1 {
                 (ctx.string_arg(0), ctx.arg(1))
             } else {
@@ -2056,16 +2050,12 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(id as u64))
         }
 
-        ("java/net/InetAddress", "getLoopbackAddress")
-        | ("java/net/Inet4Address", "getLoopbackAddress")
-        | ("java/net/Inet6Address", "getLoopbackAddress") => {
+        ("java/net/InetAddress", "getLoopbackAddress") => {
             let id = alloc_inet_address(ctx.vm, "localhost", IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)));
             Some(ctx.ok_val(id as u64))
         }
 
-        ("java/net/InetAddress", "getLocalHost")
-        | ("java/net/Inet4Address", "getLocalHost")
-        | ("java/net/Inet6Address", "getLocalHost") => {
+        ("java/net/InetAddress", "getLocalHost") => {
             let hostname = std::env::var("HOSTNAME").ok().map(|h| h.trim().to_string()).filter(|h| !h.is_empty())
                 .or_else(|| std::fs::read_to_string("/etc/hostname").ok().map(|h| h.trim().to_string()).filter(|h| !h.is_empty()));
             let hostname = match hostname {
@@ -2080,9 +2070,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(id as u64))
         }
 
-        ("java/net/InetAddress", "getHostAddress")
-        | ("java/net/Inet4Address", "getHostAddress")
-        | ("java/net/Inet6Address", "getHostAddress") => {
+        ("java/net/InetAddress", "getHostAddress") => {
             let this_id = ctx.this();
             match inet_ip(ctx, this_id) {
                 Some(ip) => {
@@ -2094,11 +2082,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/net/InetAddress", "getHostName")
-        | ("java/net/InetAddress", "getCanonicalHostName")
-        | ("java/net/Inet4Address", "getHostName")
-        | ("java/net/Inet6Address", "getHostName")
-        | ("java/net/Inet4Address", "getCanonicalHostName")
-        | ("java/net/Inet6Address", "getCanonicalHostName") => {
+        | ("java/net/InetAddress", "getCanonicalHostName") => {
             let this_id = ctx.this();
             let host_id = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => fields.get("hostName").copied().unwrap_or(0),
@@ -2116,9 +2100,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             }
         }
 
-        ("java/net/InetAddress", "getAddress")
-        | ("java/net/Inet4Address", "getAddress")
-        | ("java/net/Inet6Address", "getAddress") => {
+        ("java/net/InetAddress", "getAddress") => {
             let this_id = ctx.this();
             let addr_id = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => fields.get("address").copied().unwrap_or(0),
@@ -2137,35 +2119,15 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/net/InetAddress", "isAnyLocalAddress")
-        | ("java/net/Inet4Address", "isAnyLocalAddress")
-        | ("java/net/Inet6Address", "isAnyLocalAddress")
         | ("java/net/InetAddress", "isLoopbackAddress")
-        | ("java/net/Inet4Address", "isLoopbackAddress")
-        | ("java/net/Inet6Address", "isLoopbackAddress")
         | ("java/net/InetAddress", "isLinkLocalAddress")
-        | ("java/net/Inet4Address", "isLinkLocalAddress")
-        | ("java/net/Inet6Address", "isLinkLocalAddress")
         | ("java/net/InetAddress", "isSiteLocalAddress")
-        | ("java/net/Inet4Address", "isSiteLocalAddress")
-        | ("java/net/Inet6Address", "isSiteLocalAddress")
         | ("java/net/InetAddress", "isMulticastAddress")
-        | ("java/net/Inet4Address", "isMulticastAddress")
-        | ("java/net/Inet6Address", "isMulticastAddress")
         | ("java/net/InetAddress", "isMCNodeLocal")
-        | ("java/net/Inet4Address", "isMCNodeLocal")
-        | ("java/net/Inet6Address", "isMCNodeLocal")
         | ("java/net/InetAddress", "isMCLinkLocal")
-        | ("java/net/Inet4Address", "isMCLinkLocal")
-        | ("java/net/Inet6Address", "isMCLinkLocal")
         | ("java/net/InetAddress", "isMCSiteLocal")
-        | ("java/net/Inet4Address", "isMCSiteLocal")
-        | ("java/net/Inet6Address", "isMCSiteLocal")
         | ("java/net/InetAddress", "isMCOrgLocal")
-        | ("java/net/Inet4Address", "isMCOrgLocal")
-        | ("java/net/Inet6Address", "isMCOrgLocal")
-        | ("java/net/InetAddress", "isMCGlobal")
-        | ("java/net/Inet4Address", "isMCGlobal")
-        | ("java/net/Inet6Address", "isMCGlobal") => {
+        | ("java/net/InetAddress", "isMCGlobal") => {
             let this_id = ctx.this();
             let result = match inet_ip(ctx, this_id) {
                 Some(ip) => inet_check(ip, ctx.method),
@@ -2174,9 +2136,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_bool(result))
         }
 
-        ("java/net/InetAddress", crate::vm::METHOD_TO_STRING)
-        | ("java/net/Inet4Address", crate::vm::METHOD_TO_STRING)
-        | ("java/net/Inet6Address", crate::vm::METHOD_TO_STRING) => {
+        ("java/net/InetAddress", crate::vm::METHOD_TO_STRING) => {
             let this_id = ctx.this();
             let h = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
@@ -2191,9 +2151,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(id as u64))
         }
 
-        ("java/net/InetAddress", crate::vm::METHOD_EQUALS)
-        | ("java/net/Inet4Address", crate::vm::METHOD_EQUALS)
-        | ("java/net/Inet6Address", crate::vm::METHOD_EQUALS) => {
+        ("java/net/InetAddress", crate::vm::METHOD_EQUALS) => {
             let this_id = ctx.this();
             let other_id = ctx.arg(1);
             if this_id == other_id {
@@ -2214,9 +2172,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_bool(ip1.is_some() && ip1 == ip2))
         }
 
-        ("java/net/InetAddress", crate::vm::METHOD_HASH_CODE)
-        | ("java/net/Inet4Address", crate::vm::METHOD_HASH_CODE)
-        | ("java/net/Inet6Address", crate::vm::METHOD_HASH_CODE) => {
+        ("java/net/InetAddress", crate::vm::METHOD_HASH_CODE) => {
             let this_id = ctx.this();
             let h = match inet_ip(ctx, this_id) {
                 Some(IpAddr::V4(v4)) => u32::from(v4),
