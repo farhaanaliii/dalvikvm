@@ -334,7 +334,7 @@ impl Vm {
             }
         }
 
-        let recent_budget = (self.effective_max_heap_bytes() / 8).min(8 * 1024 * 1024).max(64 * 1024);
+        let recent_budget = (self.effective_max_heap_bytes() / 8).clamp(64 * 1024, 8 * 1024 * 1024);
         let mut recent_bytes = 0usize;
         for back in 1..=self.heap.recent.len() {
             let id = self.heap.recent[(self.heap.recent_idx + self.heap.recent.len() - back) % self.heap.recent.len()];

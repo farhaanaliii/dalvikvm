@@ -208,7 +208,7 @@ impl Vm {
         eprintln!("  Top Opcodes:");
 
         let mut sorted_ops: Vec<(usize, u64)> = self.profiler.opcode_counts.iter().copied().enumerate().filter(|(_, c)| *c > 0).collect();
-        sorted_ops.sort_by(|a, b| b.1.cmp(&a.1));
+        sorted_ops.sort_by_key(|a| std::cmp::Reverse(a.1));
         for (op_byte, count) in sorted_ops.iter().take(15) {
             let op_name = crate::opcode::Opcode::from_u8(*op_byte as u8).map(|o| format!("{:?}", o)).unwrap_or_else(|| format!("0x{:02x}", op_byte));
             let pct = (*count as f64 / self.profiler.instruction_count.max(1) as f64) * 100.0;
