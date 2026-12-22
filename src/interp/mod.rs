@@ -493,12 +493,10 @@ fn execute_method_internal<const PROFILING: bool>(
                         if !ok {
                             let target_type = dex.get_type_name(insn.index).unwrap_or("");
                             let message = format!("cannot be cast to {}", clean_class_name(target_type).replace('/', "."));
-                            match throw_new_exception(vm, dex, &mut frame, pre, pre.insn_pcs[insn_idx] as usize, "Ljava/lang/ClassCastException;", &message) {
-                                Ok(next_idx) => {
-                                    insn_idx = next_idx;
-                                    continue;
-                                }
-                                Err(e) => return Err(e),
+                            {
+                                let next_idx = throw_new_exception(vm, dex, &mut frame, pre, pre.insn_pcs[insn_idx] as usize, "Ljava/lang/ClassCastException;", &message)?;
+                                insn_idx = next_idx;
+                                continue;
                             }
                         }
                     }
@@ -631,12 +629,10 @@ fn execute_method_internal<const PROFILING: bool>(
 
                 Opcode::FillArrayData => fill_array_data_cold(vm, &frame, pre, insn_idx, insn),
 
-                Opcode::Throw => match throw_cold(vm, dex, &frame, pre, insn_idx, insn) {
-                    Ok(idx) => {
-                        insn_idx = idx;
-                        continue;
-                    }
-                    Err(e) => return Err(e),
+                Opcode::Throw => {
+                    let idx = throw_cold(vm, dex, &frame, pre, insn_idx, insn)?;
+                    insn_idx = idx;
+                    continue;
                 },
 
                 Opcode::Goto | Opcode::Goto16 | Opcode::Goto32 => {

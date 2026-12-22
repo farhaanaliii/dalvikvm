@@ -183,14 +183,13 @@ fn parse_size(s: &str) -> Option<usize> {
         return None;
     }
 
-    let (num_part, unit) = if let Some(last) = s.chars().last() {
+    let (num_part, unit) = {
+        let last = s.chars().last()?;
         if last.is_alphabetic() {
             (&s[..s.len() - 1], last.to_ascii_lowercase())
         } else {
             (s, 'b')
         }
-    } else {
-        return None;
     };
 
     let base: usize = num_part.parse().ok()?;
