@@ -2,7 +2,7 @@ use base64::prelude::*;
 
 use crate::vm::{ArrayData, DalvikObject};
 
-use super::super::common::{to_i8_vec, to_u8_vec};
+use super::super::common::{field_u32, set_field, to_i8_vec, to_u8_vec};
 use super::super::call::NativeCall;
 
 fn codec_flags(ctx: &NativeCall) -> (bool, bool, bool) {
@@ -166,11 +166,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
 
         ("java/util/logging/Logger", "log") => {
             let level_id = ctx.arg(1);
-            let level_val = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(level_id) {
-                fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0)
-            } else {
-                0
-            };
+            let level_val = field_u32(ctx.vm, level_id, crate::vm::FIELD_VALUE);
 
             if level_val >= 900 {
                 let name = match ctx.vm.heap.get(ctx.this()) {
@@ -421,9 +417,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             };
 
             if token_id != 0 {
-                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                    fields.insert(crate::vm::FIELD_POS.to_string(), (pos + 1) as u32);
-                }
+                set_field(ctx.vm, this_id, crate::vm::FIELD_POS, (pos + 1) as u32);
             }
 
             Some(Ok(Some(token_id as u64)))

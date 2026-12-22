@@ -3,6 +3,7 @@ use crate::native::bodies::{check_receiver, ATOMIC_REFERENCE_RECEIVERS};
 use crate::vm::{CollKind, ConditionOutcome, DalvikObject};
 
 use super::super::call::NativeCall;
+use super::super::common::{field_u32, set_field};
 
 fn lock_receiver(ctx: &NativeCall) -> Result<u32, String> {
     let this_id = ctx.this();
@@ -78,9 +79,7 @@ fn executor_is_shutdown(ctx: &NativeCall) -> bool {
 
 fn executor_mark_shutdown(ctx: &mut NativeCall) {
     let this_id = ctx.this();
-    if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-        fields.insert(crate::vm::FIELD_SHUTDOWN.to_string(), 1);
-    }
+    set_field(ctx.vm, this_id, crate::vm::FIELD_SHUTDOWN, 1);
 }
 
 pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
@@ -150,9 +149,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         ("java/util/concurrent/Semaphore", "<init>") => {
             let this_id = ctx.this();
             let permits = if ctx.args.len() > 1 { ctx.arg_i32(1) } else { 0 };
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert(crate::vm::FIELD_PERMITS.to_string(), permits as u32);
-            }
+            set_field(ctx.vm, this_id, crate::vm::FIELD_PERMITS, permits as u32);
 
             Some(Ok(None))
         }
@@ -184,9 +181,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 return Some(Err("java.lang.InterruptedException".to_string()));
             }
 
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert(crate::vm::FIELD_PERMITS.to_string(), (permits - requested) as u32);
-            }
+            set_field(ctx.vm, this_id, crate::vm::FIELD_PERMITS, (permits - requested) as u32);
 
             if ctx.method == "tryAcquire" {
                 Some(ctx.ok_bool(true))
@@ -212,10 +207,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
 
         ("java/util/concurrent/Semaphore", "availablePermits") => {
             let this_id = ctx.this();
-            let permits = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_PERMITS).copied().unwrap_or(0),
-                _ => 0,
-            };
+            let permits = field_u32(ctx.vm, this_id, crate::vm::FIELD_PERMITS);
 
             Some(Ok(Some(permits as u64)))
         }
@@ -241,9 +233,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 return Some(Err("java.lang.IllegalArgumentException".to_string()));
             }
 
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert(crate::vm::FIELD_CAPACITY.to_string(), capacity as u32);
-            }
+            set_field(ctx.vm, this_id, crate::vm::FIELD_CAPACITY, capacity as u32);
 
             if ctx.args.len() > 3 {
                 let collection_id = ctx.arg(3);
@@ -352,9 +342,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         ("java/util/concurrent/atomic/AtomicInteger", "<init>") => {
             let this_id = ctx.this();
             let initial = if ctx.args.len() > 1 { ctx.arg_i32(1) as u32 } else { 0 };
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert(crate::vm::FIELD_VALUE.to_string(), initial);
-            }
+            set_field(ctx.vm, this_id, crate::vm::FIELD_VALUE, initial);
 
             Some(Ok(None))
         }
@@ -363,10 +351,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         | ("java/util/concurrent/atomic/AtomicInteger", "intValue")
         | ("java/util/concurrent/atomic/AtomicInteger", "longValue") => {
             let this_id = ctx.this();
-            let val = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0),
-                _ => 0,
-            };
+            let val = field_u32(ctx.vm, this_id, crate::vm::FIELD_VALUE);
 
             Some(Ok(Some(val as i32 as i64 as u64)))
         }
@@ -375,9 +360,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         | ("java/util/concurrent/atomic/AtomicInteger", "lazySet") => {
             let this_id = ctx.this();
             let val = ctx.arg_i32(1) as u32;
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert(crate::vm::FIELD_VALUE.to_string(), val);
-            }
+            set_field(ctx.vm, this_id, crate::vm::FIELD_VALUE, val);
 
             Some(Ok(None))
         }
@@ -506,19 +489,14 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         ("java/util/concurrent/atomic/AtomicBoolean", "<init>") => {
             let this_id = ctx.this();
             let initial = if ctx.args.len() > 1 && ctx.arg(1) != 0 { 1 } else { 0 };
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert(crate::vm::FIELD_VALUE.to_string(), initial);
-            }
+            set_field(ctx.vm, this_id, crate::vm::FIELD_VALUE, initial);
 
             Some(Ok(None))
         }
 
         ("java/util/concurrent/atomic/AtomicBoolean", crate::vm::METHOD_GET) => {
             let this_id = ctx.this();
-            let val = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0),
-                _ => 0,
-            };
+            let val = field_u32(ctx.vm, this_id, crate::vm::FIELD_VALUE);
 
             Some(Ok(Some(if val != 0 { 1 } else { 0 })))
         }
@@ -527,9 +505,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         | ("java/util/concurrent/atomic/AtomicBoolean", "lazySet") => {
             let this_id = ctx.this();
             let val = if ctx.arg(1) != 0 { 1 } else { 0 };
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert(crate::vm::FIELD_VALUE.to_string(), val);
-            }
+            set_field(ctx.vm, this_id, crate::vm::FIELD_VALUE, val);
 
             Some(Ok(None))
         }
@@ -743,9 +719,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         ("java/util/concurrent/atomic/AtomicReference", "<init>") => {
             let this_id = ctx.this();
             let initial = if ctx.args.len() > 1 { ctx.arg(1) } else { 0 };
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert(crate::vm::FIELD_VALUE.to_string(), initial);
-            }
+            set_field(ctx.vm, this_id, crate::vm::FIELD_VALUE, initial);
 
             Some(Ok(None))
         }
@@ -756,9 +730,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         | ("java/util/concurrent/atomic/AtomicReference", "lazySet") => {
             let this_id = ctx.this();
             let val_id = ctx.arg(1);
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert(crate::vm::FIELD_VALUE.to_string(), val_id);
-            }
+            set_field(ctx.vm, this_id, crate::vm::FIELD_VALUE, val_id);
 
             Some(Ok(None))
         }
@@ -867,10 +839,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
 
         ("java/util/concurrent/CompletableFuture", "complete") => {
             let this_id = ctx.this();
-            let already_done = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_DONE).copied().unwrap_or(0) != 0,
-                _ => false,
-            };
+            let already_done = field_u32(ctx.vm, this_id, crate::vm::FIELD_DONE) != 0;
 
             if already_done {
                 return Some(ctx.ok_bool(false));
@@ -887,10 +856,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
 
         ("java/util/concurrent/CompletableFuture", "completeExceptionally") => {
             let this_id = ctx.this();
-            let already_done = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_DONE).copied().unwrap_or(0) != 0,
-                _ => false,
-            };
+            let already_done = field_u32(ctx.vm, this_id, crate::vm::FIELD_DONE) != 0;
 
             if already_done {
                 return Some(ctx.ok_bool(false));
@@ -941,20 +907,14 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
 
         ("java/util/concurrent/CompletableFuture", "isDone") => {
             let this_id = ctx.this();
-            let done = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_DONE).copied().unwrap_or(0) != 0,
-                _ => false,
-            };
+            let done = field_u32(ctx.vm, this_id, crate::vm::FIELD_DONE) != 0;
 
             Some(ctx.ok_bool(done))
         }
 
         ("java/util/concurrent/CompletableFuture", "isCompletedExceptionally") => {
             let this_id = ctx.this();
-            let failed = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("error").copied().unwrap_or(0) != 0,
-                _ => false,
-            };
+            let failed = field_u32(ctx.vm, this_id, "error") != 0;
 
             Some(ctx.ok_bool(failed))
         }
@@ -1215,10 +1175,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             };
 
             let field = if ctx.method == "readLock" { crate::vm::FIELD_READ_LOCK } else { crate::vm::FIELD_WRITE_LOCK };
-            let cached = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get(field).copied().unwrap_or(0),
-                _ => 0,
-            };
+            let cached = field_u32(ctx.vm, this_id, field);
 
             if cached != 0 && ctx.vm.heap.get(cached).is_some() {
                 return Some(Ok(Some(cached as u64)));
@@ -1229,9 +1186,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 fields: crate::hash::InternalMap::default().into(),
             });
 
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert(field.to_string(), id);
-            }
+            set_field(ctx.vm, this_id, field, id);
 
             Some(Ok(Some(id as u64)))
         }
@@ -1446,10 +1401,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             let state = if owner_id == 0 {
                 "[Unlocked]".to_string()
             } else {
-                let name_id = match ctx.vm.heap.get(owner_id) {
-                    Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_NAME).copied().unwrap_or(0),
-                    _ => 0,
-                };
+                let name_id = field_u32(ctx.vm, owner_id, crate::vm::FIELD_NAME);
 
                 let name = ctx.vm.heap.get_string(name_id).unwrap_or("");
                 format!("[Locked by thread {}]", name)
@@ -1640,9 +1592,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                     Some(Ok(None))
                 }
                 Err(e) => {
-                    if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                        fields.insert(crate::vm::FIELD_DONE.to_string(), 1);
-                    }
+                    set_field(ctx.vm, this_id, crate::vm::FIELD_DONE, 1);
                     Some(Err(e))
                 }
             }
@@ -1709,17 +1659,12 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             if done {
                 return Some(Ok(Some(0)));
             }
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("cancelled".to_string(), 1);
-            }
+            set_field(ctx.vm, this_id, "cancelled", 1);
             Some(Ok(Some(1)))
         }
 
         ("java/util/concurrent/Future", "isCancelled") => {
-            let cancelled = match ctx.vm.heap.get(ctx.this()) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("cancelled").copied().unwrap_or(0) != 0,
-                _ => false,
-            };
+            let cancelled = field_u32(ctx.vm, ctx.this(), "cancelled") != 0;
             Some(Ok(Some(if cancelled { 1 } else { 0 })))
         }
 
@@ -1730,9 +1675,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 return Some(Err("java.lang.IllegalArgumentException: count < 0".to_string()));
             }
 
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert(crate::vm::FIELD_COUNT.to_string(), count as u32);
-            }
+            set_field(ctx.vm, this_id, crate::vm::FIELD_COUNT, count as u32);
 
             Some(Ok(None))
         }
@@ -1751,10 +1694,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
 
         ("java/util/concurrent/CountDownLatch", "getCount") => {
             let this_id = ctx.this();
-            let val = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_COUNT).copied().unwrap_or(0),
-                _ => 0,
-            };
+            let val = field_u32(ctx.vm, this_id, crate::vm::FIELD_COUNT);
 
             Some(Ok(Some(val as i32 as i64 as u64)))
         }
@@ -1823,10 +1763,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             };
 
             loop {
-                let val = match ctx.vm.heap.get(this_id) {
-                    Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_COUNT).copied().unwrap_or(0),
-                    _ => 0,
-                };
+                let val = field_u32(ctx.vm, this_id, crate::vm::FIELD_COUNT);
 
                 if val == 0 {
                     return Some(Ok(Some(1)));

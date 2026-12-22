@@ -562,3 +562,8 @@ fn io_field_getter_behavior() {
 fn math_field_getter_behavior() {
     check("MathFieldGetterBehavior");
 }
+
+#[test]
+fn util_field_access_behavior() {
+    check("UtilFieldAccessBehavior");
+}

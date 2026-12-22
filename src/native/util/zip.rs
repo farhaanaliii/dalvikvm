@@ -4,7 +4,7 @@ use flate2::{Compress, Compression, Decompress, FlushCompress, FlushDecompress, 
 
 use crate::vm::{ArrayData, DalvikObject, NativeResource};
 
-use super::super::common::{get_file_path, get_file_path_id, to_i8_vec};
+use super::super::common::{field_u32, get_file_path, get_file_path_id, set_field, to_i8_vec};
 use super::super::call::NativeCall;
 
 const MAX_ZIP_ENTRY_BYTES: u64 = 512 * 1024 * 1024;
@@ -113,21 +113,8 @@ fn checksum_update(ctx: &NativeCall, arg: &ChecksumArg, mut update: impl FnMut(&
 // field id on the stream instance; entries buffer in memory and the
 // archive is written whole on finish, which is observably the same
 // bytes a streaming writer produces for STORED and DEFLATED entries.
-fn zip_field(ctx: &NativeCall, id: u32, name: &str) -> u32 {
-    match ctx.vm.heap.get(id) {
-        Some(DalvikObject::Instance { fields, .. }) => fields.get(name).copied().unwrap_or(0),
-        _ => 0,
-    }
-}
-
-fn zip_set_field(ctx: &mut NativeCall, id: u32, name: &str, value: u32) {
-    if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(id) {
-        fields.insert(name.to_string(), value);
-    }
-}
-
 fn zip_entries_mut<'a>(ctx: &'a mut NativeCall, stream_id: u32) -> Option<&'a mut Vec<(String, Vec<u8>, i32, i64, Option<String>)>> {
-    let archive_id = zip_field(ctx, stream_id, "zipArchive");
+    let archive_id = field_u32(ctx.vm, stream_id, "zipArchive");
     match ctx.vm.heap.get_mut(archive_id) {
         Some(DalvikObject::Native(NativeResource::ZipArchive(entries))) => Some(entries),
         _ => None,
@@ -163,14 +150,14 @@ fn zip_dos_time(millis: i64) -> zip::DateTime {
 }
 
 fn zip_finish(ctx: &mut NativeCall, stream_id: u32) -> Result<(), String> {
-    if zip_field(ctx, stream_id, "zipFinished") != 0 {
+    if field_u32(ctx.vm, stream_id, "zipFinished") != 0 {
         return Ok(());
     }
 
-    zip_set_field(ctx, stream_id, "zipCurrent", 0);
+    set_field(ctx.vm, stream_id, "zipCurrent", 0);
     let entries = zip_entries_mut(ctx, stream_id).map(|e| e.clone()).unwrap_or_default();
-    let level = zip_field(ctx, stream_id, "zipLevel") as i32;
-    let comment_id = zip_field(ctx, stream_id, "zipComment");
+    let level = field_u32(ctx.vm, stream_id, "zipLevel") as i32;
+    let comment_id = field_u32(ctx.vm, stream_id, "zipComment");
     let comment = if comment_id != 0 {
         ctx.vm.heap.get_string(comment_id).map(|s| s.to_string()).unwrap_or_default()
     } else {
@@ -204,9 +191,9 @@ fn zip_finish(ctx: &mut NativeCall, stream_id: u32) -> Result<(), String> {
 
     let cursor = writer.finish().map_err(|e| format!("java.util.zip.ZipException: {}", e))?;
     let bytes = cursor.into_inner();
-    let out_id = zip_field(ctx, stream_id, crate::vm::FIELD_OUT);
+    let out_id = field_u32(ctx.vm, stream_id, crate::vm::FIELD_OUT);
     crate::native::io::write_stream_bytes(ctx.vm, out_id, &bytes)?;
-    zip_set_field(ctx, stream_id, "zipFinished", 1);
+    set_field(ctx.vm, stream_id, "zipFinished", 1);
     Ok(())
 }
 
@@ -236,10 +223,10 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 return Some(Err("java.lang.NullPointerException".to_string()));
             }
             let archive_id = ctx.vm.heap.alloc(DalvikObject::Native(NativeResource::ZipArchive(Vec::new())));
-            zip_set_field(ctx, this_id, crate::vm::FIELD_OUT, out_id);
-            zip_set_field(ctx, this_id, "zipArchive", archive_id);
-            zip_set_field(ctx, this_id, "zipMethod", 8);
-            zip_set_field(ctx, this_id, "zipLevel", (-1i32) as u32);
+            set_field(ctx.vm, this_id, crate::vm::FIELD_OUT, out_id);
+            set_field(ctx.vm, this_id, "zipArchive", archive_id);
+            set_field(ctx.vm, this_id, "zipMethod", 8);
+            set_field(ctx.vm, this_id, "zipLevel", (-1i32) as u32);
             Some(Ok(None))
         }
 
@@ -248,7 +235,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             if method != 0 && method != 8 {
                 return Some(Err("java.lang.IllegalArgumentException: invalid compression method".to_string()));
             }
-            zip_set_field(ctx, ctx.this(), "zipMethod", method as u32);
+            set_field(ctx.vm, ctx.this(), "zipMethod", method as u32);
             Some(Ok(None))
         }
 
@@ -257,34 +244,34 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             if !(-1..=9).contains(&level) {
                 return Some(Err("java.lang.IllegalArgumentException: invalid compression level".to_string()));
             }
-            zip_set_field(ctx, ctx.this(), "zipLevel", level as u32);
+            set_field(ctx.vm, ctx.this(), "zipLevel", level as u32);
             Some(Ok(None))
         }
 
         ("java/util/zip/ZipOutputStream", "setComment") => {
-            zip_set_field(ctx, ctx.this(), "zipComment", ctx.arg(1));
+            set_field(ctx.vm, ctx.this(), "zipComment", ctx.arg(1));
             Some(Ok(None))
         }
 
         ("java/util/zip/ZipOutputStream", "putNextEntry") => {
             let this_id = ctx.this();
-            if zip_field(ctx, this_id, crate::vm::FIELD_CLOSED) != 0 || zip_field(ctx, this_id, "zipFinished") != 0 {
+            if field_u32(ctx.vm, this_id, crate::vm::FIELD_CLOSED) != 0 || field_u32(ctx.vm, this_id, "zipFinished") != 0 {
                 return Some(Err("java.io.IOException: Stream closed".to_string()));
             }
             let entry_id = ctx.arg(1);
             if entry_id == 0 {
                 return Some(Err("java.lang.NullPointerException".to_string()));
             }
-            let name_id = zip_field(ctx, entry_id, crate::vm::FIELD_NAME);
+            let name_id = field_u32(ctx.vm, entry_id, crate::vm::FIELD_NAME);
             let name = ctx.vm.heap.get_string(name_id).map(|s| s.to_string()).unwrap_or_default();
             let entry_method = match ctx.vm.heap.get(entry_id) {
                 Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_METHOD).map(|&m| m as i32),
                 _ => None,
             };
-            let method = entry_method.unwrap_or(zip_field(ctx, this_id, "zipMethod") as i32);
+            let method = entry_method.unwrap_or(field_u32(ctx.vm, this_id, "zipMethod") as i32);
             let time = entry_long(ctx, entry_id, crate::vm::FIELD_TIME_LOW, crate::vm::FIELD_TIME_HIGH) as i64;
             let time = if time < 0 { zip_now_millis() } else { time };
-            let comment_id = zip_field(ctx, entry_id, "comment");
+            let comment_id = field_u32(ctx.vm, entry_id, "comment");
             let comment = if comment_id != 0 {
                 ctx.vm.heap.get_string(comment_id).map(|s| s.to_string())
             } else {
@@ -309,14 +296,14 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             if let Some(entries) = zip_entries_mut(ctx, this_id) {
                 entries.push((name, Vec::new(), method, time, comment));
             }
-            zip_set_field(ctx, this_id, "zipCurrent", 1);
-            zip_set_field(ctx, this_id, "zipCurrentEntry", entry_id);
+            set_field(ctx.vm, this_id, "zipCurrent", 1);
+            set_field(ctx.vm, this_id, "zipCurrentEntry", entry_id);
             Some(Ok(None))
         }
 
         ("java/util/zip/ZipOutputStream", "write") => {
             let this_id = ctx.this();
-            if zip_field(ctx, this_id, "zipCurrent") == 0 {
+            if field_u32(ctx.vm, this_id, "zipCurrent") == 0 {
                 return Some(Err("java.io.IOException: no current ZIP entry".to_string()));
             }
             let bytes: Vec<u8> = if ctx.args.len() == 2 {
@@ -353,8 +340,8 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
 
         ("java/util/zip/ZipOutputStream", "closeEntry") => {
             let this_id = ctx.this();
-            if zip_field(ctx, this_id, "zipCurrent") != 0 {
-                let entry_id = zip_field(ctx, this_id, "zipCurrentEntry");
+            if field_u32(ctx.vm, this_id, "zipCurrent") != 0 {
+                let entry_id = field_u32(ctx.vm, this_id, "zipCurrentEntry");
                 let (size, crc) = zip_entries_mut(ctx, this_id)
                     .and_then(|entries| entries.last())
                     .map(|e| {
@@ -367,7 +354,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                     set_entry_long(ctx, entry_id, "size_low", "size_high", size);
                     set_entry_long(ctx, entry_id, "crc_low", "crc_high", crc);
                 }
-                zip_set_field(ctx, this_id, "zipCurrent", 0);
+                set_field(ctx.vm, this_id, "zipCurrent", 0);
             }
             Some(Ok(None))
         }
@@ -381,7 +368,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/util/zip/ZipOutputStream", "flush") => {
-            let out_id = zip_field(ctx, ctx.this(), crate::vm::FIELD_OUT);
+            let out_id = field_u32(ctx.vm, ctx.this(), crate::vm::FIELD_OUT);
             match crate::interp::invoke_instance_method_sig(ctx.vm, out_id, "flush", &[], Some("()V")) {
                 Ok(_) => Some(Ok(None)),
                 Err(e) => Some(Err(e)),
@@ -390,14 +377,14 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
 
         ("java/util/zip/ZipOutputStream", crate::vm::METHOD_CLOSE) => {
             let this_id = ctx.this();
-            if zip_field(ctx, this_id, crate::vm::FIELD_CLOSED) != 0 {
+            if field_u32(ctx.vm, this_id, crate::vm::FIELD_CLOSED) != 0 {
                 return Some(Ok(None));
             }
             if let Err(e) = zip_finish(ctx, this_id) {
                 return Some(Err(e));
             }
-            zip_set_field(ctx, this_id, crate::vm::FIELD_CLOSED, 1);
-            let out_id = zip_field(ctx, this_id, crate::vm::FIELD_OUT);
+            set_field(ctx.vm, this_id, crate::vm::FIELD_CLOSED, 1);
+            let out_id = field_u32(ctx.vm, this_id, crate::vm::FIELD_OUT);
             match crate::interp::invoke_instance_method_sig(ctx.vm, out_id, "close", &[], Some("()V")) {
                 Ok(_) => Some(Ok(None)),
                 Err(e) => Some(Err(e)),
@@ -445,26 +432,26 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             }
 
             let archive_id = ctx.vm.heap.alloc(DalvikObject::Native(NativeResource::ZipArchive(entries)));
-            zip_set_field(ctx, this_id, "zipArchive", archive_id);
-            zip_set_field(ctx, this_id, "zipIndex", u32::MAX);
-            zip_set_field(ctx, this_id, "zipPos", 0);
+            set_field(ctx.vm, this_id, "zipArchive", archive_id);
+            set_field(ctx.vm, this_id, "zipIndex", u32::MAX);
+            set_field(ctx.vm, this_id, "zipPos", 0);
             Some(Ok(None))
         }
 
         ("java/util/zip/ZipInputStream", "getNextEntry") => {
             let this_id = ctx.this();
-            if zip_field(ctx, this_id, crate::vm::FIELD_CLOSED) != 0 {
+            if field_u32(ctx.vm, this_id, crate::vm::FIELD_CLOSED) != 0 {
                 return Some(Err("java.io.IOException: Stream closed".to_string()));
             }
-            let next = zip_field(ctx, this_id, "zipIndex").wrapping_add(1);
+            let next = field_u32(ctx.vm, this_id, "zipIndex").wrapping_add(1);
             let entry = zip_entries_mut(ctx, this_id).and_then(|entries| entries.get(next as usize).cloned());
             match entry {
                 Some((name, data, method, time, _)) => {
                     let mut hasher = crc32fast::Hasher::new();
                     hasher.update(&data);
                     let crc = hasher.finalize() as u64;
-                    zip_set_field(ctx, this_id, "zipIndex", next);
-                    zip_set_field(ctx, this_id, "zipPos", 0);
+                    set_field(ctx.vm, this_id, "zipIndex", next);
+                    set_field(ctx.vm, this_id, "zipPos", 0);
                     let id = zip_entry_object(ctx, &name, data.len() as u64, method, time, crc);
                     Some(Ok(Some(id as u64)))
                 }
@@ -473,14 +460,14 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/util/zip/ZipInputStream", "closeEntry") => {
-            zip_set_field(ctx, ctx.this(), "zipPos", u32::MAX);
+            set_field(ctx.vm, ctx.this(), "zipPos", u32::MAX);
             Some(Ok(None))
         }
 
         ("java/util/zip/ZipInputStream", "read") => {
             let this_id = ctx.this();
-            let index = zip_field(ctx, this_id, "zipIndex");
-            let pos = zip_field(ctx, this_id, "zipPos") as usize;
+            let index = field_u32(ctx.vm, this_id, "zipIndex");
+            let pos = field_u32(ctx.vm, this_id, "zipPos") as usize;
             if index == u32::MAX || pos == u32::MAX as usize {
                 return Some(Ok(Some(u64::MAX)));
             }
@@ -493,7 +480,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             }
 
             if ctx.args.len() == 1 {
-                zip_set_field(ctx, this_id, "zipPos", (pos + 1) as u32);
+                set_field(ctx.vm, this_id, "zipPos", (pos + 1) as u32);
                 return Some(Ok(Some(data[pos] as u64)));
             }
 
@@ -522,14 +509,14 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                     b[off + i] = data[pos + i] as i8;
                 }
             }
-            zip_set_field(ctx, this_id, "zipPos", (pos + count) as u32);
+            set_field(ctx.vm, this_id, "zipPos", (pos + count) as u32);
             Some(Ok(Some(count as u64)))
         }
 
         ("java/util/zip/ZipInputStream", "available") => {
             let this_id = ctx.this();
-            let index = zip_field(ctx, this_id, "zipIndex");
-            let pos = zip_field(ctx, this_id, "zipPos") as usize;
+            let index = field_u32(ctx.vm, this_id, "zipIndex");
+            let pos = field_u32(ctx.vm, this_id, "zipPos") as usize;
             let remaining = zip_entries_mut(ctx, this_id)
                 .and_then(|entries| entries.get(index as usize))
                 .map(|e| e.1.len().saturating_sub(pos))
@@ -538,7 +525,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/util/zip/ZipInputStream", crate::vm::METHOD_CLOSE) => {
-            zip_set_field(ctx, ctx.this(), crate::vm::FIELD_CLOSED, 1);
+            set_field(ctx.vm, ctx.this(), crate::vm::FIELD_CLOSED, 1);
             Some(Ok(None))
         }
         ("java/util/zip/ZipFile", "<init>") => {
@@ -814,9 +801,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
 
         ("java/util/zip/ZipFile", crate::vm::METHOD_CLOSE) => {
             let this_id = ctx.this();
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert(crate::vm::FIELD_CLOSED.to_string(), 1);
-            }
+            set_field(ctx.vm, this_id, crate::vm::FIELD_CLOSED, 1);
 
             Some(Ok(None))
         }
@@ -907,9 +892,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 return Some(Err("java.lang.IllegalArgumentException: invalid compression method".to_string()));
             }
             let this_id = ctx.this();
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert(crate::vm::FIELD_METHOD.to_string(), method as u32);
-            }
+            set_field(ctx.vm, this_id, crate::vm::FIELD_METHOD, method as u32);
             Some(Ok(None))
         }
 
@@ -961,9 +944,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         ("java/util/zip/ZipEntry", "setComment") => {
             let this_id = ctx.this();
             let comment_id = ctx.arg(1);
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("comment".to_string(), comment_id);
-            }
+            set_field(ctx.vm, this_id, "comment", comment_id);
             Some(Ok(None))
         }
 
@@ -980,18 +961,13 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         ("java/util/zip/ZipEntry", "setExtra") => {
             let this_id = ctx.this();
             let extra_id = ctx.arg(1);
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("extra".to_string(), extra_id);
-            }
+            set_field(ctx.vm, this_id, "extra", extra_id);
             Some(Ok(None))
         }
 
         ("java/util/zip/ZipEntry", crate::vm::METHOD_TO_STRING) => {
             let this_id = ctx.this();
-            let name_id = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_NAME).copied().unwrap_or(0),
-                _ => 0,
-            };
+            let name_id = field_u32(ctx.vm, this_id, crate::vm::FIELD_NAME);
             Some(Ok(Some(name_id as u64)))
         }
 
@@ -1041,9 +1017,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         ("java/util/zip/CRC32", "<init>") => {
             let this_id = ctx.this();
             let native_res = ctx.vm.heap.alloc(DalvikObject::Native(NativeResource::Crc32(crc32fast::Hasher::new())));
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("native".to_string(), native_res);
-            }
+            set_field(ctx.vm, this_id, "native", native_res);
 
             Some(Ok(None))
         }
@@ -1207,9 +1181,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
 
         ("java/util/zip/Deflater", "finish") => {
             let this_id = ctx.this();
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("finish".to_string(), 1);
-            }
+            set_field(ctx.vm, this_id, "finish", 1);
 
             Some(Ok(None))
         }

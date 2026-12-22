@@ -1,0 +1,65 @@
+import java.util.Base64;
+import java.util.Optional;
+import java.util.OptionalInt;
+import java.util.TimeZone;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.zip.CRC32;
+import java.util.zip.ZipEntry;
+
+public class UtilFieldAccessBehavior {
+    public static void main(String[] args) throws Exception {
+        Pattern pattern = Pattern.compile("a(b+)c", Pattern.CASE_INSENSITIVE);
+        System.out.println("pattern=" + pattern.pattern());
+        System.out.println("flags=" + pattern.flags());
+        Matcher matcher = pattern.matcher("xABBCy");
+        System.out.println("find=" + matcher.find());
+        System.out.println("group=" + matcher.group(1));
+        System.out.println("groupCount=" + matcher.groupCount());
+        System.out.println("hitEnd=" + matcher.hitEnd());
+        Semaphore semaphore = new Semaphore(3);
+        System.out.println("permits=" + semaphore.availablePermits());
+        semaphore.acquire();
+        System.out.println("permitsAfterAcquire=" + semaphore.availablePermits());
+        semaphore.release();
+        System.out.println("permitsAfterRelease=" + semaphore.availablePermits());
+        AtomicBoolean flag = new AtomicBoolean(true);
+        System.out.println("atomicBool=" + flag.get());
+        flag.set(false);
+        System.out.println("atomicBool2=" + flag.get());
+        AtomicInteger counter = new AtomicInteger(5);
+        System.out.println("atomicInt=" + counter.get());
+        System.out.println("atomicInc=" + counter.incrementAndGet());
+        CompletableFuture<String> future = CompletableFuture.completedFuture("done");
+        System.out.println("futureDone=" + future.isDone());
+        System.out.println("futureEx=" + future.isCompletedExceptionally());
+        System.out.println("futureGet=" + future.get());
+        CountDownLatch latch = new CountDownLatch(2);
+        System.out.println("latch=" + latch.getCount());
+        latch.countDown();
+        System.out.println("latch2=" + latch.getCount());
+        ZipEntry entry = new ZipEntry("dir/file.txt");
+        System.out.println("entryName=" + entry.getName());
+        System.out.println("entryDir=" + entry.isDirectory());
+        entry.setComment("note");
+        System.out.println("entryComment=" + entry.getComment());
+        CRC32 crc = new CRC32();
+        crc.update(new byte[] {1, 2, 3});
+        System.out.println("crcPositive=" + (crc.getValue() > 0));
+        crc.reset();
+        System.out.println("crcReset=" + crc.getValue());
+        System.out.println("b64=" + Base64.getEncoder().encodeToString(new byte[] {1, 2, 3}));
+        System.out.println("b64decLen=" + Base64.getDecoder().decode("AQID").length);
+        System.out.println("optional=" + Optional.of("x").get());
+        System.out.println("optionalInt=" + OptionalInt.of(7).getAsInt());
+        System.out.println("optionalIntPresent=" + OptionalInt.of(7).isPresent());
+        TimeZone zone = TimeZone.getTimeZone("GMT+02:00");
+        System.out.println("zoneId=" + zone.getID());
+        System.out.println("zoneOffset=" + zone.getRawOffset());
+    }
+}
