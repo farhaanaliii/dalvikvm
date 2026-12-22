@@ -1015,11 +1015,12 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
         other => (other, false),
     };
 
-    // SAFETY: the grouped arms match on the canonical collection class, so
+    // The grouped arms match on the canonical collection class, so
     // swap in a local identity carrying it. The local lives until
     // invoke returns and every arm runs inside that scope.
     let mut identity = *ctx.identity;
     identity.class = class;
+    // SAFETY: identity is a local that lives until invoke returns and every arm runs inside that scope.
     ctx.identity = unsafe { &*(&identity as *const crate::native::NativeIdentity) };
     if may_view && !ctx.is_static {
         let target = resolve_view(ctx.vm, ctx.raw_this());
