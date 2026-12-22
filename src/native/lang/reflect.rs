@@ -406,13 +406,11 @@ fn is_assignable_desc(vm: &Vm, actual: &str, target: &str) -> bool {
         return true;
     }
 
-    if target.starts_with('[') {
-        if !actual.starts_with('[') {
+    if let Some(t_comp) = target.strip_prefix('[') {
+        let Some(a_comp) = actual.strip_prefix('[') else {
             return false;
-        }
+        };
 
-        let a_comp = &actual[1..];
-        let t_comp = &target[1..];
         if prim_of_desc(a_comp).is_some() || prim_of_desc(t_comp).is_some() {
             return a_comp == t_comp;
         }

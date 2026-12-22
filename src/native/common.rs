@@ -496,13 +496,10 @@ fn array_elem_assignable(vm: &Vm, actual: &str, target: &str) -> bool {
         return true;
     }
 
-    if target.starts_with('[') {
-        if !actual.starts_with('[') {
+    if let Some(t_comp) = target.strip_prefix('[') {
+        let Some(a_comp) = actual.strip_prefix('[') else {
             return false;
-        }
-
-        let a_comp = &actual[1..];
-        let t_comp = &target[1..];
+        };
 
         if a_comp.len() == 1 || t_comp.len() == 1 {
             return a_comp == t_comp;

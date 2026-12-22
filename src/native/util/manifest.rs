@@ -101,11 +101,10 @@ pub(super) fn parse_manifest(bytes: &[u8]) -> (Vec<(String, String)>, Vec<(Strin
     let mut lines: Vec<String> = Vec::new();
     for raw_line in s.lines() {
         let trimmed_end = raw_line.trim_end_matches('\r');
-        if trimmed_end.starts_with(' ') {
-            if let Some(last) = lines.last_mut() {
-                last.push_str(&trimmed_end[1..]);
-                continue;
-            }
+        if let Some(rest) = trimmed_end.strip_prefix(' ')
+            && let Some(last) = lines.last_mut() {
+            last.push_str(rest);
+            continue;
         }
 
         lines.push(trimmed_end.to_string());

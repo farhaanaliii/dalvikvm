@@ -91,8 +91,8 @@ fn registered_body_classes_are_registered() {
     let mut classes = BTreeSet::new();
     for line in body.lines() {
         let line = line.trim_start();
-        if line.starts_with("(\"") {
-            if let Some(name) = line[2..].split('"').next() {
+        if let Some(rest) = line.strip_prefix("(\"") {
+            if let Some(name) = rest.split('"').next() {
                 classes.insert(name.to_string());
             }
         }

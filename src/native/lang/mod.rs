@@ -787,8 +787,8 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             if name.is_empty() {
                 return Some(ctx.ok_val(0));
             }
-            let res_path = if name.starts_with('/') {
-                name[1..].to_string()
+            let res_path = if let Some(stripped) = name.strip_prefix('/') {
+                stripped.to_string()
             } else if is_static_sys || ctx.class.contains("ClassLoader") {
                 name.to_string()
             } else {
