@@ -434,6 +434,44 @@ interpreter -> either dex bytecode or a resolved native target.
   by API or bytecode shape. A fix that only works for the program that
   exposed it is not a fix.
 
+## Code size
+
+Baseline: `src` was 76,402 Rust lines before the unimplemented-native
+audit growth. Until `src` is back below 76,402, these rules bind every
+change; the baseline itself only moves by maintainer decision.
+
+- Every commit report states src insertions, src deletions, net src
+  change, and the new src total. Count Rust lines under `src/` only.
+- No net src growth until src is below 76,402. The only exception is a
+  maintainer-approved correctness fix, and its report carries the
+  offset plan that brings the growth back.
+- Any series over +500 net src lines needs a plain reason, an offset,
+  and a maintainer call before integration while src is above baseline.
+- No per-subclass duplication. Inherited behavior resolves to the
+  declaring ancestor body, receiver unchanged. One body, one route
+  (see Natives above; this is the size consequence of that rule).
+- Delete dead, duplicated, and superseded bodies before adding new
+  ones in the same family. Shared or table-driven shape first,
+  copy-paste arms last.
+- Giant-file splits must end net zero or net negative, apart from
+  named unavoidable module declarations. Moving lines alone is not
+  reduction, and a split still needs its own justification and A/B
+  (see Repository map).
+- Every new native family needs proven need, a JDK-diffed fixture,
+  and a body budget before coding: estimated lines, shared code
+  reused, lines deleted or avoided. The report compares estimate
+  against actual.
+- Unproven identity candidates are not a shopping list. Only proven
+  frozen-tool misses or JDK-diffed supported-surface wrong behavior
+  earn code.
+- Frozen supported tools only: ECJ 3.27.0, D8/R8 8.2.47, apksigner
+  0.9, manifest-merger 32.5.3. No new surface in code-size work.
+- One native route only, no direct/generic split, no fallback, no
+  silent unimplemented return, and the unimplemented allowlist stays
+  empty.
+- Gate builds are `--release` only. Fast-release is never benchmark
+  proof (see Commands for the profile rule).
+
 ## Worked examples
 
 ### Adding a native method
