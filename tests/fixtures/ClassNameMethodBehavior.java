@@ -22,5 +22,6 @@ public class ClassNameMethodBehavior {
         }
         System.out.println("length=" + String.class.getMethod("length").getName());
         System.out.println("toString=" + String.class.getMethod("toString").getName());
+        System.out.println("substring=" + String.class.getMethod("substring", int.class, int.class).invoke("hello", 1, 3));
     }
 }

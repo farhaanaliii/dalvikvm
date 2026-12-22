@@ -211,6 +211,7 @@ pub fn native_method_overloads(clean_class: &str, method_name: &str) -> Option<(
 
         ("java/lang/String", "length") => (false, &["()I"][..]),
         ("java/lang/String", "charAt") => (false, &["(I)C"][..]),
+        ("java/lang/String", "substring") => (false, &["(I)Ljava/lang/String;", "(II)Ljava/lang/String;"][..]),
         ("java/lang/String", METHOD_IS_EMPTY) => (false, &["()Z"][..]),
         ("java/lang/String", METHOD_EQUALS) => (false, &["(Ljava/lang/Object;)Z"][..]),
         ("java/lang/String", METHOD_VALUE_OF) => (true, &["(Z)Ljava/lang/String;", "(C)Ljava/lang/String;", "(I)Ljava/lang/String;", "(J)Ljava/lang/String;", "(F)Ljava/lang/String;", "(D)Ljava/lang/String;", "([C)Ljava/lang/String;", "([CII)Ljava/lang/String;", "(Ljava/lang/Object;)Ljava/lang/String;"][..]),

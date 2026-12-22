@@ -10,3 +10,4 @@ missing=threw
 missingDecl=threw
 length=length
 toString=toString
+substring=el
