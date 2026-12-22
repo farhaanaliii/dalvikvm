@@ -2013,11 +2013,10 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                             name_id = arg;
                         }
 
-                        Some(DalvikObject::Instance { class_name, .. }) => {
-                            if &**class_name != "Ljava/lang/ThreadGroup;" {
+                        Some(DalvikObject::Instance { class_name, .. })
+                            if &**class_name != "Ljava/lang/ThreadGroup;" => {
                                 target_id = arg;
                             }
-                        }
 
                         _ => {}
                     }

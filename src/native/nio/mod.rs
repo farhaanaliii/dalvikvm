@@ -702,9 +702,8 @@ fn read_typed_elem(ctx: &NativeCall, state: BufState, index: u32) -> u64 {
     // elements against the byte backing length.
     let elem = if state.capacity > 0 {
         match ctx.vm.heap.get(state.arr) {
-            Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => {
-                if b.len() >= state.capacity as usize * 8 { 8 } else { 4 }
-            }
+            Some(DalvikObject::Array { data: ArrayData::Byte(b), .. })
+                if b.len() >= state.capacity as usize * 8 => { 8 }
             _ => 4,
         }
     } else {
@@ -730,9 +729,8 @@ fn read_typed_elem(ctx: &NativeCall, state: BufState, index: u32) -> u64 {
 
 fn write_typed_elem(vm: &mut crate::vm::Vm, state: BufState, index: u32, value: u64) {
     let elem = match vm.heap.get(state.arr) {
-        Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => {
-            if state.capacity > 0 && b.len() >= state.capacity as usize * 8 { 8 } else { 4 }
-        }
+        Some(DalvikObject::Array { data: ArrayData::Byte(b), .. })
+            if state.capacity > 0 && b.len() >= state.capacity as usize * 8 => { 8 }
         _ => 4,
     };
     if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = vm.heap.get_mut(state.arr) {
@@ -781,11 +779,10 @@ fn write_typed_array_elem(vm: &mut crate::vm::Vm, arr_id: u32, index: usize, val
                     v[index] = f32::from_bits(value as u32);
                 }
             }
-            ArrayData::Double(v) => {
-                if index < v.len() {
+            ArrayData::Double(v)
+                if index < v.len() => {
                     v[index] = f64::from_bits(value);
                 }
-            }
             _ => {}
         }
     }
