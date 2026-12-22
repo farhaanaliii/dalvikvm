@@ -132,7 +132,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         ("java/security/Signature", "getInstance") => {
             let alg_id = ctx.arg(0);
             let algo = ctx.vm.heap.get_string(alg_id).unwrap_or("").to_string();
-            if !is_supported_signature_algo(&algo) {
+            if signature_digest_algo(&algo).is_none() {
                 return Some(Err(no_such_algorithm(&algo)));
             }
 
@@ -547,7 +547,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 None => return Some(Err("java.security.cert.CertificateException: could not parse certificate".to_string())),
             };
 
-            if !is_supported_signature_algo(&info.sig_alg_name) {
+            if signature_digest_algo(&info.sig_alg_name).is_none() {
                 return Some(Err(no_such_algorithm(&info.sig_alg_name)));
             }
 
@@ -824,7 +824,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         ("java/security/MessageDigest", "getInstance") => {
             let algo_id = ctx.arg(0);
             let algo = ctx.vm.heap.get_string(algo_id).unwrap_or("").to_string();
-            if !is_supported_digest_algo(&algo) {
+            if !digest_state::is_supported_digest(&algo) {
                 return Some(Err(no_such_algorithm(&algo)));
             }
 
@@ -960,7 +960,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 if off > dst_len || len > dst_len - off {
                     return Some(Err("java.lang.IndexOutOfBoundsException".to_string()));
                 }
-                if len < digest_length(&algo) {
+                if len < digest_state::digest_output_len(&algo) {
                     return Some(Err("java.security.DigestException: output buffer too small".to_string()));
                 }
             }
@@ -1028,7 +1028,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         ("java/security/MessageDigest", "getDigestLength") => {
             let this_id = ctx.this();
             let len = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Native(NativeResource::Hasher(algo, _))) => digest_length(algo),
+                Some(DalvikObject::Native(NativeResource::Hasher(algo, _))) => digest_state::digest_output_len(algo),
                 _ => 0,
             };
 
@@ -1549,7 +1549,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         ("javax/crypto/Mac", "getInstance") => {
             let algo_id = ctx.arg(0);
             let algo = ctx.vm.heap.get_string(algo_id).unwrap_or("").to_string();
-            if !is_supported_mac_algo(&algo) {
+            if mac_digest_algo(&algo).is_none() {
                 return Some(Err(no_such_algorithm(&algo)));
             }
 
@@ -1670,7 +1670,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                     Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
                     _ => return Some(Err("java.lang.NullPointerException".to_string())),
                 };
-                if out_off as usize > dst_len || digest_length(digest_algo) > dst_len - out_off as usize {
+                if out_off as usize > dst_len || digest_state::digest_output_len(digest_algo) > dst_len - out_off as usize {
                     return Some(Err("javax.crypto.ShortBufferException: output buffer too small".to_string()));
                 }
             }
@@ -1727,7 +1727,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let algo = instance_string_field(ctx.vm, this_id, "algorithm");
             match mac_digest_algo(&algo) {
-                Some(digest_algo) => Some(Ok(Some(digest_length(digest_algo) as u64))),
+                Some(digest_algo) => Some(Ok(Some(digest_state::digest_output_len(digest_algo) as u64))),
                 None => Some(Err(no_such_algorithm(&algo))),
             }
         }
@@ -2565,17 +2565,6 @@ fn write_cipher_output(vm: &mut crate::vm::Vm, output: &CipherOutput, bytes: &[u
     }
 }
 
-fn digest_length(algo: &str) -> usize {
-    match algo.to_ascii_uppercase().as_str() {
-        "MD5" => 16,
-        "SHA-1" | "SHA1" | "SHA" => 20,
-        "SHA-224" | "SHA224" => 28,
-        "SHA-256" | "SHA256" => 32,
-        "SHA-384" | "SHA384" => 48,
-        "SHA-512" | "SHA512" => 64,
-        _ => 0,
-    }
-}
 
 struct SrState {
     state: Option<Vec<u8>>,
@@ -2732,26 +2721,8 @@ fn no_such_algorithm(algo: &str) -> String {
     format!("java.security.NoSuchAlgorithmException: {algo} not available")
 }
 
-fn is_supported_digest_algo(algo: &str) -> bool {
-    matches!(
-        algo.to_ascii_uppercase().as_str(),
-        "MD5" | "SHA-1" | "SHA1" | "SHA" | "SHA-224" | "SHA224" | "SHA-256" | "SHA256" | "SHA-384" | "SHA384" | "SHA-512" | "SHA512"
-    )
-}
 
-fn is_supported_mac_algo(algo: &str) -> bool {
-    matches!(
-        algo.to_ascii_uppercase().replace('-', "").as_str(),
-        "HMACMD5" | "HMACSHA1" | "HMACSHA224" | "HMACSHA256" | "HMACSHA384" | "HMACSHA512"
-    )
-}
 
-fn is_supported_signature_algo(algo: &str) -> bool {
-    matches!(
-        algo.to_ascii_uppercase().replace('-', "").as_str(),
-        "SHA1WITHRSA" | "SHA256WITHRSA" | "SHA384WITHRSA" | "SHA512WITHRSA"
-    )
-}
 
 fn signature_digest_algo(algo: &str) -> Option<&'static str> {
     match algo.to_ascii_uppercase().replace('-', "").as_str() {
@@ -2803,7 +2774,7 @@ fn keygenerator_byte_count(algo: &str, keysize: u32) -> Result<usize, String> {
         "ARCFOUR" => 128,
         "CHACHA20" => 256,
         "BLOWFISH" => 128,
-        _ if is_supported_mac_algo(algo) => 256,
+        _ if mac_digest_algo(algo).is_some() => 256,
         _ => return Err(no_such_algorithm(algo)),
     };
 

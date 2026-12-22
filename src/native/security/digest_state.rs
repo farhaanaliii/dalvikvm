@@ -79,6 +79,16 @@ impl Kind {
     }
 }
 
+// The Kind table above is the one digest-algorithm name set; the
+// package bodies ask here instead of keeping their own copies.
+pub fn is_supported_digest(algo: &str) -> bool {
+    Kind::from_algo(algo).is_some()
+}
+
+pub fn digest_output_len(algo: &str) -> usize {
+    Kind::from_algo(algo).map(|kind| kind.output_len()).unwrap_or(0)
+}
+
 const MAGIC: &[u8; 5] = b"MDST1";
 
 #[derive(Clone)]
