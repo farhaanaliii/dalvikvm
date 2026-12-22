@@ -90,10 +90,13 @@ src/dex.rs           DEX parser: header, string/type/proto/field/method
                      tables, class defs, code items, annotations, MUTF-8
 src/opcode.rs        opcode table, instruction decoding, predecoding,
                      callsite/type/alloc caches, tiny-method plans
-src/interp.rs        register interpreter: dispatch, invoke resolution,
-                     exception handling, class initialization
-src/vm.rs            heap, objects, field storage, class registry, GC,
-                     monitors, ZIP directory cache, inline caches, Vm
+src/interp/          register interpreter: mod.rs hot execute/dispatch/
+                     tiny loops; callback, cold_helpers, static_field,
+                     alloc_bake, tiny_bake, target_bake, exception
+src/vm/              heap, objects, field storage, class registry, GC,
+                     monitors, ZIP directory cache, inline caches, Vm;
+                     mod.rs hot core, types/interning/frames/zipdir/
+                     exec_state/profiler/targets and cold impl modules
 src/native.rs        native registration: declaring identity to one body
 src/native/          class-library natives, split by Java package:
   common.rs          shared helpers, object equality/hashing
@@ -104,8 +107,11 @@ src/native/          class-library natives, split by Java package:
                      class with its direct parents; gates Class.forName
                      and feeds hierarchy walks
   lang/              java.lang: string, primitives, reflect, annotation
-  util/              java.util: collections, concurrent.rs (executors,
-                     locks), zip.rs, base64.rs (Base64, logging)
+  util/              java.util: mod.rs hot invoke core and extracted
+                     bodies; properties, manifest, uuid, random_log,
+                     regex, optional, calendar, locale_jar, streams,
+                     tostring, concurrent.rs (executors, locks), zip.rs,
+                     base64.rs (Base64, logging)
   io/                java.io; file.rs holds File and stream natives
   nio/  net/  math/  text/
   security/          java.security/javax.crypto; digest_state.rs holds
@@ -133,11 +139,13 @@ examples/            library-API examples; keep them compiling
 COMPATIBILITY.md     implemented class-library surface, by package
 ```
 
-The big files are big for a reason: `src/vm.rs`, `src/interp.rs`,
-`src/opcode.rs`, and `src/native/util/mod.rs` are single compilation
-units because splitting them has repeatedly cost measurable performance
-or created circular-import churn. Do not split or reorganize them as a
-drive-by refactor. A split needs its own justification and its own A/B.
+The big files are big for a reason: `src/vm/mod.rs`, `src/interp/mod.rs`,
+`src/opcode.rs`, and `src/native/util/mod.rs` hold the hot cores because
+splitting hot ranges has repeatedly cost measurable performance or
+created circular-import churn. Cold ranges were split into sibling
+modules in the split-giants series; hot ranges stay. Do not split or
+reorganize further as a drive-by refactor. A split needs its own
+justification and its own A/B.
 
 ## Architecture
 
@@ -188,7 +196,7 @@ interpreter -> either dex bytecode or a resolved native target.
   interpreter path, including exception behavior. If a shape cannot be
   proven identical, reject it from the tiny path instead of approximating.
 
-### Interpreter (`src/interp.rs`)
+### Interpreter (`src/interp/`)
 
 - Register machine: values are `u32` words in a register file; wide
   values (`long`, `double`) occupy register pairs, low word first.
@@ -218,7 +226,7 @@ interpreter -> either dex bytecode or a resolved native target.
   classes, see Natives). `invokespecial`, `invokestatic`, and
   `invokeinterface` are not interchangeable shortcuts.
 
-### Heap, fields, and identity (`src/vm.rs`)
+### Heap, fields, and identity (`src/vm/`)
 
 - Objects live in the `Heap` arena and are referenced by `ObjectId`.
   Ids are stable for the life of the object; identity (`==`,
