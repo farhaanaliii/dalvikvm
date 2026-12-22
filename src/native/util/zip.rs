@@ -364,10 +364,9 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 }
             };
 
-            if let Some(entries) = zip_entries_mut(ctx, this_id) {
-                if let Some(last) = entries.last_mut() {
-                    last.1.extend_from_slice(&bytes);
-                }
+            if let Some(entries) = zip_entries_mut(ctx, this_id)
+                && let Some(last) = entries.last_mut() {
+                last.1.extend_from_slice(&bytes);
             }
             Some(Ok(None))
         }
@@ -612,19 +611,17 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             let mut found = ctx.vm.zip_entry_meta(&path_str, &clean_name);
             let mut archive_meta: Option<(i64, i32, u64, u64)> = None;
 
-            if found.is_none() {
-                if let Some(mut archive) = ctx.vm.open_zip_archive(&path_str) {
-                    if let Ok(zf) = archive.by_name(&clean_name) {
-                        found = Some((zf.is_dir(), zf.size(), -1));
-                        let method = match zf.compression() {
-                            zip::CompressionMethod::Stored => 0,
-                            zip::CompressionMethod::Deflated => 8,
-                            _ => -1,
-                        };
-                        let time = zf.last_modified().map(dos_to_epoch_millis).unwrap_or(-1);
-                        archive_meta = Some((time, method, zf.crc32() as u64, zf.compressed_size()));
-                    }
-                }
+            if found.is_none()
+                && let Some(mut archive) = ctx.vm.open_zip_archive(&path_str)
+                && let Ok(zf) = archive.by_name(&clean_name) {
+                found = Some((zf.is_dir(), zf.size(), -1));
+                let method = match zf.compression() {
+                    zip::CompressionMethod::Stored => 0,
+                    zip::CompressionMethod::Deflated => 8,
+                    _ => -1,
+                };
+                let time = zf.last_modified().map(dos_to_epoch_millis).unwrap_or(-1);
+                archive_meta = Some((time, method, zf.crc32() as u64, zf.compressed_size()));
             }
 
             if let Some((is_dir, size, mod_time_ms)) = found {
@@ -679,19 +676,17 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
 
             let mut entry_bytes = ctx.vm.read_zip_entry(&path_str, &clean_name);
 
-            if entry_bytes.is_none() {
-                if let Some(mut archive) = ctx.vm.open_zip_archive(&path_str) {
-                    if let Ok(mut zf) = archive.by_name(&clean_name) {
-                        use std::io::Read;
-                        let mut bytes = Vec::new();
-                        if zf.by_ref().take(MAX_ZIP_ENTRY_BYTES + 1).read_to_end(&mut bytes).is_ok() {
-                            if bytes.len() as u64 > MAX_ZIP_ENTRY_BYTES {
-                                return Some(Err("java.lang.OutOfMemoryError: zip entry too large".to_string()));
-                            }
-
-                            entry_bytes = Some(bytes);
-                        }
+            if entry_bytes.is_none()
+                && let Some(mut archive) = ctx.vm.open_zip_archive(&path_str)
+                && let Ok(mut zf) = archive.by_name(&clean_name) {
+                use std::io::Read;
+                let mut bytes = Vec::new();
+                if zf.by_ref().take(MAX_ZIP_ENTRY_BYTES + 1).read_to_end(&mut bytes).is_ok() {
+                    if bytes.len() as u64 > MAX_ZIP_ENTRY_BYTES {
+                        return Some(Err("java.lang.OutOfMemoryError: zip entry too large".to_string()));
                     }
+
+                    entry_bytes = Some(bytes);
                 }
             }
 

@@ -382,11 +382,10 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 };
             }
 
-            if matches!(ctx.method, "poll" | "take" | crate::vm::METHOD_REMOVE) {
-                if let Some(coll) = ctx.vm.heap.coll_mut(this_id) {
-                    coll.bump_version();
-                    coll.elems.remove(0);
-                }
+            if matches!(ctx.method, "poll" | "take" | crate::vm::METHOD_REMOVE)
+                && let Some(coll) = ctx.vm.heap.coll_mut(this_id) {
+                coll.bump_version();
+                coll.elems.remove(0);
             }
 
             Some(Ok(Some(head as u64)))
@@ -527,10 +526,8 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             }
 
             let task_id = ctx.arg(1);
-            if task_id != 0 {
-                if let Err(e) = invoke_instance_method(ctx.vm, task_id, "run", &[]) {
-                    return Some(Err(e));
-                }
+            if task_id != 0 && let Err(e) = invoke_instance_method(ctx.vm, task_id, "run", &[]) {
+                return Some(Err(e));
             }
 
             Some(Ok(None))
@@ -706,19 +703,17 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                     }
                 }
                 "thenAccept" | "thenAcceptAsync" => {
-                    if error == 0 {
-                        if let Err(e) = invoke_instance_method(ctx.vm, function, crate::vm::METHOD_ACCEPT, &[result]) {
-                            return Some(Err(e));
-                        }
+                    if error == 0
+                        && let Err(e) = invoke_instance_method(ctx.vm, function, crate::vm::METHOD_ACCEPT, &[result]) {
+                        return Some(Err(e));
                     }
 
                     next_result = 0;
                 }
                 "thenRun" | "thenRunAsync" => {
-                    if error == 0 {
-                        if let Err(e) = invoke_instance_method(ctx.vm, function, "run", &[]) {
-                            return Some(Err(e));
-                        }
+                    if error == 0
+                        && let Err(e) = invoke_instance_method(ctx.vm, function, "run", &[]) {
+                        return Some(Err(e));
                     }
 
                     next_result = 0;
@@ -846,10 +841,9 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                     Err(e) => return Some(Err(e)),
                 }
             } else {
-                if task_id != 0 {
-                    if let Err(e) = invoke_instance_method(ctx.vm, task_id, "run", &[]) {
-                        return Some(Err(e));
-                    }
+                if task_id != 0
+                    && let Err(e) = invoke_instance_method(ctx.vm, task_id, "run", &[]) {
+                    return Some(Err(e));
                 }
 
                 0
@@ -898,10 +892,8 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
 
         ("java/util/concurrent/RejectedExecutionHandler", "rejectedExecution") => {
             let task_id = ctx.arg(1);
-            if task_id != 0 {
-                if let Err(e) = invoke_instance_method(ctx.vm, task_id, "run", &[]) {
-                    return Some(Err(e));
-                }
+            if task_id != 0 && let Err(e) = invoke_instance_method(ctx.vm, task_id, "run", &[]) {
+                return Some(Err(e));
             }
 
             Some(Ok(None))
@@ -1517,10 +1509,8 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                     return Some(Ok(Some(1)));
                 }
 
-                if let Some(deadline) = deadline {
-                    if std::time::Instant::now() >= deadline {
-                        return Some(Ok(Some(0)));
-                    }
+                if let Some(deadline) = deadline && std::time::Instant::now() >= deadline {
+                    return Some(Ok(Some(0)));
                 }
 
                 crate::threading::sleep_releasing(std::time::Duration::from_millis(1));
@@ -1579,11 +1569,10 @@ pub(crate) fn atomic_reference_compare_and_set<'b>(vm: &mut crate::vm::Vm, _iden
     let update = args.get(2).copied().unwrap_or(0);
     let mut swapped = false;
 
-    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
-        if fields.value_field() == expect {
-            match fields.get_mut(crate::vm::FIELD_VALUE) { Some(v) => *v = update, None => { fields.insert(crate::vm::FIELD_VALUE.to_string(), update); } }
-            swapped = true;
-        }
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id)
+        && fields.value_field() == expect {
+        match fields.get_mut(crate::vm::FIELD_VALUE) { Some(v) => *v = update, None => { fields.insert(crate::vm::FIELD_VALUE.to_string(), update); } }
+        swapped = true;
     }
 
     Ok(Some(if swapped { 1 } else { 0 }))
