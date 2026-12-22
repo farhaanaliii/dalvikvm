@@ -171,7 +171,7 @@ pub fn registered_body(clean_class: &str, method_name: &str, sig: Option<&str>, 
         ("java/util/HashSet", crate::vm::METHOD_IS_EMPTY) | ("java/util/LinkedHashSet", crate::vm::METHOD_IS_EMPTY) | ("java/util/TreeSet", crate::vm::METHOD_IS_EMPTY) if sig.is_none() || sig == Some("()Z") => Some((false, super::util::hash_set_is_empty)),
         ("java/util/HashSet", "contains") | ("java/util/LinkedHashSet", "contains") | ("java/util/TreeSet", "contains") if sig.is_none() || sig == Some("(Ljava/lang/Object;)Z") => Some((false, super::util::hash_set_contains)),
 
-        ("java/util/concurrent/ConcurrentHashMap", crate::vm::METHOD_GET) if sig.is_none() || sig == Some("(Ljava/lang/Object;)Ljava/lang/Object;") => Some((false, super::util::map_get_raw)),
+        ("java/util/concurrent/ConcurrentHashMap", crate::vm::METHOD_GET) if sig.is_none() || sig == Some("(Ljava/lang/Object;)Ljava/lang/Object;") => Some((false, super::util::hash_map_get)),
 
         ("java/util/HashMap", "getOrDefault") | ("java/util/LinkedHashMap", "getOrDefault") | ("java/util/WeakHashMap", "getOrDefault") | ("java/util/TreeMap", "getOrDefault") | ("java/util/concurrent/ConcurrentHashMap", "getOrDefault") if sig.is_none() || sig == Some("(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;") => Some((false, super::util::map_get_or_default)),
         ("java/util/HashMap", crate::vm::METHOD_PUT) | ("java/util/LinkedHashMap", crate::vm::METHOD_PUT) | ("java/util/WeakHashMap", crate::vm::METHOD_PUT) | ("java/util/Hashtable", crate::vm::METHOD_PUT) | ("java/util/TreeMap", crate::vm::METHOD_PUT) | ("java/util/concurrent/ConcurrentHashMap", crate::vm::METHOD_PUT) if sig.is_none() || sig == Some("(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;") => Some((false, super::util::map_put)),
@@ -207,7 +207,7 @@ pub fn registered_body(clean_class: &str, method_name: &str, sig: Option<&str>, 
 
         ("java/util/ArrayDeque", "<init>") if matches!(sig, Some("()V") | Some("(I)V")) => Some((false, super::util::list_init)),
 
-        ("java/util/IdentityHashMap", crate::vm::METHOD_GET) if sig.is_none() || sig == Some("(Ljava/lang/Object;)Ljava/lang/Object;") => Some((false, super::util::map_get_raw)),
+        ("java/util/IdentityHashMap", crate::vm::METHOD_GET) if sig.is_none() || sig == Some("(Ljava/lang/Object;)Ljava/lang/Object;") => Some((false, super::util::hash_map_get)),
         ("java/util/IdentityHashMap", crate::vm::METHOD_REMOVE) | ("java/util/HashMap", crate::vm::METHOD_REMOVE) | ("java/util/LinkedHashMap", crate::vm::METHOD_REMOVE) | ("java/util/WeakHashMap", crate::vm::METHOD_REMOVE) | ("java/util/Hashtable", crate::vm::METHOD_REMOVE) | ("java/util/TreeMap", crate::vm::METHOD_REMOVE) | ("java/util/concurrent/ConcurrentHashMap", crate::vm::METHOD_REMOVE) if sig.is_none() || sig == Some("(Ljava/lang/Object;)Ljava/lang/Object;") => Some((false, super::util::map_remove)),
 
         ("java/util/AbstractCollection", "<init>") | ("java/util/AbstractMap", "<init>") | ("java/util/AbstractList", "<init>") | ("java/util/AbstractSet", "<init>") if sig == Some("()V") => Some((false, super::util::noop_init)),

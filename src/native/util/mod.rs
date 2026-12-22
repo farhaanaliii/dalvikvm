@@ -12633,18 +12633,6 @@ pub(crate) fn hash_set_contains<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'
 
 }
 
-pub(crate) fn map_get_raw<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
-    let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
-    sync_descending_view(vm, this_id);
-    let key_id = if (state >> 32 & 1 != 0) && identity.class != "java/util/jar/Attributes" { args.get(1).copied().unwrap_or(0) } else { map_key_for_receiver(vm, this_id, args.get(1).copied().unwrap_or(0)) };
-    if !(state >> 32 & 1 != 0) && is_dex_map_receiver(vm, this_id) {
-        return Ok(Some(dex_map_find(vm, this_id, key_id)?.unwrap_or(0) as u64));
-    }
-
-    Ok(Some(vm.map_get(this_id, key_id).unwrap_or(0) as u64))
-
-}
-
 pub(crate) fn map_get_or_default<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
     sync_descending_view(vm, this_id);
@@ -12959,9 +12947,9 @@ pub(crate) fn list_append(vm: &mut Vm, this_id: u32, item_id: u32) {
     }
 }
 
-pub(crate) fn array_list_add<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
+fn list_add_checked(vm: &mut crate::vm::Vm, args: &[u32], state: u64, receivers: &[&str]) -> Result<Option<u64>, String> {
     let raw_id = args.first().copied().unwrap_or(0);
-    check_receiver_unless_exact(vm, state, raw_id, ARRAY_LIST_RECEIVERS)?;
+    check_receiver_unless_exact(vm, state, raw_id, receivers)?;
     sync_collection_receiver(vm, raw_id);
     let this_id = resolve_view_id(vm, raw_id);
     if is_unmodifiable(vm, raw_id) || (this_id != raw_id && is_unmodifiable(vm, this_id)) {
@@ -12975,27 +12963,14 @@ pub(crate) fn array_list_add<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b c
 
     list_append(vm, this_id, item_id);
     Ok(Some(1))
+}
 
+pub(crate) fn array_list_add<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
+    list_add_checked(vm, args, state, ARRAY_LIST_RECEIVERS)
 }
 
 pub(crate) fn list_add<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
-    let raw_id = args.first().copied().unwrap_or(0);
-    check_receiver_unless_exact(vm, state, raw_id, DEQUE_RECEIVERS)?;
-    sync_collection_receiver(vm, raw_id);
-    let this_id = resolve_view_id(vm, raw_id);
-    if is_unmodifiable(vm, raw_id) || (this_id != raw_id && is_unmodifiable(vm, this_id)) {
-        return Err("java.lang.UnsupportedOperationException".to_string());
-    }
-
-    let item_id = args.get(1).copied().unwrap_or(0);
-    if vm.heap.coll_is_set(this_id) {
-        return Ok(Some(if vm.set_add(this_id, item_id) { 1 } else { 0 }));
-    }
-
-    list_append(vm, this_id, item_id);
-
-    Ok(Some(1))
-
+    list_add_checked(vm, args, state, DEQUE_RECEIVERS)
 }
 
 
