@@ -1063,13 +1063,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             } else {
                 let seed = ctx.arg_u64(1);
                 {
-                    let mut bytes = [0u8; 8];
-                    let mut l = seed;
-
-                    for i in 0..8 {
-                        bytes[i] = (l & 0xff) as u8;
-                        l >>= 8;
-                    }
+                    let bytes = seed.to_le_bytes();
                     let mut st = sr_load(ctx.vm, this_id);
                     sr_engine_set_seed(&mut st, &bytes);
                     sr_store(ctx.vm, this_id, &st);

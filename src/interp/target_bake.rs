@@ -136,9 +136,9 @@ impl<'a> CallArgs<'a> {
     #[inline(always)]
     pub(super) fn as_slice(&self, buf: &'a mut [u32; 5]) -> &'a [u32] {
         if self.is_scattered() {
-            for i in 0..self.len as usize {
+            for (i, slot) in buf.iter_mut().enumerate().take(self.len as usize) {
                 // SAFETY: CallArgs is only built from a live register slice or argument slice; scattered registers were clamped at predecode into the padded caller allocation and idx is checked against len.
-                buf[i] = unsafe { *self.ptr.add(((self.arg_regs >> (4 * i)) & 0xf) as usize) };
+                *slot = unsafe { *self.ptr.add(((self.arg_regs >> (4 * i)) & 0xf) as usize) };
             }
             &buf[..self.len as usize]
         } else {
