@@ -22,15 +22,15 @@ pub(super) fn callback_cache_idx(class_id: u32, method_name: &str) -> usize {
 
 pub(super) fn callback_lookup(vm: &Vm, class_id: u32, method_name: &str, signature: Option<&str>) -> Option<&'static crate::vm::CallbackTarget> {
     if let Some(entry) = &vm.callback_slots[callback_cache_idx(class_id, method_name)] {
-        if entry.class_id == class_id && std::ptr::eq(&*entry.method, method_name) && entry.signature.as_deref() == signature {
+        if entry.class_id == class_id && std::ptr::eq(entry.method, method_name) && entry.signature.as_deref() == signature {
             return Some(entry.target);
         }
-        if entry.class_id == class_id && &*entry.method == method_name && entry.signature.as_deref() == signature {
+        if entry.class_id == class_id && entry.method == method_name && entry.signature.as_deref() == signature {
             return Some(entry.target);
         }
     }
     let key = callback_key(class_id, method_name, signature);
-    vm.callback_cache.get(&key)?.iter().find(|entry| entry.class_id == class_id && &*entry.method == method_name && entry.signature.as_deref() == signature).map(|entry| entry.target)
+    vm.callback_cache.get(&key)?.iter().find(|entry| entry.class_id == class_id && entry.method == method_name && entry.signature.as_deref() == signature).map(|entry| entry.target)
 }
 
 pub(super) fn callback_insert(vm: &mut Vm, class_id: u32, method_name: &str, signature: Option<&str>, target: crate::vm::CallbackTarget) {
@@ -39,7 +39,7 @@ pub(super) fn callback_insert(vm: &mut Vm, class_id: u32, method_name: &str, sig
     }
 
     let key = callback_key(class_id, method_name, signature);
-    if vm.callback_cache.get(&key).is_some_and(|entries| entries.len() >= 8 || entries.iter().any(|entry| entry.class_id == class_id && &*entry.method == method_name && entry.signature.as_deref() == signature)) {
+    if vm.callback_cache.get(&key).is_some_and(|entries| entries.len() >= 8 || entries.iter().any(|entry| entry.class_id == class_id && entry.method == method_name && entry.signature.as_deref() == signature)) {
         return;
     }
 
@@ -270,20 +270,20 @@ pub(crate) fn invoke_instance_method_sig_vm_error(
 
         _ => return Err(format!("invoke_instance_method: object {} not an instance", this_id).into()),
     };
-    if &*class_name == "Ljava/util/function/Function$Identity;" && method_name == "apply" {
+    if class_name == "Ljava/util/function/Function$Identity;" && method_name == "apply" {
         return Ok(args.first().copied().unwrap_or(0) as u64);
     }
-    if &*class_name == "Ljava/util/function/Function$AndThen;" && method_name == "apply" {
+    if class_name == "Ljava/util/function/Function$AndThen;" && method_name == "apply" {
         let arg0 = args.first().copied().unwrap_or(0);
         return invoke_and_then_chain(vm, this_id, "Ljava/util/function/Function$AndThen;", "apply", "Function", &[arg0], true);
     }
 
-    if &*class_name == "Ljava/util/function/Consumer$AndThen;" && method_name == crate::vm::METHOD_ACCEPT {
+    if class_name == "Ljava/util/function/Consumer$AndThen;" && method_name == crate::vm::METHOD_ACCEPT {
         let arg0 = args.first().copied().unwrap_or(0);
         return invoke_and_then_chain(vm, this_id, "Ljava/util/function/Consumer$AndThen;", crate::vm::METHOD_ACCEPT, "Consumer", &[arg0], false);
     }
 
-    if &*class_name == "Ljava/util/function/BiConsumer$AndThen;" && method_name == crate::vm::METHOD_ACCEPT {
+    if class_name == "Ljava/util/function/BiConsumer$AndThen;" && method_name == crate::vm::METHOD_ACCEPT {
         let arg0 = args.first().copied().unwrap_or(0);
         let arg1 = args.get(1).copied().unwrap_or(0);
         return invoke_and_then_chain(vm, this_id, "Ljava/util/function/BiConsumer$AndThen;", crate::vm::METHOD_ACCEPT, "BiConsumer", &[arg0, arg1], false);
@@ -470,7 +470,7 @@ pub(crate) fn invoke_instance_method_sig_vm_error(
                     }
                 }
 
-                if next.is_none() && &*cname == "Ljava/lang/Enum;" {
+                if next.is_none() && cname == "Ljava/lang/Enum;" {
                     next = Some(crate::vm::intern_class_name("Ljava/lang/Object;"));
                 }
                 cur = next;

@@ -574,7 +574,7 @@ fn write_field_val(
 
         let mut slot_found = false;
         if let Some(cname) = class_name {
-            let slot_class = if dclass.is_empty() { &*cname } else { dclass };
+            let slot_class = if dclass.is_empty() { cname } else { dclass };
             if let Some(slot) = vm.get_or_compute_field_slot(slot_class, fname) {
                 vm.heap.set_slot(obj_id, slot as usize, low);
                 if is_wide {

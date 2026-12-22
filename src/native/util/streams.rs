@@ -204,7 +204,7 @@ pub(super) fn apply_collector(vm: &mut Vm, collector_id: u32, elems: &[u32]) -> 
         _ => "",
     };
 
-    if &*collector_class == "Ljava/util/stream/Collectors$ToList;" {
+    if collector_class == "Ljava/util/stream/Collectors$ToList;" {
         let mut fields = crate::vm::InstanceFields::default();
         for (i, eid) in elems.iter().enumerate() {
             fields.set_elem((i) as usize, *eid);
@@ -217,7 +217,7 @@ pub(super) fn apply_collector(vm: &mut Vm, collector_id: u32, elems: &[u32]) -> 
         }));
     }
 
-    if &*collector_class == "Ljava/util/stream/Collectors$ToCollection;" {
+    if collector_class == "Ljava/util/stream/Collectors$ToCollection;" {
         let supplier_id = field_u32(vm, collector_id, "supplierFn");
 
         if supplier_id == 0 {
@@ -236,7 +236,7 @@ pub(super) fn apply_collector(vm: &mut Vm, collector_id: u32, elems: &[u32]) -> 
         return Ok(collection_id);
     }
 
-    if &*collector_class == "Ljava/util/stream/Collectors$ToMap;" {
+    if collector_class == "Ljava/util/stream/Collectors$ToMap;" {
         let (key_fn, val_fn) = match vm.heap.get(collector_id) {
             Some(DalvikObject::Instance { fields, .. }) => (
                 fields.get("keyFn").copied().unwrap_or(0),
@@ -262,7 +262,7 @@ pub(super) fn apply_collector(vm: &mut Vm, collector_id: u32, elems: &[u32]) -> 
         }));
     }
 
-    if &*collector_class == "Ljava/util/stream/Collectors$Joining;" {
+    if collector_class == "Ljava/util/stream/Collectors$Joining;" {
         let (delim_id, prefix_id, suffix_id) = match vm.heap.get(collector_id) {
             Some(DalvikObject::Instance { fields, .. }) => (
                 fields.get("delimiter").copied().unwrap_or(0),
@@ -285,7 +285,7 @@ pub(super) fn apply_collector(vm: &mut Vm, collector_id: u32, elems: &[u32]) -> 
         return Ok(vm.heap.alloc_string(&joined));
     }
 
-    if &*collector_class == "Ljava/util/stream/Collectors$Counting;" {
+    if collector_class == "Ljava/util/stream/Collectors$Counting;" {
         let n = elems.len() as i64;
         let mut fields = crate::hash::InternalMap::default();
         fields.insert(crate::vm::FIELD_VALUE.to_string(), n as u32);
@@ -297,7 +297,7 @@ pub(super) fn apply_collector(vm: &mut Vm, collector_id: u32, elems: &[u32]) -> 
         }));
     }
 
-    if &*collector_class == "Ljava/util/stream/Collectors$GroupingBy;" {
+    if collector_class == "Ljava/util/stream/Collectors$GroupingBy;" {
         let (classifier, downstream) = match vm.heap.get(collector_id) {
             Some(DalvikObject::Instance { fields, .. }) => (
                 fields.get("classifierFn").copied().unwrap_or(0),
@@ -352,7 +352,7 @@ pub(super) fn apply_collector(vm: &mut Vm, collector_id: u32, elems: &[u32]) -> 
         }));
     }
 
-    if &*collector_class == "Ljava/util/stream/Collectors$Mapping;" {
+    if collector_class == "Ljava/util/stream/Collectors$Mapping;" {
         let (mapper, downstream) = match vm.heap.get(collector_id) {
             Some(DalvikObject::Instance { fields, .. }) => (
                 fields.get("mapperFn").copied().unwrap_or(0),
