@@ -2270,13 +2270,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/net/InetSocketAddress", "getPort") | ("java/net/Socket", "getPort") => {
-            let this_id = ctx.this();
-            let pt = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("port").copied().unwrap_or(0),
-                _ => 0,
-            };
-
-            Some(ctx.ok_val(pt as u64))
+            Some(ctx.ok_val(field_u32(ctx.vm, ctx.this(), "port") as u64))
         }
 
         ("java/net/InetSocketAddress", "getHostName") => {
@@ -2309,13 +2303,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/net/InetSocketAddress", "getAddress") => {
-            let this_id = ctx.this();
-            let addr_id = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("addr").copied().unwrap_or(0),
-                _ => 0,
-            };
-
-            Some(ctx.ok_val(addr_id as u64))
+            Some(ctx.ok_val(field_u32(ctx.vm, ctx.this(), "addr") as u64))
         }
         ("java/net/InetSocketAddress", "isUnresolved") => {
             let this_id = ctx.this();
@@ -2526,13 +2514,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/net/URI", crate::vm::METHOD_TO_STRING) => {
-            let this_id = ctx.this();
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                let sid = fields.get("string").copied().unwrap_or(0);
-                return Some(ctx.ok_val(sid as u64));
-            }
-
-            Some(ctx.ok_val(0))
+            Some(ctx.ok_val(field_u32(ctx.vm, ctx.this(), "string") as u64))
         }
 
         ("java/net/URI", "getPath") => {
@@ -2758,23 +2740,11 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/net/URL", "getProtocol") => {
-            let this_id = ctx.this();
-            let pid = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("protocol").copied().unwrap_or(0),
-                _ => 0,
-            };
-
-            Some(ctx.ok_val(pid as u64))
+            Some(ctx.ok_val(field_u32(ctx.vm, ctx.this(), "protocol") as u64))
         }
 
         ("java/net/URL", "getHost") => {
-            let this_id = ctx.this();
-            let hid = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("host").copied().unwrap_or(0),
-                _ => 0,
-            };
-
-            Some(ctx.ok_val(hid as u64))
+            Some(ctx.ok_val(field_u32(ctx.vm, ctx.this(), "host") as u64))
         }
 
         ("java/net/URL", "getPort") => {
@@ -2809,13 +2779,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/net/URL", "getPath") => {
-            let this_id = ctx.this();
-            let pid = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_PATH).copied().unwrap_or(0),
-                _ => 0,
-            };
-
-            Some(ctx.ok_val(pid as u64))
+            Some(ctx.ok_val(field_u32(ctx.vm, ctx.this(), crate::vm::FIELD_PATH) as u64))
         }
 
         ("java/net/URL", "getFile") => {
@@ -2843,23 +2807,11 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/net/URL", "getQuery") => {
-            let this_id = ctx.this();
-            let qid = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("query").copied().unwrap_or(0),
-                _ => 0,
-            };
-
-            Some(ctx.ok_val(qid as u64))
+            Some(ctx.ok_val(field_u32(ctx.vm, ctx.this(), "query") as u64))
         }
 
         ("java/net/URL", "getRef") => {
-            let this_id = ctx.this();
-            let rid = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("ref").copied().unwrap_or(0),
-                _ => 0,
-            };
-
-            Some(ctx.ok_val(rid as u64))
+            Some(ctx.ok_val(field_u32(ctx.vm, ctx.this(), "ref") as u64))
         }
 
         ("java/net/URL", "getAuthority") => {
@@ -2879,13 +2831,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/net/URL", crate::vm::METHOD_TO_STRING) | ("java/net/URL", "toExternalForm") => {
-            let this_id = ctx.this();
-            let sid = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("spec").copied().unwrap_or(0),
-                _ => 0,
-            };
-
-            Some(ctx.ok_val(sid as u64))
+            Some(ctx.ok_val(field_u32(ctx.vm, ctx.this(), "spec") as u64))
         }
 
         ("java/net/URL", "toURI") => {
@@ -3074,13 +3020,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/net/HttpURLConnection", "getErrorStream") => {
-            let this_id = ctx.this();
-            let err_id = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("errorStream").copied().unwrap_or(0),
-                _ => 0,
-            };
-
-            Some(ctx.ok_val(err_id as u64))
+            Some(ctx.ok_val(field_u32(ctx.vm, ctx.this(), "errorStream") as u64))
         }
 
         ("java/net/URLConnection", "getOutputStream") => {
@@ -3141,13 +3081,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/net/HttpURLConnection", "getRequestMethod") => {
-            let this_id = ctx.this();
-            let mid = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_METHOD).copied().unwrap_or(0),
-                _ => 0,
-            };
-
-            Some(ctx.ok_val(mid as u64))
+            Some(ctx.ok_val(field_u32(ctx.vm, ctx.this(), crate::vm::FIELD_METHOD) as u64))
         }
 
         ("java/net/URLConnection", "setRequestProperty")
@@ -3363,13 +3297,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/net/URLConnection", "getDoOutput") => {
-            let this_id = ctx.this();
-            let b = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("doOutput").copied().unwrap_or(0),
-                _ => 0,
-            };
-
-            Some(ctx.ok_bool(b != 0))
+            Some(ctx.ok_bool(field_u32(ctx.vm, ctx.this(), "doOutput") != 0))
         }
 
         ("java/net/URLConnection", "setConnectTimeout") => {
@@ -3387,13 +3315,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/net/URLConnection", "getConnectTimeout") => {
-            let this_id = ctx.this();
-            let to = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("connectTimeout").copied().unwrap_or(0),
-                _ => 0,
-            };
-
-            Some(ctx.ok_val(to as u64))
+            Some(ctx.ok_val(field_u32(ctx.vm, ctx.this(), "connectTimeout") as u64))
         }
 
         ("java/net/URLConnection", "setReadTimeout") => {
@@ -3411,13 +3333,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/net/URLConnection", "getReadTimeout") => {
-            let this_id = ctx.this();
-            let to = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("readTimeout").copied().unwrap_or(0),
-                _ => 0,
-            };
-
-            Some(ctx.ok_val(to as u64))
+            Some(ctx.ok_val(field_u32(ctx.vm, ctx.this(), "readTimeout") as u64))
         }
 
         ("java/net/HttpURLConnection", "disconnect") => {
@@ -3715,13 +3631,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/net/ServerSocket", "isBound") => {
-            let this_id = ctx.this();
-            let bound = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("bound").copied().unwrap_or(0),
-                _ => 0,
-            };
-
-            Some(ctx.ok_bool(bound != 0))
+            Some(ctx.ok_bool(field_u32(ctx.vm, ctx.this(), "bound") != 0))
         }
 
         ("java/net/ServerSocket", "isClosed") => {
@@ -3922,13 +3832,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/net/Socket", "isBound") => {
-            let this_id = ctx.this();
-            let bound = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("bound").copied().unwrap_or(0) == 1,
-                _ => false,
-            };
-
-            Some(ctx.ok_bool(bound))
+            Some(ctx.ok_bool(field_u32(ctx.vm, ctx.this(), "bound") == 1))
         }
 
         ("java/net/Socket", "getLocalPort") => {

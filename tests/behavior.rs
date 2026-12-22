@@ -527,3 +527,8 @@ fn no_such_file_dispatch_behavior() {
 fn attributes_dispatch_behavior() {
     check("AttributesDispatchBehavior");
 }
+
+#[test]
+fn net_field_getter_behavior() {
+    check("NetFieldGetterBehavior");
+}
