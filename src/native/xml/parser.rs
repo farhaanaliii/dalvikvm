@@ -1172,7 +1172,7 @@ impl Parser {
                 // DTD can stamp the same defaults onto every element, so
                 // charge the materialized name and value against the
                 // expanded size limit before cloning them.
-                self.expanded_chars = self.expanded_chars.saturating_add(default.qname.len() + value.len());
+                self.expanded_chars = self.expanded_chars.saturating_add(default.qname.len() + value.len() + 64);
                 if self.expanded_chars > MAX_EXPANDED_CHARS {
                     return Err(self.error("attribute default expansion size limit exceeded"));
                 }
