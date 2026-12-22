@@ -2654,11 +2654,7 @@ pub(crate) fn string_hash_code<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b
 
 }
 
-pub(crate) fn string_to_string<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
-        let mut call_owned = crate::native::call::NativeCall::with_state(vm, identity, args, state);
-        let call = &mut call_owned;
-        let _vm = &mut *call.vm;
-        let args = call.args;
+pub(crate) fn string_to_string<'a, 'b>(_vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     Ok(Some(this_id as u64))
 

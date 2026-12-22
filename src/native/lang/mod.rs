@@ -2917,11 +2917,7 @@ fn class_assignable(vm: &Vm, from: &str, to: &str) -> bool {
 // Registered native bodies: registration resolves each declaring
 // identity to exactly one of these through the one native route.
 
-pub(crate) fn object_equals<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
-        let mut call_owned = crate::native::call::NativeCall::with_state(vm, identity, args, state);
-        let call = &mut call_owned;
-        let _vm = &mut *call.vm;
-        let args = call.args;
+pub(crate) fn object_equals<'a, 'b>(_vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let a = args.first().copied().unwrap_or(0);
     if a == 0 {
         return Err("java.lang.NullPointerException".to_string());
@@ -2933,20 +2929,12 @@ pub(crate) fn object_equals<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b cra
 
 }
 
-pub(crate) fn object_hash_code<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
-        let mut call_owned = crate::native::call::NativeCall::with_state(vm, identity, args, state);
-        let call = &mut call_owned;
-        let _vm = &mut *call.vm;
-        let args = call.args;
+pub(crate) fn object_hash_code<'a, 'b>(_vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     Ok(Some(args.first().copied().unwrap_or(0) as u64))
 
 }
 
-pub(crate) fn object_init<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
-        let mut call_owned = crate::native::call::NativeCall::with_state(vm, identity, args, state);
-        let call = &mut call_owned;
-        let _vm = &mut *call.vm;
-        let _args = call.args;
+pub(crate) fn object_init<'a, 'b>(_vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, _args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     Ok(None)
 
 }
@@ -2975,11 +2963,7 @@ pub(crate) fn object_get_class<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b
 
 }
 
-pub(crate) fn math_min_int<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
-        let mut call_owned = crate::native::call::NativeCall::with_state(vm, identity, args, state);
-        let call = &mut call_owned;
-        let _vm = &mut *call.vm;
-        let args = call.args;
+pub(crate) fn math_min_int<'a, 'b>(_vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let a = args.first().copied().unwrap_or(0) as i32;
     let b = args.get(1).copied().unwrap_or(0) as i32;
 
@@ -2987,11 +2971,7 @@ pub(crate) fn math_min_int<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crat
 
 }
 
-pub(crate) fn math_max_int<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
-        let mut call_owned = crate::native::call::NativeCall::with_state(vm, identity, args, state);
-        let call = &mut call_owned;
-        let _vm = &mut *call.vm;
-        let args = call.args;
+pub(crate) fn math_max_int<'a, 'b>(_vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let a = args.first().copied().unwrap_or(0) as i32;
     let b = args.get(1).copied().unwrap_or(0) as i32;
 
@@ -2999,11 +2979,7 @@ pub(crate) fn math_max_int<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crat
 
 }
 
-pub(crate) fn math_abs_int<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
-        let mut call_owned = crate::native::call::NativeCall::with_state(vm, identity, args, state);
-        let call = &mut call_owned;
-        let _vm = &mut *call.vm;
-        let args = call.args;
+pub(crate) fn math_abs_int<'a, 'b>(_vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let a = args.first().copied().unwrap_or(0) as i32;
     Ok(Some(a.wrapping_abs() as u32 as u64))
 
@@ -3064,38 +3040,22 @@ pub(crate) fn java_max_f32(a: f32, b: f32) -> f32 {
     if a > b { a } else { b }
 }
 
-pub(crate) fn math_min_long<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
-        let mut call_owned = crate::native::call::NativeCall::with_state(vm, identity, args, state);
-        let call = &mut call_owned;
-        let _vm = &mut *call.vm;
-        let args = call.args;
+pub(crate) fn math_min_long<'a, 'b>(_vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     Ok(Some(arg_i64(args, 0).min(arg_i64(args, 2)) as u64))
 
 }
 
-pub(crate) fn math_max_long<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
-        let mut call_owned = crate::native::call::NativeCall::with_state(vm, identity, args, state);
-        let call = &mut call_owned;
-        let _vm = &mut *call.vm;
-        let args = call.args;
+pub(crate) fn math_max_long<'a, 'b>(_vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     Ok(Some(arg_i64(args, 0).max(arg_i64(args, 2)) as u64))
 
 }
 
-pub(crate) fn math_abs_long<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
-        let mut call_owned = crate::native::call::NativeCall::with_state(vm, identity, args, state);
-        let call = &mut call_owned;
-        let _vm = &mut *call.vm;
-        let args = call.args;
+pub(crate) fn math_abs_long<'a, 'b>(_vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     Ok(Some(arg_i64(args, 0).wrapping_abs() as u64))
 
 }
 
-pub(crate) fn math_min_float<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
-        let mut call_owned = crate::native::call::NativeCall::with_state(vm, identity, args, state);
-        let call = &mut call_owned;
-        let _vm = &mut *call.vm;
-        let args = call.args;
+pub(crate) fn math_min_float<'a, 'b>(_vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let a = f32::from_bits(args.first().copied().unwrap_or(0));
     let b = f32::from_bits(args.get(1).copied().unwrap_or(0));
 
@@ -3103,11 +3063,7 @@ pub(crate) fn math_min_float<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b cr
 
 }
 
-pub(crate) fn math_max_float<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
-        let mut call_owned = crate::native::call::NativeCall::with_state(vm, identity, args, state);
-        let call = &mut call_owned;
-        let _vm = &mut *call.vm;
-        let args = call.args;
+pub(crate) fn math_max_float<'a, 'b>(_vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let a = f32::from_bits(args.first().copied().unwrap_or(0));
     let b = f32::from_bits(args.get(1).copied().unwrap_or(0));
 
@@ -3115,75 +3071,43 @@ pub(crate) fn math_max_float<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b cr
 
 }
 
-pub(crate) fn math_abs_float<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
-        let mut call_owned = crate::native::call::NativeCall::with_state(vm, identity, args, state);
-        let call = &mut call_owned;
-        let _vm = &mut *call.vm;
-        let args = call.args;
+pub(crate) fn math_abs_float<'a, 'b>(_vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let a = f32::from_bits(args.first().copied().unwrap_or(0));
     Ok(Some(a.abs().to_bits() as u64))
 
 }
 
-pub(crate) fn math_min_double<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
-        let mut call_owned = crate::native::call::NativeCall::with_state(vm, identity, args, state);
-        let call = &mut call_owned;
-        let _vm = &mut *call.vm;
-        let args = call.args;
+pub(crate) fn math_min_double<'a, 'b>(_vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     Ok(Some(java_min_f64(arg_f64(args, 0), arg_f64(args, 2)).to_bits()))
 
 }
 
-pub(crate) fn math_max_double<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
-        let mut call_owned = crate::native::call::NativeCall::with_state(vm, identity, args, state);
-        let call = &mut call_owned;
-        let _vm = &mut *call.vm;
-        let args = call.args;
+pub(crate) fn math_max_double<'a, 'b>(_vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     Ok(Some(java_max_f64(arg_f64(args, 0), arg_f64(args, 2)).to_bits()))
 
 }
 
-pub(crate) fn math_abs_double<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
-        let mut call_owned = crate::native::call::NativeCall::with_state(vm, identity, args, state);
-        let call = &mut call_owned;
-        let _vm = &mut *call.vm;
-        let args = call.args;
+pub(crate) fn math_abs_double<'a, 'b>(_vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     Ok(Some(arg_f64(args, 0).abs().to_bits()))
 
 }
 
-pub(crate) fn math_sqrt<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
-        let mut call_owned = crate::native::call::NativeCall::with_state(vm, identity, args, state);
-        let call = &mut call_owned;
-        let _vm = &mut *call.vm;
-        let args = call.args;
+pub(crate) fn math_sqrt<'a, 'b>(_vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     Ok(Some(arg_f64(args, 0).sqrt().to_bits()))
 
 }
 
-pub(crate) fn math_ceil<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
-        let mut call_owned = crate::native::call::NativeCall::with_state(vm, identity, args, state);
-        let call = &mut call_owned;
-        let _vm = &mut *call.vm;
-        let args = call.args;
+pub(crate) fn math_ceil<'a, 'b>(_vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     Ok(Some(arg_f64(args, 0).ceil().to_bits()))
 
 }
 
-pub(crate) fn math_floor<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
-        let mut call_owned = crate::native::call::NativeCall::with_state(vm, identity, args, state);
-        let call = &mut call_owned;
-        let _vm = &mut *call.vm;
-        let args = call.args;
+pub(crate) fn math_floor<'a, 'b>(_vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     Ok(Some(arg_f64(args, 0).floor().to_bits()))
 
 }
 
-pub(crate) fn math_round_float<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
-        let mut call_owned = crate::native::call::NativeCall::with_state(vm, identity, args, state);
-        let call = &mut call_owned;
-        let _vm = &mut *call.vm;
-        let args = call.args;
+pub(crate) fn math_round_float<'a, 'b>(_vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let a = f32::from_bits(args.first().copied().unwrap_or(0));
     let res = if a.is_nan() { 0i32 } else { (a + 0.5f32).floor() as i32 };
 
@@ -3191,11 +3115,7 @@ pub(crate) fn math_round_float<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b 
 
 }
 
-pub(crate) fn math_round_double<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
-        let mut call_owned = crate::native::call::NativeCall::with_state(vm, identity, args, state);
-        let call = &mut call_owned;
-        let _vm = &mut *call.vm;
-        let args = call.args;
+pub(crate) fn math_round_double<'a, 'b>(_vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let a = arg_f64(args, 0);
     let res = if a.is_nan() { 0i64 } else { (a + 0.5f64).floor() as i64 };
 
@@ -3203,30 +3123,18 @@ pub(crate) fn math_round_double<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b
 
 }
 
-pub(crate) fn system_identity_hash_code<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
-        let mut call_owned = crate::native::call::NativeCall::with_state(vm, identity, args, state);
-        let call = &mut call_owned;
-        let _vm = &mut *call.vm;
-        let args = call.args;
+pub(crate) fn system_identity_hash_code<'a, 'b>(_vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     Ok(Some(args.first().copied().unwrap_or(0) as u64))
 
 }
 
-pub(crate) fn system_current_time_millis<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
-        let mut call_owned = crate::native::call::NativeCall::with_state(vm, identity, args, state);
-        let call = &mut call_owned;
-        let _vm = &mut *call.vm;
-        let _args = call.args;
+pub(crate) fn system_current_time_millis<'a, 'b>(_vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, _args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
     Ok(Some(ms))
 
 }
 
-pub(crate) fn system_nano_time<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
-        let mut call_owned = crate::native::call::NativeCall::with_state(vm, identity, args, state);
-        let call = &mut call_owned;
-        let _vm = &mut *call.vm;
-        let _args = call.args;
+pub(crate) fn system_nano_time<'a, 'b>(_vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, _args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let ns = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos() as u64;
     Ok(Some(ns))
 
