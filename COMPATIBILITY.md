@@ -131,11 +131,27 @@ Plenty of methods have never been exercised by a real program yet.
   Cipher cannot encrypt with those keys here.
 - `HashMap` iterates in insertion order. The Java spec does not
   define an order, but it can differ from what a JDK prints.
-- XML limits: no XPath (`javax.xml.xpath` is not implemented), no
-  XSLT stylesheet compilation (identity transform only), no DTD
-  validation or XML Schema validation (the validating flag is stored
-  but no validation runs), and no XInclude processing. Attribute
-  order is document order, which can differ from a JDK print.
+- `List.subList` is a backed view: mutations through the view write
+  through to the owner list. Iterator and listIterator mutation on a
+  view, concurrent-modification detection, and the
+  `RandomAccessSubList` class name are unproven.
+- `Class.getMethod` coverage is bounded by the native overload
+  table. A real native method absent from the table reports
+  `NoSuchMethodException` instead of an invented `Method`; table
+  coverage is the bound.
+- Some exception message texts differ from a JDK while the type and
+  throw site match: the `NullPointerException` message is Android
+  style (the JDK 17 helpful message needs local variable info dex
+  does not carry), the `ClassCastException` message lacks JDK module
+  text, and the `PatternSyntaxException` message comes from the Rust
+  regex crate.
+- XML limits: no XPath (`javax.xml.xpath` is not implemented;
+  `XPathFactory.newInstance` throws `UnsatisfiedLinkError` naming
+  the method), no XSLT stylesheet compilation (identity transform
+  only), no DTD validation or XML Schema validation (the validating
+  flag is stored but no validation runs), and no XInclude
+  processing. Attribute order is document order, which can differ
+  from a JDK print.
 - No JIT, and bytecode runs one thread at a time. Correctness first,
   speed second.
 - This is a headless bytecode runner, not an Android emulator. No
