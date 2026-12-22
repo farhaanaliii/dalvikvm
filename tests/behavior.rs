@@ -149,6 +149,11 @@ fn prim_stream_consolidation_behavior() {
 }
 
 #[test]
+fn atomics_consolidation_behavior() {
+    check("AtomicsConsolidationBehavior");
+}
+
+#[test]
 fn concurrent_behavior() {
     check("ConcurrentBehavior");
 }

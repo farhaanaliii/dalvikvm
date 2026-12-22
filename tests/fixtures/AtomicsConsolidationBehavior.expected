@@ -1,0 +1,46 @@
+int default=0
+int set=-5 intValue=-5 longValue=-5
+int lazySet=7 getAndSet=7 now=10
+int cas fail=false now=10
+int cas ok=true now=11
+int weak fail=false now=11
+int weak ok=true now=12
+int wrap getAndIncrement=2147483647 now=-2147483648
+int wrap incrementAndGet=-2147483647 now=-2147483647
+int wrap getAndDecrement=-2147483648 now=2147483647
+int wrap decrementAndGet=2147483646 now=2147483646
+int getAndAdd=2147483647 now=-2147483647
+int addAndGet=2147483646 now=2147483646
+int addAndGet extreme=-2147483643 now=-2147483643
+int toString=-2147483648,12
+bool default=false
+bool set=true getAndSet=true now=false
+bool lazySet=true
+bool cas fail=false now=true
+bool cas ok=true now=false
+bool weak ok=true now=true
+bool weak fail=false now=true
+bool init=true,false
+long default=0
+long set=-1 longValue=-1
+long lazySet=4294967301 getAndSet=4294967301 now=-4294967296
+long cas fail=false now=-4294967296
+long cas ok=true now=9223372036854775807
+long weak ok=true now=-9223372036854775808
+long weak fail=false now=-9223372036854775808
+long wrap getAndIncrement=-9223372036854775808 now=-9223372036854775807
+long wrap incrementAndGet=-9223372036854775808 now=-9223372036854775808
+long wrap getAndDecrement=-9223372036854775808 now=9223372036854775807
+long wrap decrementAndGet=9223372036854775807 now=9223372036854775807
+long getAndAdd carry=4294967295 now=4294967296
+long addAndGet borrow=4294967294 now=4294967294
+long addAndGet extreme=-9223372032559808514 now=-9223372032559808514
+identity same=false a1=2 a2=1
+dex subclass override toString=myint:3 inherited incrementAndGet=4 toString=myint:4
+dex subclass inherited get=4 cas=true now=6
+dex subclass override weak=true now=true
+seq 100 90 90 true 42
+thread counter=1000
+null int get npe
+null long set npe
+null bool cas npe
