@@ -1043,10 +1043,10 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
 
     let result = invoke_inner(ctx, sub);
 
-    if let Some((owner, from, old_len)) = sublist {
-        if matches!(ctx.method, "set" | "add" | "addAll" | "remove" | "removeAll" | "retainAll" | "removeIf" | "clear" | "sort" | "replaceAll") {
-            write_sublist_view(ctx.vm, raw_id, owner, from, old_len);
-        }
+    if let Some((owner, from, old_len)) = sublist
+        && matches!(ctx.method, "set" | "add" | "addAll" | "remove" | "removeAll" | "retainAll" | "removeIf" | "clear" | "sort" | "replaceAll")
+    {
+        write_sublist_view(ctx.vm, raw_id, owner, from, old_len);
     }
 
     if is_descending_view && matches!(ctx.method, "put" | "putAll" | "putIfAbsent" | "remove" | "clear" | "replace" | "replaceAll" | "compute" | "computeIfAbsent" | "computeIfPresent" | "merge" | "pollFirstEntry" | "pollLastEntry") {
