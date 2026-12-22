@@ -212,7 +212,7 @@ impl Vm {
             let mut name_slots = InternalMap::default();
             for (slot, slot_name) in slot_names.iter().enumerate() {
                 if !slot_name.is_empty() {
-                    name_slots.insert(Box::from(slot_name.as_ref()), slot as u32);
+                    name_slots.insert(Box::from(slot_name), slot as u32);
                 }
             }
             let layout = FieldLayout::new(name_slots, intern_class_id(&name), total_slots, ref_mask);
