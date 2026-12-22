@@ -144,6 +144,11 @@ fn stream_primitive_behavior() {
 }
 
 #[test]
+fn prim_stream_consolidation_behavior() {
+    check("PrimStreamConsolidationBehavior");
+}
+
+#[test]
 fn concurrent_behavior() {
     check("ConcurrentBehavior");
 }

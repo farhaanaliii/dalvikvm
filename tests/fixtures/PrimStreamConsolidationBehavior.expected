@@ -1,0 +1,80 @@
+int-of=[3,-1,3,0]
+int-of-single=[-5]
+int-of-array=[7,8]
+int-empty-count=0
+int-range=[-2,-1,0,1]
+int-range-closed=[-2,-1,0,1,2]
+int-range-empty=0,0
+int-map-filter=[1,4,16,25,49]
+int-dex-pred=[0,2,4] calls=6
+int-skip-limit=[3,4]
+int-skip-past=0 limit0=0
+int-sorted=[-2147483648,-3,0,5,5,2147483647]
+int-distinct=[2,-1,0]
+int-forEach=4;5;6;7;8;
+int-any=true calls=2
+int-match=true,false,true,true,false,true
+int-find=9,9,false
+int-reduce=123,false,41,103
+int-boxed=[-1, 0, 123456]
+int-mapToObj=[n1, n2]
+int-mapToLong=[-5000000000,10000000000]
+int-mapToDouble=[0.5,1.5]
+int-sum-min-max-avg=6,-1,4,3.0,0,false,false
+int-iter=true,-7,8,false
+long-of=[5000000000,-1,0]
+long-of-single=[-9]
+long-of-array=[7,-8]
+long-empty-count=0
+long-range=[-1,0,1] closed=[5000000000,5000000001,5000000002]
+long-map-filter=[5000000000,5000000001,5000000002,5000000003,5000000004,5000000005]
+long-big-pred=[5000000000]
+long-skip-limit=[8,9]
+long-sorted=[-9223372036854775808,-3,5,5,9223372036854775807]
+long-distinct=[2,-1]
+long-forEach=4000000000;5;6;
+long-match=true,true,true,true
+long-find=5000000000,false
+long-reduce=123,false,41
+long-boxed=[-1, 5000000000]
+long-mapToObj=[L1, L2]
+long-mapToInt=[705032704,-1]
+long-mapToDouble=[0.5,1.5]
+long-sum-min-max-avg=6,-1,4,3.0,false
+long-iter=-7,5000000000,false
+double-of=[1.5,-0.0,0.0]
+double-of-single=[-2.5]
+double-of-array=[7.5,-8.5]
+double-empty-count=0
+double-map-filter=[3.0,4.5]
+double-skip-limit=[2.0,3.0]
+double-sorted=[-Infinity,-1.0,-0.0,0.0,1.0,Infinity,NaN]
+double-distinct=[NaN,0.0,-0.0,1.5]
+double-forEach=1.5;-2.5;3.5;
+double-match=true,true,true,true
+double-find=NaN,false
+double-reduce=4.0,false,4.5
+double-boxed=[-0.0, 1.5]
+double-mapToObj=[D1.5]
+double-mapToInt=[1,-1]
+double-mapToLong=[5000000000,-1]
+double-sum-min-max-avg=4.0,-1.0,4.0,3.0,false
+double-max-nan=NaN
+double-iter=-7.5,8.5,false
+stream-mapToInt=[1,2,3]
+stream-mapToLong=[5000000001,5000000002]
+stream-mapToDouble=[0.5,1.0]
+arrays-int=[3,8]
+arrays-long=[5,3]
+arrays-double=[8.5]
+chars=[65,122] codePoints=[65,128512,122]
+identity=true,true,true,false,false
+identity-parallel=true,3
+dex-map-override
+dex-override=[99] sum=-7
+skip-neg=java.lang.IllegalArgumentException
+limit-neg=java.lang.IllegalArgumentException
+dskip-neg=java.lang.IllegalArgumentException
+cb-int=java.lang.IllegalStateException:boom-int
+cb-long=java.lang.IllegalArgumentException:boom-long
+cb-double=java.lang.UnsupportedOperationException:boom-double

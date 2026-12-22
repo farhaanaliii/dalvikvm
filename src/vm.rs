@@ -215,9 +215,7 @@ pub enum NativeResource {
     Hasher(String, Vec<u8>),
     Buffer(Vec<u8>),
     Stream(Vec<u32>),
-    IntStream(Vec<u32>),
-    LongStream(Vec<u64>),
-    DoubleStream(Vec<u64>),
+    PrimStream(u8, Vec<u64>),
     Crc32(crc32fast::Hasher),
     Deflater(std::sync::Arc<std::sync::Mutex<flate2::Compress>>),
     Inflater(std::sync::Arc<std::sync::Mutex<flate2::Decompress>>),
@@ -1902,8 +1900,8 @@ fn approx_object_bytes(obj: &DalvikObject) -> usize {
 
         DalvikObject::Native(resource) => 32 + match resource {
             NativeResource::Hasher(_, buf) | NativeResource::Buffer(buf) => buf.len(),
-            NativeResource::Stream(ids) | NativeResource::IntStream(ids) => ids.len() * 4,
-            NativeResource::LongStream(ids) | NativeResource::DoubleStream(ids) => ids.len() * 8,
+            NativeResource::Stream(ids) => ids.len() * 4,
+            NativeResource::PrimStream(kind, ids) => ids.len() * if *kind == 0 { 4 } else { 8 },
             NativeResource::Crc32(_) | NativeResource::Deflater(_) | NativeResource::Inflater(_) => 256,
             NativeResource::ZipArchive(entries) => entries.iter().map(|e| e.0.len() + e.1.len() + 64).sum(),
         },

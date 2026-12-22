@@ -662,16 +662,9 @@ pub fn format_arg(vm: &Vm, shorty: &str, args: &[u32]) -> String {
                         format!("Stream(len={})@{:x}", s.len(), id)
                     }
 
-                    Some(DalvikObject::Native(NativeResource::IntStream(s))) => {
-                        format!("IntStream(len={})@{:x}", s.len(), id)
-                    }
-
-                    Some(DalvikObject::Native(NativeResource::LongStream(s))) => {
-                        format!("LongStream(len={})@{:x}", s.len(), id)
-                    }
-
-                    Some(DalvikObject::Native(NativeResource::DoubleStream(s))) => {
-                        format!("DoubleStream(len={})@{:x}", s.len(), id)
+                    Some(DalvikObject::Native(NativeResource::PrimStream(kind, s))) => {
+                        let name = match kind { 0 => "IntStream", 1 => "LongStream", _ => "DoubleStream" };
+                        format!("{}(len={})@{:x}", name, s.len(), id)
                     }
 
                     Some(DalvikObject::Native(NativeResource::Crc32(_))) => {
