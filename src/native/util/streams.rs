@@ -213,7 +213,7 @@ pub(super) fn apply_collector(vm: &mut Vm, collector_id: u32, elems: &[u32]) -> 
         fields.set_coll_len((elems.len() as u32) as usize);
         return Ok(vm.heap.alloc(DalvikObject::Instance {
             class_name: crate::vm::intern_class_name("Ljava/util/ArrayList;"),
-            fields: fields,
+            fields,
         }));
     }
 
@@ -258,7 +258,7 @@ pub(super) fn apply_collector(vm: &mut Vm, collector_id: u32, elems: &[u32]) -> 
         fields.set_coll_len((size) as usize);
         return Ok(vm.heap.alloc(DalvikObject::Instance {
             class_name: crate::vm::intern_class_name("Ljava/util/HashMap;"),
-            fields: fields,
+            fields,
         }));
     }
 
@@ -348,7 +348,7 @@ pub(super) fn apply_collector(vm: &mut Vm, collector_id: u32, elems: &[u32]) -> 
         fields.set_coll_len((size) as usize);
         return Ok(vm.heap.alloc(DalvikObject::Instance {
             class_name: crate::vm::intern_class_name("Ljava/util/HashMap;"),
-            fields: fields,
+            fields,
         }));
     }
 
@@ -389,7 +389,7 @@ pub(super) fn apply_collector(vm: &mut Vm, collector_id: u32, elems: &[u32]) -> 
     fields.set_coll_len((unique.len() as u32) as usize);
     Ok(vm.heap.alloc(DalvikObject::Instance {
         class_name: crate::vm::intern_class_name("Ljava/util/HashSet;"),
-        fields: fields,
+        fields,
     }))
 }
 

@@ -1984,7 +1984,7 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
 
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/util/ArrayList;"),
-                fields: fields,
+                fields,
             });
 
             Some(Ok(Some(id as u64)))
@@ -1999,7 +1999,7 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
 
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/util/HashSet;"),
-                fields: fields,
+                fields,
             });
 
             Some(Ok(Some(id as u64)))
@@ -4996,7 +4996,7 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
             fields.set_coll_len((n as u32) as usize);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/util/ArrayList;"),
-                fields: fields,
+                fields,
             });
 
             Some(Ok(Some(id as u64)))
@@ -5859,7 +5859,7 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
             fields.insert(crate::vm::FIELD_UNMODIFIABLE.to_string(), 1);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/util/ArrayList;"),
-                fields: fields,
+                fields,
             });
 
             Some(Ok(Some(id as u64)))

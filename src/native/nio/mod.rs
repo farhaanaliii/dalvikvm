@@ -2404,7 +2404,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             fields.set_coll_len((lines.len() as u32) as usize);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/util/ArrayList;"),
-                fields: fields,
+                fields,
             });
 
             Some(Ok(Some(id as u64)))

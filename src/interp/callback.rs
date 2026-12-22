@@ -340,7 +340,7 @@ pub(crate) fn invoke_instance_method_sig_vm_error(
                 code: code.clone(),
                 proto: proto.clone(),
                 param_slots: param_slots as u16,
-                class_name: class_name,
+                class_name,
                 pre: crate::vm::BakedPre(pre as *const crate::opcode::PredecodedCode),
                 tiny,
                 layout,

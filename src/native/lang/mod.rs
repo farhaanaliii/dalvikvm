@@ -1892,7 +1892,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             fields.set_coll_len((size) as usize);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/util/Properties;"),
-                fields: fields,
+                fields,
             });
 
             Some(ctx.ok_val(id as u64))
