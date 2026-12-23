@@ -12,6 +12,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionHandler;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -264,6 +266,22 @@ public class ExecutorGateFixBehavior {
         System.out.println("factoryTpe " + factoryTpeInfo);
         factoryTpe.shutdown();
         System.out.println("factoryTpe await=" + factoryTpe.awaitTermination(5, TimeUnit.SECONDS));
+
+        // schedule returns a ScheduledFuture with a real getDelay.
+        ScheduledExecutorService scheduled = Executors.newSingleThreadScheduledExecutor();
+        ScheduledFuture<Integer> later = scheduled.schedule((Callable<Integer>) () -> 21,
+            400L, TimeUnit.MILLISECONDS);
+        ScheduledFuture<Integer> sooner = scheduled.schedule((Callable<Integer>) () -> 22,
+            100L, TimeUnit.MILLISECONDS);
+        long laterDelay = later.getDelay(TimeUnit.MILLISECONDS);
+        System.out.println("scheduled isScheduledFuture=" + (later instanceof ScheduledFuture)
+            + " delayPositive=" + (laterDelay > 0 && laterDelay <= 400)
+            + " compareLater=" + (later.compareTo(sooner) > 0)
+            + " compareSooner=" + (sooner.compareTo(later) < 0));
+        System.out.println("scheduled sooner=" + sooner.get() + " later=" + later.get()
+            + " delayAfter=" + (later.getDelay(TimeUnit.MILLISECONDS) <= 0));
+        scheduled.shutdown();
+        System.out.println("scheduled await=" + scheduled.awaitTermination(5, TimeUnit.SECONDS));
         System.out.println("done");
     }
 }

@@ -147,7 +147,7 @@ fn ensure_pool(ctx: &mut NativeCall) -> Option<std::sync::Arc<crate::vm::Executo
     Some(create_pool(ctx, this_id, 1, 1, usize::MAX, std::time::Duration::ZERO, daemon, false, 0, 0))
 }
 
-fn make_future_task(vm: &mut crate::vm::Vm, task_id: u32, is_callable: bool, preset_result: Option<u32>) -> u32 {
+fn make_future_task(vm: &mut crate::vm::Vm, task_id: u32, is_callable: bool, preset_result: Option<u32>, scheduled_delay: Option<std::time::Duration>) -> u32 {
     let mut fields = crate::hash::InternalMap::default();
     fields.insert("task".to_string(), task_id);
     fields.insert("taskIsCallable".to_string(), if is_callable { 1 } else { 0 });
@@ -155,10 +155,44 @@ fn make_future_task(vm: &mut crate::vm::Vm, task_id: u32, is_callable: bool, pre
         fields.insert("result".to_string(), result);
     }
 
+    // Scheduled tasks are ScheduledFutureTask, not plain FutureTask:
+    // guest code casts the schedule result to ScheduledFuture and
+    // reads getDelay. The deadline rides in fields as delay nanos
+    // plus creation wall millis, wide values split hi and lo.
+    let class_name = if let Some(delay) = scheduled_delay {
+        let delay_nanos = delay.as_nanos().min(i64::MAX as u128) as u64;
+        let created_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+        fields.insert("_delayNanosLo".to_string(), delay_nanos as u32);
+        fields.insert("_delayNanosHi".to_string(), (delay_nanos >> 32) as u32);
+        fields.insert("_createdMsLo".to_string(), created_ms as u32);
+        fields.insert("_createdMsHi".to_string(), (created_ms >> 32) as u32);
+        "Ljava/util/concurrent/ScheduledFutureTask;"
+    } else {
+        "Ljava/util/concurrent/FutureTask;"
+    };
+
     vm.heap.alloc(DalvikObject::Instance {
-        class_name: crate::vm::intern_class_name("Ljava/util/concurrent/FutureTask;"),
+        class_name: crate::vm::intern_class_name(class_name),
         fields: fields.into(),
     })
+}
+
+// Remaining delay of a scheduled future in nanoseconds, negative
+// once the deadline has passed, as Delayed.getDelay specifies.
+fn scheduled_remaining_nanos(vm: &crate::vm::Vm, future_id: u32) -> i64 {
+    let (delay_nanos, created_ms) = match vm.heap.get(future_id) {
+        Some(DalvikObject::Instance { fields, .. }) => {
+            let lo = fields.get("_delayNanosLo").copied().unwrap_or(0) as u64;
+            let hi = fields.get("_delayNanosHi").copied().unwrap_or(0) as u64;
+            let created_lo = fields.get("_createdMsLo").copied().unwrap_or(0) as u64;
+            let created_hi = fields.get("_createdMsHi").copied().unwrap_or(0) as u64;
+            ((hi << 32) | lo, (created_hi << 32) | created_lo)
+        }
+        _ => (0, 0),
+    };
+    let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+    let elapsed_nanos = now_ms.saturating_sub(created_ms).saturating_mul(1_000_000);
+    (delay_nanos as i64).saturating_sub(elapsed_nanos.min(i64::MAX as u64) as i64)
 }
 
 fn exception_text(vm: &crate::vm::Vm, error_id: u32) -> String {
@@ -482,7 +516,7 @@ fn submit_task(ctx: &mut NativeCall, task_id: u32, is_callable: bool, preset_res
     }
 
     let executor_id = ctx.this();
-    let future_id = make_future_task(ctx.vm, task_id, is_callable, preset_result);
+    let future_id = make_future_task(ctx.vm, task_id, is_callable, preset_result, None);
     ctx.vm.pin_root(future_id);
     let result = invoke_instance_method(ctx.vm, executor_id, "execute", &[future_id]);
     ctx.vm.unpin_root(future_id);
@@ -1501,7 +1535,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             };
             let pool = ensure_pool(ctx)?;
             let is_callable = ctx.sig.is_some_and(|sig| sig.contains("Callable"));
-            let future_id = make_future_task(ctx.vm, task_id, is_callable, None);
+            let future_id = make_future_task(ctx.vm, task_id, is_callable, None, Some(delay));
             let this_id = ctx.this();
             ctx.vm.pin_root(future_id);
             let result = pool_execute(ctx.vm, this_id, &pool, future_id, std::time::Instant::now() + delay);
@@ -2133,6 +2167,41 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         | ("java/util/concurrent/FutureTask", "isCancelled") => {
             let cancelled = field_u32(ctx.vm, ctx.this(), "cancelled") != 0;
             Some(ctx.ok_bool(cancelled))
+        }
+
+        ("java/util/concurrent/Delayed", "getDelay")
+        | ("java/util/concurrent/ScheduledFuture", "getDelay")
+        | ("java/util/concurrent/ScheduledFutureTask", "getDelay") => {
+            let unit_id = ctx.arg(1);
+            if unit_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let ordinal = match ctx.vm.heap.get(unit_id) {
+                Some(DalvikObject::Instance { class_name, fields }) if super::super::common::clean_class_name(class_name) == "java/util/concurrent/TimeUnit" => fields.get(crate::vm::FIELD_ORDINAL).copied().unwrap_or(2),
+                _ => return Some(Err("java.lang.ClassCastException: argument is not a java.util.concurrent.TimeUnit".to_string())),
+            };
+            let nanos_per_unit: i64 = match ordinal {
+                0 => 1,
+                1 => 1_000,
+                2 => 1_000_000,
+                3 => 1_000_000_000,
+                4 => 60_000_000_000,
+                5 => 3_600_000_000_000,
+                _ => 86_400_000_000_000,
+            };
+            let remaining = scheduled_remaining_nanos(ctx.vm, ctx.this());
+            Some(ctx.ok_val((remaining / nanos_per_unit) as u64))
+        }
+
+        ("java/util/concurrent/Delayed", "compareTo")
+        | ("java/util/concurrent/ScheduledFutureTask", "compareTo") => {
+            let other_id = ctx.arg(1);
+            if other_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let mine = scheduled_remaining_nanos(ctx.vm, ctx.this());
+            let other = scheduled_remaining_nanos(ctx.vm, other_id);
+            Some(ctx.ok_val(mine.cmp(&other) as i32 as i64 as u64))
         }
 
         ("java/util/concurrent/CountDownLatch", "<init>") => {

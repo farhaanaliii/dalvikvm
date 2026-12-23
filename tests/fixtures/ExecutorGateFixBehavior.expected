@@ -16,4 +16,7 @@ factory gate-worker daemon=true
 factory await=true
 factoryTpe gate-worker daemon=true
 factoryTpe await=true
+scheduled isScheduledFuture=true delayPositive=true compareLater=true compareSooner=true
+scheduled sooner=22 later=21 delayAfter=true
+scheduled await=true
 done
