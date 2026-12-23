@@ -331,10 +331,9 @@ impl CollState {
     }
 
     fn bucket_remove(&mut self, hash: u32, idx: usize) {
-        if let Some(bucket) = self.buckets.get_mut(&hash) {
-            if bucket.remove(idx) {
-                *bucket = Bucket::Empty;
-            }
+        if let Some(bucket) = self.buckets.get_mut(&hash)
+            && bucket.remove(idx) {
+            *bucket = Bucket::Empty;
         }
     }
 
@@ -805,15 +804,13 @@ impl InstanceFields {
 
     #[inline(always)]
     pub fn view_target(&self) -> Option<u32> {
-        if let Some(layout) = self.layout {
-            if std::ptr::eq(layout, Self::view_layout()) {
-                if let DeclaredSlots::Inline { buf, len } = &self.declared {
-                    if *len >= 1 {
-                        return if buf[0] == 0 { None } else { Some(buf[0]) };
-                    }
-                }
-                return self.declared.get_slot(0).filter(|&t| t != 0);
+        if let Some(layout) = self.layout
+            && std::ptr::eq(layout, Self::view_layout()) {
+            if let DeclaredSlots::Inline { buf, len } = &self.declared
+                && *len >= 1 {
+                return if buf[0] == 0 { None } else { Some(buf[0]) };
             }
+            return self.declared.get_slot(0).filter(|&t| t != 0);
         }
 
         self.get(FIELD_VIEW_OF).copied().filter(|&t| t != 0)
@@ -821,15 +818,13 @@ impl InstanceFields {
 
     #[inline(always)]
     pub fn view_unmodifiable(&self) -> bool {
-        if let Some(layout) = self.layout {
-            if std::ptr::eq(layout, Self::view_layout()) {
-                if let DeclaredSlots::Inline { buf, len } = &self.declared {
-                    if *len >= 2 {
-                        return buf[1] != 0;
-                    }
-                }
-                return self.declared.get_slot(1).unwrap_or(0) != 0;
+        if let Some(layout) = self.layout
+            && std::ptr::eq(layout, Self::view_layout()) {
+            if let DeclaredSlots::Inline { buf, len } = &self.declared
+                && *len >= 2 {
+                return buf[1] != 0;
             }
+            return self.declared.get_slot(1).unwrap_or(0) != 0;
         }
 
         self.get(FIELD_UNMODIFIABLE).copied().unwrap_or(0) & 1 != 0
@@ -842,17 +837,15 @@ impl InstanceFields {
 
     #[inline(always)]
     pub fn iterator_state(&self) -> (Option<u32>, u32, u32, bool) {
-        if let Some(layout) = self.layout {
-            if std::ptr::eq(layout, Self::iterator_layout()) {
-                if let DeclaredSlots::Inline { buf, len } = &self.declared {
-                    if *len >= 5 {
-                        let delegate = buf[3];
-                        return (if delegate == 0 { None } else { Some(delegate) }, buf[0], buf[1], buf[4] & 2 != 0);
-                    }
-                }
-                let delegate = self.declared.get_slot(3).unwrap_or(0);
-                return (if delegate == 0 { None } else { Some(delegate) }, self.declared.get_slot(0).unwrap_or(0), self.declared.get_slot(1).unwrap_or(0), self.declared.get_slot(4).unwrap_or(0) & 2 != 0);
+        if let Some(layout) = self.layout
+            && std::ptr::eq(layout, Self::iterator_layout()) {
+            if let DeclaredSlots::Inline { buf, len } = &self.declared
+                && *len >= 5 {
+                let delegate = buf[3];
+                return (if delegate == 0 { None } else { Some(delegate) }, buf[0], buf[1], buf[4] & 2 != 0);
             }
+            let delegate = self.declared.get_slot(3).unwrap_or(0);
+            return (if delegate == 0 { None } else { Some(delegate) }, self.declared.get_slot(0).unwrap_or(0), self.declared.get_slot(1).unwrap_or(0), self.declared.get_slot(4).unwrap_or(0) & 2 != 0);
         }
 
         (self.get(FIELD_DELEGATE_ITER).copied().filter(|&d| d != 0), self.get(FIELD_TARGET).copied().unwrap_or(0), self.get(FIELD_CURSOR).copied().unwrap_or(0), self.get(FIELD_DESCENDING).copied().unwrap_or(0) != 0)
@@ -860,19 +853,17 @@ impl InstanceFields {
 
     #[inline(always)]
     pub fn set_iterator_cursor(&mut self, cursor: u32, lastret: u32) {
-        if let Some(layout) = self.layout {
-            if std::ptr::eq(layout, Self::iterator_layout()) {
-                if let DeclaredSlots::Inline { buf, len } = &mut self.declared {
-                    if *len >= 3 {
-                        buf[1] = cursor;
-                        buf[2] = lastret;
-                        return;
-                    }
-                }
-                self.set_declared(1, cursor);
-                self.set_declared(2, lastret);
+        if let Some(layout) = self.layout
+            && std::ptr::eq(layout, Self::iterator_layout()) {
+            if let DeclaredSlots::Inline { buf, len } = &mut self.declared
+                && *len >= 3 {
+                buf[1] = cursor;
+                buf[2] = lastret;
                 return;
             }
+            self.set_declared(1, cursor);
+            self.set_declared(2, lastret);
+            return;
         }
 
         match self.get_mut(FIELD_CURSOR) { Some(v) => *v = cursor, None => { self.insert(FIELD_CURSOR.to_string(), cursor); } }
@@ -975,10 +966,9 @@ impl InstanceFields {
 
     #[inline(always)]
     pub fn entry_parts(&self) -> (u32, u32, u32) {
-        if let Some(layout) = self.layout {
-            if std::ptr::eq(layout, Self::entry_layout()) {
-                return (self.declared.get_slot(0).unwrap_or(0), self.declared.get_slot(1).unwrap_or(0), self.declared.get_slot(2).unwrap_or(0));
-            }
+        if let Some(layout) = self.layout
+            && std::ptr::eq(layout, Self::entry_layout()) {
+            return (self.declared.get_slot(0).unwrap_or(0), self.declared.get_slot(1).unwrap_or(0), self.declared.get_slot(2).unwrap_or(0));
         }
 
         (self.get(FIELD_KEY).copied().unwrap_or(0), self.get(FIELD_VALUE).copied().unwrap_or(0), self.get("map_id").copied().unwrap_or(0))
@@ -986,12 +976,11 @@ impl InstanceFields {
 
     #[inline(always)]
     pub fn wrapper_wide(&self) -> u64 {
-        if let Some(layout) = self.layout {
-            if std::ptr::eq(layout, Self::wrapper_layout(true)) {
-                let low = self.declared.get_slot(0).unwrap_or(0) as u64;
-                let high = self.declared.get_slot(1).unwrap_or(0) as u64;
-                return low | (high << 32);
-            }
+        if let Some(layout) = self.layout
+            && std::ptr::eq(layout, Self::wrapper_layout(true)) {
+            let low = self.declared.get_slot(0).unwrap_or(0) as u64;
+            let high = self.declared.get_slot(1).unwrap_or(0) as u64;
+            return low | (high << 32);
         }
 
         let low = self.get(FIELD_VALUE).copied().unwrap_or(0) as u64;
@@ -1088,10 +1077,9 @@ impl InstanceFields {
         if let Some((kind, idx)) = coll_index(name) {
             return self.coll_vec(kind).and_then(|v| v.get(idx));
         }
-        if let Some(slot) = self.layout_slot(name) {
-            if let Some(val) = self.declared.get(slot) {
-                return Some(val);
-            }
+        if let Some(slot) = self.layout_slot(name)
+            && let Some(val) = self.declared.get(slot) {
+            return Some(val);
         }
 
         self.extra.get(name)
@@ -1288,22 +1276,19 @@ impl InstanceFields {
 
     #[inline(always)]
     pub fn slot_value(&self, slot: Option<u32>, name: &str) -> Option<u32> {
-        if let Some(slot) = slot {
-            if let Some(val) = self.declared.get(slot as usize) {
-                return Some(*val);
-            }
+        if let Some(slot) = slot
+            && let Some(val) = self.declared.get(slot as usize) {
+            return Some(*val);
         }
 
         self.extra.get(name).copied()
     }
 
     pub fn sorted_layout(&self) -> Option<&'static FieldLayout> {
-        if self.extra.is_empty() && self.coll.is_none() {
-            if let Some(layout) = self.layout {
-                if !layout.has_coll_names {
-                    return Some(layout);
-                }
-            }
+        if self.extra.is_empty() && self.coll.is_none()
+            && let Some(layout) = self.layout
+            && !layout.has_coll_names {
+            return Some(layout);
         }
 
         None
@@ -1314,13 +1299,11 @@ impl InstanceFields {
     }
 
     pub fn named_entry_refs_sorted(&self) -> (Vec<(std::borrow::Cow<'_, str>, u32)>, bool) {
-        if self.extra.is_empty() && self.coll.is_none() {
-            if let Some(layout) = &self.layout {
-                if !layout.has_coll_names {
-                    let out = layout.sorted_slots.iter().map(|(name, slot, _)| (std::borrow::Cow::Borrowed(name.as_ref()), self.declared.get(*slot as usize).copied().unwrap_or(0))).collect();
-                    return (out, true);
-                }
-            }
+        if self.extra.is_empty() && self.coll.is_none()
+            && let Some(layout) = &self.layout
+            && !layout.has_coll_names {
+            let out = layout.sorted_slots.iter().map(|(name, slot, _)| (std::borrow::Cow::Borrowed(name.as_ref()), self.declared.get(*slot as usize).copied().unwrap_or(0))).collect();
+            return (out, true);
         }
 
         let coll_len = self.coll.as_ref().map_or(0, |c| c.elems.len() + c.keys.len() + c.vals.len());
@@ -1571,10 +1554,9 @@ impl Heap {
 
     pub fn get_or_create_class_object(&mut self, desc: &str) -> ObjectId {
         let inner = desc.strip_prefix('L').and_then(|s| s.strip_suffix(';')).unwrap_or(desc);
-        if !inner.contains('.') {
-            if let Some(&id) = self.class_objects.get(inner) {
-                return id;
-            }
+        if !inner.contains('.')
+            && let Some(&id) = self.class_objects.get(inner) {
+            return id;
         }
 
         let norm = inner.replace('.', "/");
@@ -1600,10 +1582,9 @@ impl Heap {
         if class_id == 0 || self.get(id).is_none() {
             return None;
         }
-        if let Some(&cached) = self.class_object_by_id.get(class_id as usize) {
-            if cached != 0 {
-                return Some(cached);
-            }
+        if let Some(&cached) = self.class_object_by_id.get(class_id as usize)
+            && cached != 0 {
+            return Some(cached);
         }
 
         let desc = match self.get(id) {
@@ -1806,10 +1787,9 @@ impl Heap {
 
     pub(crate) fn copy_byte_range(&mut self, src_id: ObjectId, src_pos: usize, dst_id: ObjectId, dst_pos: usize, length: usize) {
         if src_id == dst_id {
-            if let Some(DalvikObject::Array { data: ArrayData::Byte(v), .. }) = self.get_mut(src_id) {
-                if src_pos.checked_add(length).is_some_and(|end| end <= v.len()) {
-                    v.copy_within(src_pos..src_pos + length, dst_pos);
-                }
+            if let Some(DalvikObject::Array { data: ArrayData::Byte(v), .. }) = self.get_mut(src_id)
+                && src_pos.checked_add(length).is_some_and(|end| end <= v.len()) {
+                v.copy_within(src_pos..src_pos + length, dst_pos);
             }
 
             return;
@@ -1831,10 +1811,9 @@ impl Heap {
             (right.first().and_then(|o| o.as_ref()), left.get_mut(dst_id as usize).and_then(|o| o.as_mut()))
         };
 
-        if let (Some(DalvikObject::Array { data: ArrayData::Byte(src), .. }), Some(DalvikObject::Array { data: ArrayData::Byte(dst), .. })) = (src_obj, dst_obj) {
-            if src_pos.checked_add(length).is_some_and(|end| end <= src.len()) {
-                dst[dst_pos..dst_pos + length].copy_from_slice(&src[src_pos..src_pos + length]);
-            }
+        if let (Some(DalvikObject::Array { data: ArrayData::Byte(src), .. }), Some(DalvikObject::Array { data: ArrayData::Byte(dst), .. })) = (src_obj, dst_obj)
+            && src_pos.checked_add(length).is_some_and(|end| end <= src.len()) {
+            dst[dst_pos..dst_pos + length].copy_from_slice(&src[src_pos..src_pos + length]);
         }
     }
 
@@ -2072,11 +2051,10 @@ impl Heap {
         }
 
         // SAFETY: id was bounds-checked against objects.len() immediately above.
-        if let Some(DalvikObject::Instance { fields, .. }) = unsafe { self.objects.get_unchecked_mut(id as usize) } {
-            if !fields.declared.set_wide_slot(slot, val) {
-                fields.set_declared(slot, val as u32);
-                fields.set_declared(slot + 1, (val >> 32) as u32);
-            }
+        if let Some(DalvikObject::Instance { fields, .. }) = unsafe { self.objects.get_unchecked_mut(id as usize) }
+            && !fields.declared.set_wide_slot(slot, val) {
+            fields.set_declared(slot, val as u32);
+            fields.set_declared(slot + 1, (val >> 32) as u32);
         }
     }
 
@@ -2163,15 +2141,14 @@ impl Heap {
     }
 
     pub fn coll_replace(&mut self, id: ObjectId, elems: &[u32]) {
-        if let Some(coll) = self.ensure_coll(id, CollKind::List) {
-            if coll.elems.as_slice() != elems {
-                coll.bump_version();
-                coll.elems.clear();
-                coll.elems.extend_from_slice(elems);
-                coll.entry_hashes.clear();
-                coll.hashes_dirty = false;
-                coll.buckets.clear();
-            }
+        if let Some(coll) = self.ensure_coll(id, CollKind::List)
+            && coll.elems.as_slice() != elems {
+            coll.bump_version();
+            coll.elems.clear();
+            coll.elems.extend_from_slice(elems);
+            coll.entry_hashes.clear();
+            coll.hashes_dirty = false;
+            coll.buckets.clear();
         }
     }
 
@@ -2283,10 +2260,9 @@ impl Heap {
 
     #[inline(always)]
     fn restore_builder_meta(&mut self, id: ObjectId, meta: Option<(u32, i32, bool, bool)>, add_len: u32, add_ascii: bool) {
-        if let Some(meta) = meta {
-            if let Some(slot) = self.string_meta.get_mut(id as usize) {
-                *slot = Self::pack_string_meta((meta.0 + add_len, 0, meta.2 && add_ascii, false));
-            }
+        if let Some(meta) = meta
+            && let Some(slot) = self.string_meta.get_mut(id as usize) {
+            *slot = Self::pack_string_meta((meta.0 + add_len, 0, meta.2 && add_ascii, false));
         }
     }
 
@@ -2409,10 +2385,9 @@ impl Heap {
         }
 
         let obj = self.objects.get_mut(id as usize).and_then(|o| o.as_mut())?;
-        if matches!(obj, DalvikObject::String(_)) {
-            if let Some(meta) = self.string_meta.get_mut(id as usize) {
-                *meta = 0;
-            }
+        if matches!(obj, DalvikObject::String(_))
+            && let Some(meta) = self.string_meta.get_mut(id as usize) {
+            *meta = 0;
         }
         Some(obj)
     }
@@ -2485,10 +2460,9 @@ impl Heap {
     }
 
     pub fn string_meta(&mut self, id: ObjectId) -> Option<(u32, i32, bool)> {
-        if let Some(meta) = self.string_meta_slot(id) {
-            if meta.3 {
-                return Some((meta.0, meta.1, meta.2));
-            }
+        if let Some(meta) = self.string_meta_slot(id)
+            && meta.3 {
+            return Some((meta.0, meta.1, meta.2));
         }
 
         let (len, ascii) = self.string_len_ascii(id)?;
@@ -2598,10 +2572,9 @@ impl CollState {
             return self.map_sorted_index(vm, key);
         }
 
-        if Self::expensive_coll_key(vm, key) {
-            if let Some(idx) = self.keys.iter().position(|&k| k == key) {
-                return Some(idx);
-            }
+        if Self::expensive_coll_key(vm, key)
+            && let Some(idx) = self.keys.iter().position(|&k| k == key) {
+            return Some(idx);
         }
 
         let hash = self.map_hash_key(vm, key);
@@ -2611,12 +2584,10 @@ impl CollState {
     fn map_get_index_hashed(&self, vm: &mut Vm, key: u32, hash: u32) -> Option<usize> {
         if self.buckets.is_empty() {
             for (idx, &entry_hash) in self.entry_hashes.iter().enumerate() {
-                if entry_hash == hash {
-                    if let Some(&k) = self.keys.get(idx) {
-                        if self.map_keys_equal(vm, k, key) {
-                            return Some(idx);
-                        }
-                    }
+                if entry_hash == hash
+                    && let Some(&k) = self.keys.get(idx)
+                    && self.map_keys_equal(vm, k, key) {
+                    return Some(idx);
                 }
             }
 
@@ -2631,10 +2602,9 @@ impl CollState {
             };
 
             for idx in std::iter::once(first).chain(rest.iter().copied()) {
-                if let Some(&k) = self.keys.get(idx) {
-                    if self.map_keys_equal(vm, k, key) {
-                        return Some(idx);
-                    }
+                if let Some(&k) = self.keys.get(idx)
+                    && self.map_keys_equal(vm, k, key) {
+                    return Some(idx);
                 }
             }
         }
@@ -2703,15 +2673,14 @@ impl CollState {
             };
         }
 
-        if Self::expensive_coll_key(vm, key) {
-            if let Some(idx) = self.keys.iter().position(|&k| k == key) {
-                let old = self.vals[idx];
-                if old != val {
-                    self.bump_version();
-                    self.vals[idx] = val;
-                }
-                return (Some(old), idx);
+        if Self::expensive_coll_key(vm, key)
+            && let Some(idx) = self.keys.iter().position(|&k| k == key) {
+            let old = self.vals[idx];
+            if old != val {
+                self.bump_version();
+                self.vals[idx] = val;
             }
+            return (Some(old), idx);
         }
 
         let hash = self.map_hash_key(vm, key);
@@ -2879,10 +2848,9 @@ impl CollState {
             return self.set_sorted_index(vm, elem);
         }
 
-        if Self::expensive_coll_key(vm, elem) {
-            if let Some(idx) = self.elems.iter().position(|&item| item == elem) {
-                return Some(idx);
-            }
+        if Self::expensive_coll_key(vm, elem)
+            && let Some(idx) = self.elems.iter().position(|&item| item == elem) {
+            return Some(idx);
         }
 
         let hash = self.set_hash_elem(vm, elem);
@@ -2892,12 +2860,10 @@ impl CollState {
     fn set_get_index_hashed(&self, vm: &mut Vm, elem: u32, hash: u32) -> Option<usize> {
         if self.buckets.is_empty() {
             for (idx, &entry_hash) in self.entry_hashes.iter().enumerate() {
-                if entry_hash == hash {
-                    if let Some(&item) = self.elems.get(idx) {
-                        if self.set_elems_equal(vm, item, elem) {
-                            return Some(idx);
-                        }
-                    }
+                if entry_hash == hash
+                    && let Some(&item) = self.elems.get(idx)
+                    && self.set_elems_equal(vm, item, elem) {
+                    return Some(idx);
                 }
             }
 
@@ -2912,10 +2878,9 @@ impl CollState {
             };
 
             for idx in std::iter::once(first).chain(rest.iter().copied()) {
-                if let Some(&item) = self.elems.get(idx) {
-                    if self.set_elems_equal(vm, item, elem) {
-                        return Some(idx);
-                    }
+                if let Some(&item) = self.elems.get(idx)
+                    && self.set_elems_equal(vm, item, elem) {
+                    return Some(idx);
                 }
             }
         }
@@ -2974,10 +2939,9 @@ impl CollState {
             };
         }
 
-        if Self::expensive_coll_key(vm, elem) {
-            if let Some(idx) = self.elems.iter().position(|&item| item == elem) {
-                return (false, idx);
-            }
+        if Self::expensive_coll_key(vm, elem)
+            && let Some(idx) = self.elems.iter().position(|&item| item == elem) {
+            return (false, idx);
         }
 
         let hash = self.set_hash_elem(vm, elem);
@@ -3242,12 +3206,11 @@ impl Vm {
 
     pub fn monitor_exit(&mut self, id: ObjectId) {
         let key = crate::threading::thread_key();
-        if let Some((owner, count)) = self.monitors.get_mut(&id) {
-            if *owner == key {
-                *count -= 1;
-                if *count == 0 {
-                    self.monitors.remove(&id);
-                }
+        if let Some((owner, count)) = self.monitors.get_mut(&id)
+            && *owner == key {
+            *count -= 1;
+            if *count == 0 {
+                self.monitors.remove(&id);
             }
         }
     }
@@ -3320,11 +3283,10 @@ impl Vm {
     }
 
     pub fn take_interrupted(&mut self, thread_id: ObjectId) -> bool {
-        if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(thread_id) {
-            if fields.get("interrupted").copied().unwrap_or(0) != 0 {
-                fields.insert("interrupted".to_string(), 0);
-                return true;
-            }
+        if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(thread_id)
+            && fields.get("interrupted").copied().unwrap_or(0) != 0 {
+            fields.insert("interrupted".to_string(), 0);
+            return true;
         }
 
         false
@@ -3532,11 +3494,10 @@ impl Vm {
                 return Ok(true);
             }
 
-            if let Some(deadline) = deadline {
-                if std::time::Instant::now() >= deadline {
-                    self.dequeue_lock_waiter(id, key);
-                    return Ok(false);
-                }
+            if let Some(deadline) = deadline
+                && std::time::Instant::now() >= deadline {
+                self.dequeue_lock_waiter(id, key);
+                return Ok(false);
             }
 
             self.enqueue_lock_waiter(id, key, thread);
@@ -3719,10 +3680,9 @@ impl Vm {
             }
         };
 
-        if !signalled {
-            if let Some(state) = self.condition_states.get_mut(&condition_id) {
-                state.waiters.retain(|waiter| waiter.key != key);
-            }
+        if !signalled
+            && let Some(state) = self.condition_states.get_mut(&condition_id) {
+            state.waiters.retain(|waiter| waiter.key != key);
         }
 
         loop {
@@ -3846,23 +3806,21 @@ impl Vm {
     }
 
     pub fn ensure_map(&mut self, id: ObjectId) {
-        if let Some(coll) = self.heap.coll(id) {
-            if coll.ensured && coll.kind == CollKind::Map && !coll.hashes_dirty && coll.entry_hashes.len() == coll.keys.len() {
-                if coll.sorted {
-                    let comparator = match self.heap.get(id) {
-                        Some(DalvikObject::Instance { fields, .. }) => fields.get(FIELD_COMPARATOR).copied().unwrap_or(0),
-                        _ => 0,
-                    };
+        if let Some(coll) = self.heap.coll(id)
+            && coll.ensured && coll.kind == CollKind::Map && !coll.hashes_dirty && coll.entry_hashes.len() == coll.keys.len() {
+            if coll.sorted {
+                let comparator = match self.heap.get(id) {
+                    Some(DalvikObject::Instance { fields, .. }) => fields.get(FIELD_COMPARATOR).copied().unwrap_or(0),
+                    _ => 0,
+                };
 
-                    if comparator != 0 {
-                        if let Some(coll) = self.heap.coll_mut(id) {
-                            coll.comparator = comparator;
-                        }
-                    }
+                if comparator != 0
+                    && let Some(coll) = self.heap.coll_mut(id) {
+                    coll.comparator = comparator;
                 }
-
-                return;
             }
+
+            return;
         }
 
         let (class_name, comparator) = match self.heap.get(id) {
@@ -3951,23 +3909,21 @@ impl Vm {
     }
 
     pub fn ensure_set(&mut self, id: ObjectId) {
-        if let Some(coll) = self.heap.coll(id) {
-            if coll.ensured && coll.kind == CollKind::Set && !coll.hashes_dirty && coll.entry_hashes.len() == coll.elems.len() {
-                if coll.sorted {
-                    let comparator = match self.heap.get(id) {
-                        Some(DalvikObject::Instance { fields, .. }) => fields.get(FIELD_COMPARATOR).copied().unwrap_or(0),
-                        _ => 0,
-                    };
+        if let Some(coll) = self.heap.coll(id)
+            && coll.ensured && coll.kind == CollKind::Set && !coll.hashes_dirty && coll.entry_hashes.len() == coll.elems.len() {
+            if coll.sorted {
+                let comparator = match self.heap.get(id) {
+                    Some(DalvikObject::Instance { fields, .. }) => fields.get(FIELD_COMPARATOR).copied().unwrap_or(0),
+                    _ => 0,
+                };
 
-                    if comparator != 0 {
-                        if let Some(coll) = self.heap.coll_mut(id) {
-                            coll.comparator = comparator;
-                        }
-                    }
+                if comparator != 0
+                    && let Some(coll) = self.heap.coll_mut(id) {
+                    coll.comparator = comparator;
                 }
-
-                return;
             }
+
+            return;
         }
 
         let (class_name, comparator, identity_set, sorted_set) = match self.heap.get(id) {
@@ -4067,10 +4023,9 @@ impl Vm {
 
     pub fn key_overrides_for(&mut self, key: ObjectId) -> (bool, bool, u8) {
         let class_id = self.heap.class_id(key);
-        if class_id != 0 {
-            if let Some(&Some(v)) = self.key_override_by_id.get(class_id as usize) {
-                return v;
-            }
+        if class_id != 0
+            && let Some(&Some(v)) = self.key_override_by_id.get(class_id as usize) {
+            return v;
         }
 
         let class_name = match self.heap.get(key) {
@@ -4279,30 +4234,29 @@ crate::interp::invoke_instance_method(self, a, METHOD_COMPARE_TO, &[b]).map(|v| 
     }
 
     pub fn map_put(&mut self, this_id: ObjectId, key_id: ObjectId, val_id: ObjectId) -> Option<ObjectId> {
-        if let Some((found, hash)) = self.coll_string_lookup_hashed(this_id, key_id, CollKind::Map) {
-            if let Some(coll) = self.heap.coll_mut(this_id) {
-                return match found {
-                    Some(idx) => {
-                        let old = coll.vals[idx];
-                        if old != val_id {
-                            coll.bump_version();
-                            coll.vals[idx] = val_id;
-                        }
-                        Some(old)
-                    }
-
-                    None => {
+        if let Some((found, hash)) = self.coll_string_lookup_hashed(this_id, key_id, CollKind::Map)
+            && let Some(coll) = self.heap.coll_mut(this_id) {
+            return match found {
+                Some(idx) => {
+                    let old = coll.vals[idx];
+                    if old != val_id {
                         coll.bump_version();
-                        let idx = coll.keys.len();
-                        coll.keys.push(key_id);
-                        coll.vals.push(val_id);
-                        coll.bucket_push(hash, idx);
-                        coll.entry_hashes.push(hash);
-
-                        None
+                        coll.vals[idx] = val_id;
                     }
-                };
-            }
+                    Some(old)
+                }
+
+                None => {
+                    coll.bump_version();
+                    let idx = coll.keys.len();
+                    coll.keys.push(key_id);
+                    coll.vals.push(val_id);
+                    coll.bucket_push(hash, idx);
+                    coll.entry_hashes.push(hash);
+
+                    None
+                }
+            };
         }
 
         if let Some(found) = self.coll_sorted_string_search(this_id, key_id, CollKind::Map) {
@@ -4341,25 +4295,24 @@ crate::interp::invoke_instance_method(self, a, METHOD_COMPARE_TO, &[b]).map(|v| 
     }
 
     pub fn map_put_if_absent(&mut self, this_id: ObjectId, key_id: ObjectId, val_id: ObjectId) -> Option<ObjectId> {
-        if let Some(hash) = self.heap.string_meta(key_id).map(|meta| meta.1 as u32) {
-            if let Some(coll) = self.heap.coll(this_id) {
-                match self.coll_string_lookup_in(coll, key_id, hash, CollKind::Map) {
-                    Some(Some(idx)) => return coll.vals.get(idx).copied(),
-                    Some(None) => {
-                        if let Some(coll) = self.heap.coll_mut(this_id) {
-                            coll.bump_version();
-                            let idx = coll.keys.len();
-                            coll.keys.push(key_id);
-                            coll.vals.push(val_id);
-                            coll.bucket_push(hash, idx);
-                            coll.entry_hashes.push(hash);
+        if let Some(hash) = self.heap.string_meta(key_id).map(|meta| meta.1 as u32)
+            && let Some(coll) = self.heap.coll(this_id) {
+            match self.coll_string_lookup_in(coll, key_id, hash, CollKind::Map) {
+                Some(Some(idx)) => return coll.vals.get(idx).copied(),
+                Some(None) => {
+                    if let Some(coll) = self.heap.coll_mut(this_id) {
+                        coll.bump_version();
+                        let idx = coll.keys.len();
+                        coll.keys.push(key_id);
+                        coll.vals.push(val_id);
+                        coll.bucket_push(hash, idx);
+                        coll.entry_hashes.push(hash);
 
-                            return None;
-                        }
+                        return None;
                     }
-
-                    None => {}
                 }
+
+                None => {}
             }
         }
 
@@ -4483,10 +4436,9 @@ crate::interp::invoke_instance_method(self, a, METHOD_COMPARE_TO, &[b]).map(|v| 
         if coll.kind != kind || !coll.sorted || coll.comparator != 0 || coll.enum_keys || !coll.ensured || coll.hashes_dirty {
             return None;
         }
-        if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get(this_id) {
-            if fields.get(FIELD_COMPARATOR).copied().unwrap_or(0) != 0 {
-                return None;
-            }
+        if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get(this_id)
+            && fields.get(FIELD_COMPARATOR).copied().unwrap_or(0) != 0 {
+            return None;
         }
 
         let entries = match kind {
@@ -4524,12 +4476,10 @@ crate::interp::invoke_instance_method(self, a, METHOD_COMPARE_TO, &[b]).map(|v| 
     }
 
     pub fn map_get(&mut self, this_id: ObjectId, key_id: ObjectId) -> Option<ObjectId> {
-        if let Some(hash) = self.heap.string_meta(key_id).map(|meta| meta.1 as u32) {
-            if let Some(coll) = self.heap.coll(this_id) {
-                if let Some(found) = self.coll_string_lookup_in(coll, key_id, hash, CollKind::Map) {
-                    return found.and_then(|idx| coll.vals.get(idx).copied());
-                }
-            }
+        if let Some(hash) = self.heap.string_meta(key_id).map(|meta| meta.1 as u32)
+            && let Some(coll) = self.heap.coll(this_id)
+            && let Some(found) = self.coll_string_lookup_in(coll, key_id, hash, CollKind::Map) {
+            return found.and_then(|idx| coll.vals.get(idx).copied());
         }
 
         if let Some(found) = self.coll_sorted_string_search(this_id, key_id, CollKind::Map) {
@@ -4954,10 +4904,9 @@ crate::interp::invoke_instance_method(self, a, METHOD_COMPARE_TO, &[b]).map(|v| 
             if same {
                 return id;
             }
-            if let Some(s) = self.heap.get_string(this_id) {
-                if let Some(&id) = self.interned_overflow.get(s) {
-                    return id;
-                }
+            if let Some(s) = self.heap.get_string(this_id)
+                && let Some(&id) = self.interned_overflow.get(s) {
+                return id;
             }
         }
 
@@ -5069,12 +5018,10 @@ crate::interp::invoke_instance_method(self, a, METHOD_COMPARE_TO, &[b]).map(|v| 
 
                 let mut candidates = Vec::new();
                 for method in def.direct_methods.iter().chain(def.virtual_methods.iter()) {
-                    if let Some((_, name, _)) = dex.get_method(method.method_idx) {
-                        if name == method_name {
-                            if let Some(code) = &method.code {
-                                candidates.push((method.access_flags, code.registers_size, code.ins_size, code.debug_info_off));
-                            }
-                        }
+                    if let Some((_, name, _)) = dex.get_method(method.method_idx)
+                        && name == method_name
+                        && let Some(code) = &method.code {
+                        candidates.push((method.access_flags, code.registers_size, code.ins_size, code.debug_info_off));
                     }
                 }
 
