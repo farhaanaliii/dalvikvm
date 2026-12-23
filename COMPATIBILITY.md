@@ -97,18 +97,26 @@ deep where those programs needed it and thin elsewhere:
   when the callback blocks or is preempted, where a concurrent
   update can be overwritten by the outer write), ConcurrentLinkedQueue,
   ConcurrentSkipListSet and ConcurrentSkipListMap, TimeUnit
-  conversions, basic Semaphore and ArrayBlockingQueue (blocking
-  acquire/put/take throw instead of blocking), bounded executor
-  pools (fixed, single, cached capped at 128 workers, scheduled,
-  work-stealing and ForkJoinPool including the common pool) whose
-  workers are guest threads serialized by the interpreter lock, so
-  tasks leave the caller thread but never run in parallel with
-  other guest code; FutureTask result, exception cause, cancel,
-  shutdown, shutdownNow, awaitTermination, rejection policies, and
-  delayed schedule are real, while periodic schedule,
-  CompletableFuture stages, and parallel stream operations stay
-  synchronous, ReentrantLock with
-  Condition.
+  conversions, basic Semaphore, ArrayBlockingQueue, and
+  LinkedBlockingQueue (blocking acquire/put/take throw instead of
+  blocking; SynchronousQueue holds nothing and a direct offer
+  cannot hand off outside a pool), bounded executor pools (fixed,
+  single, cached capped at 128 workers, scheduled, work-stealing
+  and ForkJoinPool including the common pool) whose workers are
+  guest threads serialized by the interpreter lock, so tasks leave
+  the caller thread but never run in parallel with other guest
+  code; FutureTask and ScheduledFutureTask result, exception cause,
+  cancel, getDelay, shutdown, shutdownNow, awaitTermination,
+  rejection policies, delayed schedule, the queue object a pool is
+  built with (getQueue identity, prefilled tasks, direct queue
+  mutation), and ThreadFactory for ThreadPoolExecutor,
+  ScheduledThreadPoolExecutor, and the Executors variants are real,
+  while the ForkJoinPool worker factory is unimplemented, periodic
+  schedule (scheduleAtFixedRate, scheduleWithFixedDelay) is
+  unimplemented and throws visibly, CompletableFuture stages stay
+  inline on the caller thread, and parallel stream operations stay
+  sequential; a non-daemon pool that is never shut down keeps the
+  CLI alive, as in Java. ReentrantLock with Condition.
 - `javax.lang.model`: SourceVersion constants and valueOf.
 - XML: `javax.xml.parsers` (DocumentBuilderFactory, DocumentBuilder,
   SAXParserFactory, SAXParser), `org.w3c.dom` (Document, Element,
