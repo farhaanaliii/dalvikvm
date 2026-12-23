@@ -822,6 +822,14 @@ fn phaser_field(ctx: &NativeCall, id: u32, name: &str) -> i32 {
     field_u32(ctx.vm, id, name) as i32
 }
 
+fn phaser_receiver(ctx: &NativeCall) -> Result<u32, String> {
+    let this_id = ctx.this();
+    if this_id == 0 || ctx.vm.heap.get(this_id).is_none() {
+        return Err("java.lang.NullPointerException".to_string());
+    }
+    Ok(this_id)
+}
+
 fn phaser_phase_value(ctx: &NativeCall, id: u32) -> i32 {
     let phase = phaser_field(ctx, id, "_phaser_phase");
     if phaser_field(ctx, id, "_phaser_terminated") != 0 {
@@ -2065,7 +2073,10 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/util/concurrent/Phaser", "<init>") => {
-            let this_id = ctx.this();
+            let this_id = match phaser_receiver(ctx) {
+                Ok(id) => id,
+                Err(e) => return Some(Err(e)),
+            };
             let sig = ctx.sig.unwrap_or("");
             let (parent, parties) = if sig.starts_with("(Ljava/util/concurrent/Phaser;I") {
                 (ctx.arg(1), ctx.arg_i32(2))
@@ -2094,12 +2105,18 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/util/concurrent/Phaser", "register") => {
-            let this_id = ctx.this();
+            let this_id = match phaser_receiver(ctx) {
+                Ok(id) => id,
+                Err(e) => return Some(Err(e)),
+            };
             Some(phaser_register_parties(ctx, this_id, 1).map(|phase| Some(phase as i64 as u64)))
         }
 
         ("java/util/concurrent/Phaser", "bulkRegister") => {
-            let this_id = ctx.this();
+            let this_id = match phaser_receiver(ctx) {
+                Ok(id) => id,
+                Err(e) => return Some(Err(e)),
+            };
             let count = ctx.arg_i32(1);
             if count < 0 {
                 return Some(Err("java.lang.IllegalArgumentException: Illegal number of parties".to_string()));
@@ -2111,17 +2128,26 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/util/concurrent/Phaser", "arrive") => {
-            let this_id = ctx.this();
+            let this_id = match phaser_receiver(ctx) {
+                Ok(id) => id,
+                Err(e) => return Some(Err(e)),
+            };
             Some(phaser_arrive(ctx, this_id, false).map(|phase| Some(phase as i64 as u64)))
         }
 
         ("java/util/concurrent/Phaser", "arriveAndDeregister") => {
-            let this_id = ctx.this();
+            let this_id = match phaser_receiver(ctx) {
+                Ok(id) => id,
+                Err(e) => return Some(Err(e)),
+            };
             Some(phaser_arrive(ctx, this_id, true).map(|phase| Some(phase as i64 as u64)))
         }
 
         ("java/util/concurrent/Phaser", "arriveAndAwaitAdvance") => {
-            let this_id = ctx.this();
+            let this_id = match phaser_receiver(ctx) {
+                Ok(id) => id,
+                Err(e) => return Some(Err(e)),
+            };
             let arrived_phase = match phaser_arrive(ctx, this_id, false) {
                 Ok(phase) => phase,
                 Err(e) => return Some(Err(e)),
@@ -2133,13 +2159,19 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/util/concurrent/Phaser", "awaitAdvance") => {
-            let this_id = ctx.this();
+            let this_id = match phaser_receiver(ctx) {
+                Ok(id) => id,
+                Err(e) => return Some(Err(e)),
+            };
             let phase = ctx.arg_i32(1);
             Some(phaser_await(ctx, this_id, phase, false, None).map(|phase| Some(phase as i64 as u64)))
         }
 
         ("java/util/concurrent/Phaser", "awaitAdvanceInterruptibly") => {
-            let this_id = ctx.this();
+            let this_id = match phaser_receiver(ctx) {
+                Ok(id) => id,
+                Err(e) => return Some(Err(e)),
+            };
             let phase = ctx.arg_i32(1);
             let deadline = if ctx.sig.is_some_and(|sig| sig.contains("TimeUnit")) {
                 let timeout = ctx.arg_u64(2) as i64;
@@ -2155,44 +2187,68 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/util/concurrent/Phaser", "getPhase") => {
-            let this_id = ctx.this();
+            let this_id = match phaser_receiver(ctx) {
+                Ok(id) => id,
+                Err(e) => return Some(Err(e)),
+            };
             Some(Ok(Some(phaser_phase_value(ctx, this_id) as i64 as u64)))
         }
 
         ("java/util/concurrent/Phaser", "getRegisteredParties") => {
-            let this_id = ctx.this();
+            let this_id = match phaser_receiver(ctx) {
+                Ok(id) => id,
+                Err(e) => return Some(Err(e)),
+            };
             Some(Ok(Some(phaser_field(ctx, this_id, "_phaser_parties") as i64 as u64)))
         }
 
         ("java/util/concurrent/Phaser", "getArrivedParties") => {
-            let this_id = ctx.this();
+            let this_id = match phaser_receiver(ctx) {
+                Ok(id) => id,
+                Err(e) => return Some(Err(e)),
+            };
             Some(Ok(Some(phaser_field(ctx, this_id, "_phaser_arrived") as i64 as u64)))
         }
 
         ("java/util/concurrent/Phaser", "getUnarrivedParties") => {
-            let this_id = ctx.this();
+            let this_id = match phaser_receiver(ctx) {
+                Ok(id) => id,
+                Err(e) => return Some(Err(e)),
+            };
             let unarrived = phaser_field(ctx, this_id, "_phaser_parties") - phaser_field(ctx, this_id, "_phaser_arrived");
             Some(Ok(Some(unarrived as i64 as u64)))
         }
 
         ("java/util/concurrent/Phaser", "isTerminated") => {
-            let this_id = ctx.this();
+            let this_id = match phaser_receiver(ctx) {
+                Ok(id) => id,
+                Err(e) => return Some(Err(e)),
+            };
             Some(ctx.ok_bool(phaser_field(ctx, this_id, "_phaser_terminated") != 0))
         }
 
         ("java/util/concurrent/Phaser", "forceTermination") => {
-            let this_id = ctx.this();
+            let this_id = match phaser_receiver(ctx) {
+                Ok(id) => id,
+                Err(e) => return Some(Err(e)),
+            };
             set_field(ctx.vm, this_id, "_phaser_terminated", 1);
             Some(Ok(None))
         }
 
         ("java/util/concurrent/Phaser", "getParent") => {
-            let this_id = ctx.this();
+            let this_id = match phaser_receiver(ctx) {
+                Ok(id) => id,
+                Err(e) => return Some(Err(e)),
+            };
             Some(Ok(Some(field_u32(ctx.vm, this_id, "_phaser_parent") as u64)))
         }
 
         ("java/util/concurrent/Phaser", "getRoot") => {
-            let mut root = ctx.this();
+            let mut root = match phaser_receiver(ctx) {
+                Ok(id) => id,
+                Err(e) => return Some(Err(e)),
+            };
             loop {
                 let parent = field_u32(ctx.vm, root, "_phaser_parent");
                 if parent == 0 {

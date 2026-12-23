@@ -2184,7 +2184,31 @@ fn test_thread_pool_executor_and_locks() {
     );
     assert!(lock_res.is_ok());
 
+    let phaser_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: dalvikvm::vm::intern_class_name("Ljava/util/concurrent/Phaser;"),
+        fields: dalvikvm::hash::InternalMap::default().into(),
+    });
+    let phaser_init = invoke_native(
+        &mut vm,
+        "java/util/concurrent/Phaser",
+        "<init>",
+        "VI",
+        Some("(I)V"),
+        false,
+        &[phaser_id, 1],
+    );
+    assert!(phaser_init.is_ok());
     let phaser_res = invoke_native(
+        &mut vm,
+        "java/util/concurrent/Phaser",
+        "arriveAndAwaitAdvance",
+        "I",
+        Some("()I"),
+        false,
+        &[phaser_id],
+    );
+    assert_eq!(phaser_res.unwrap().unwrap(), 1);
+    let phaser_null = invoke_native(
         &mut vm,
         "java/util/concurrent/Phaser",
         "arriveAndAwaitAdvance",
@@ -2193,7 +2217,7 @@ fn test_thread_pool_executor_and_locks() {
         false,
         &[0],
     );
-    assert!(phaser_res.is_ok());
+    assert!(phaser_null.is_err());
 }
 
 #[test]
