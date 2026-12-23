@@ -287,6 +287,12 @@ static LIVE_GUEST_THREADS: std::sync::atomic::AtomicUsize = std::sync::atomic::A
 // starves the worker forever.
 pub struct LiveGuestThread;
 
+impl Default for LiveGuestThread {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl LiveGuestThread {
     pub fn new() -> Self {
         LIVE_GUEST_THREADS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

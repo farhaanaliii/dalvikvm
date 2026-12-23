@@ -183,6 +183,7 @@ pub(crate) struct ExecutorPool {
 }
 
 impl ExecutorPool {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(core: usize, max: usize, queue_capacity: usize, keep_alive: std::time::Duration, daemon: bool, common: bool, handler: ObjectId, factory: ObjectId, queue_id: ObjectId) -> Arc<Self> {
         Arc::new(Self {
             inner: std::sync::Mutex::new(ExecutorPoolInner {

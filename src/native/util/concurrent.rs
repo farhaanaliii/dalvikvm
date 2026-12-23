@@ -119,23 +119,22 @@ fn queue_mirror_add(vm: &mut crate::vm::Vm, pool: &std::sync::Arc<crate::vm::Exe
         let inner = pool.inner.lock().unwrap();
         (inner.queue_id, inner.queue_capacity)
     };
-    if queue_id != 0 && capacity > 0 {
-        if let Some(coll) = vm.heap.ensure_coll(queue_id, CollKind::List) {
-            coll.bump_version_append();
-            coll.elems.push(runnable);
-        }
+    if queue_id != 0 && capacity > 0
+        && let Some(coll) = vm.heap.ensure_coll(queue_id, CollKind::List)
+    {
+        coll.bump_version_append();
+        coll.elems.push(runnable);
     }
 }
 
 fn queue_mirror_remove(vm: &mut crate::vm::Vm, pool: &std::sync::Arc<crate::vm::ExecutorPool>, runnable: u32) {
     let queue_id = pool.inner.lock().unwrap().queue_id;
-    if queue_id != 0 {
-        if let Some(coll) = vm.heap.coll_mut(queue_id) {
-            if let Some(pos) = coll.elems.iter().position(|&id| id == runnable) {
-                coll.bump_version();
-                coll.elems.remove(pos);
-            }
-        }
+    if queue_id != 0
+        && let Some(coll) = vm.heap.coll_mut(queue_id)
+        && let Some(pos) = coll.elems.iter().position(|&id| id == runnable)
+    {
+        coll.bump_version();
+        coll.elems.remove(pos);
     }
 }
 
@@ -1107,10 +1106,10 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                     },
                     None => false,
                 };
-                if removed {
-                    if let Some((_, pool)) = pool_for_queue(ctx.vm, this_id) {
-                        pool_dequeue_direct(&pool, elem);
-                    }
+                if removed
+                    && let Some((_, pool)) = pool_for_queue(ctx.vm, this_id)
+                {
+                    pool_dequeue_direct(&pool, elem);
                 }
                 return Some(ctx.ok_bool(removed));
             }
