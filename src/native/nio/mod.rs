@@ -46,11 +46,10 @@ fn iterable_elements(vm: &crate::vm::Vm, id: u32) -> Vec<u32> {
     for _ in 0..16 {
         match vm.heap.get(cur) {
             Some(DalvikObject::Instance { fields, .. }) => {
-                if let Some(&inner) = fields.get(crate::vm::FIELD_VIEW_OF) {
-                    if inner != 0 && inner != cur {
-                        cur = inner;
-                        continue;
-                    }
+                if let Some(&inner) = fields.get(crate::vm::FIELD_VIEW_OF)
+                    && inner != 0 && inner != cur {
+                    cur = inner;
+                    continue;
                 }
 
                 if fields.coll.is_some() {
@@ -82,14 +81,11 @@ fn element_text(vm: &crate::vm::Vm, id: u32) -> String {
         return s.to_string();
     }
 
-    if let Some(DalvikObject::Instance { class_name, fields }) = vm.heap.get(id) {
-        if class_name.contains("StringBuilder") || class_name.contains("StringBuffer") {
-            if let Some(&vid) = fields.get(crate::vm::FIELD_VALUE) {
-                if let Some(s) = vm.heap.get_string(vid) {
-                    return s.to_string();
-                }
-            }
-        }
+    if let Some(DalvikObject::Instance { class_name, fields }) = vm.heap.get(id)
+        && (class_name.contains("StringBuilder") || class_name.contains("StringBuffer"))
+        && let Some(&vid) = fields.get(crate::vm::FIELD_VALUE)
+        && let Some(s) = vm.heap.get_string(vid) {
+        return s.to_string();
     }
 
     format_arg(vm, "LL", &[id])
@@ -100,12 +96,10 @@ fn charset_name_of(vm: &crate::vm::Vm, id: u32) -> String {
         return s.to_string();
     }
 
-    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(id) {
-        if let Some(&name_id) = fields.get(crate::vm::FIELD_NAME) {
-            if let Some(s) = vm.heap.get_string(name_id) {
-                return s.to_string();
-            }
-        }
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(id)
+        && let Some(&name_id) = fields.get(crate::vm::FIELD_NAME)
+        && let Some(s) = vm.heap.get_string(name_id) {
+        return s.to_string();
     }
 
     String::new()
@@ -318,10 +312,9 @@ fn alloc_buffer(vm: &mut crate::vm::Vm, class_name: &str, state: BufState) -> u3
 }
 
 fn set_buf_position(vm: &mut crate::vm::Vm, id: u32, position: u32) {
-    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(id) {
-        if !fields.set_buffer_position(position) {
-            fields.insert(crate::vm::FIELD_POSITION.to_string(), position);
-        }
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(id)
+        && !fields.set_buffer_position(position) {
+        fields.insert(crate::vm::FIELD_POSITION.to_string(), position);
     }
 }
 
@@ -591,13 +584,11 @@ fn option_names(ctx: &NativeCall, arg_index: usize) -> Result<Vec<String>, Strin
                 return Err(npe());
             }
 
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(oid) {
-                if let Some(&name_id) = fields.get(crate::vm::FIELD_NAME) {
-                    if let Some(name) = ctx.vm.heap.get_string(name_id) {
-                        names.push(name.to_string());
-                        continue;
-                    }
-                }
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(oid)
+                && let Some(&name_id) = fields.get(crate::vm::FIELD_NAME)
+                && let Some(name) = ctx.vm.heap.get_string(name_id) {
+                names.push(name.to_string());
+                continue;
             }
 
             return Err(npe());
@@ -606,14 +597,11 @@ fn option_names(ctx: &NativeCall, arg_index: usize) -> Result<Vec<String>, Strin
         return Ok(names);
     }
 
-    if let Some(DalvikObject::Instance { class_name, fields }) = ctx.vm.heap.get(options_id) {
-        if class_name.contains("Option") {
-            if let Some(&name_id) = fields.get(crate::vm::FIELD_NAME) {
-                if let Some(name) = ctx.vm.heap.get_string(name_id) {
-                    return Ok(vec![name.to_string()]);
-                }
-            }
-        }
+    if let Some(DalvikObject::Instance { class_name, fields }) = ctx.vm.heap.get(options_id)
+        && class_name.contains("Option")
+        && let Some(&name_id) = fields.get(crate::vm::FIELD_NAME)
+        && let Some(name) = ctx.vm.heap.get_string(name_id) {
+        return Ok(vec![name.to_string()]);
     }
 
     Ok(Vec::new())
@@ -675,10 +663,9 @@ fn option_named(ctx: &NativeCall, name: &str) -> bool {
     ctx.args.iter().any(|&a| {
         if let Some(DalvikObject::Array { data: ArrayData::Object(ids), .. }) = ctx.vm.heap.get(a) {
             return ids.iter().any(|&oid| {
-                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(oid) {
-                    if let Some(&name_id) = fields.get(crate::vm::FIELD_NAME) {
-                        return ctx.vm.heap.get_string(name_id).is_some_and(|found| found.replace('_', "") == name.replace('_', ""));
-                    }
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(oid)
+                    && let Some(&name_id) = fields.get(crate::vm::FIELD_NAME) {
+                    return ctx.vm.heap.get_string(name_id).is_some_and(|found| found.replace('_', "") == name.replace('_', ""));
                 }
 
                 false
@@ -2798,10 +2785,9 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             };
 
             let src_followed = std::fs::metadata(effective_path(&src));
-            if ctx.method == "copy" && !nofollow {
-                if let Err(e) = &src_followed {
-                    return Some(Err(map_fs_error(&src, e)));
-                }
+            if ctx.method == "copy" && !nofollow
+                && let Err(e) = &src_followed {
+                return Some(Err(map_fs_error(&src, e)));
             }
 
             let same_file = {
@@ -2851,10 +2837,9 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             };
 
             if ctx.method == "move" {
-                if dst_link.is_some() {
-                    if let Err(e) = remove_dst(&dst) {
-                        return Some(Err(e));
-                    }
+                if dst_link.is_some()
+                    && let Err(e) = remove_dst(&dst) {
+                    return Some(Err(e));
                 }
 
                 return match std::fs::rename(effective_path(&src), effective_path(&dst)) {
@@ -2869,10 +2854,9 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                     Err(e) => return Some(Err(map_fs_error(&src, &e))),
                 };
 
-                if dst_link.is_some() {
-                    if let Err(e) = remove_dst(&dst) {
-                        return Some(Err(e));
-                    }
+                if dst_link.is_some()
+                    && let Err(e) = remove_dst(&dst) {
+                    return Some(Err(e));
                 }
 
                 #[cfg(unix)]
@@ -2912,10 +2896,9 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 };
             }
 
-            if dst_link.is_some() {
-                if let Err(e) = remove_dst(&dst) {
-                    return Some(Err(e));
-                }
+            if dst_link.is_some()
+                && let Err(e) = remove_dst(&dst) {
+                return Some(Err(e));
             }
 
             match std::fs::copy(effective_path(&src), effective_path(&dst)) {
