@@ -761,10 +761,9 @@ fn utf16_slice_text(src: &str, ascii: bool, start: i32, end: i32) -> String {
 }
 
 fn builder_string(ctx: &NativeCall, this_id: u32) -> String {
-    if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-        if let Some(&str_id) = fields.get(crate::vm::FIELD_VALUE) {
-            return ctx.vm.heap.get_string(str_id).unwrap_or("").to_string();
-        }
+    if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id)
+        && let Some(&str_id) = fields.get(crate::vm::FIELD_VALUE) {
+        return ctx.vm.heap.get_string(str_id).unwrap_or("").to_string();
     }
 
     String::new()
@@ -855,16 +854,15 @@ fn builder_subrange_text(ctx: &mut NativeCall, rest_args: &[u32]) -> Result<Stri
         }
     };
 
-    if text_id != 0 {
-        if let Some(src) = ctx.vm.heap.get_string(text_id) {
-            let ascii = ctx.vm.heap.string_ascii_cached(text_id).unwrap_or_else(|| src.is_ascii());
-            let len = ctx.vm.heap.string_len_cached(text_id).map(|len| len as i32).unwrap_or_else(|| src.encode_utf16().count() as i32);
-            if start < 0 || start > end || end < 0 || end > len {
-                return Err(format!("java.lang.IndexOutOfBoundsException: start {}, end {}, length {}", start, end, len));
-            }
-
-            return Ok(utf16_slice_text(src, ascii, start, end));
+    if text_id != 0
+        && let Some(src) = ctx.vm.heap.get_string(text_id) {
+        let ascii = ctx.vm.heap.string_ascii_cached(text_id).unwrap_or_else(|| src.is_ascii());
+        let len = ctx.vm.heap.string_len_cached(text_id).map(|len| len as i32).unwrap_or_else(|| src.encode_utf16().count() as i32);
+        if start < 0 || start > end || end < 0 || end > len {
+            return Err(format!("java.lang.IndexOutOfBoundsException: start {}, end {}, length {}", start, end, len));
         }
+
+        return Ok(utf16_slice_text(src, ascii, start, end));
     }
 
     let units = subrange_units(ctx, obj_id, start, end)?;
@@ -886,16 +884,14 @@ fn char_sequence_units(ctx: &mut NativeCall, obj_id: u32) -> Vec<u16> {
         }
     }
 
-    if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(obj_id) {
-        if fields.contains_key(crate::vm::FIELD_VALUE) {
-            return builder_string(ctx, obj_id).encode_utf16().collect();
-        }
+    if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(obj_id)
+        && fields.contains_key(crate::vm::FIELD_VALUE) {
+        return builder_string(ctx, obj_id).encode_utf16().collect();
     }
 
-    if let Ok(s_id) = crate::interp::invoke_instance_method(ctx.vm, obj_id, crate::vm::METHOD_TO_STRING, &[]) {
-        if let Some(s) = ctx.vm.heap.get_string(s_id as u32) {
-            return s.encode_utf16().collect();
-        }
+    if let Ok(s_id) = crate::interp::invoke_instance_method(ctx.vm, obj_id, crate::vm::METHOD_TO_STRING, &[])
+        && let Some(s) = ctx.vm.heap.get_string(s_id as u32) {
+        return s.encode_utf16().collect();
     }
 
     Vec::new()
@@ -1773,12 +1769,10 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 if let Some(DalvikObject::String(_)) = ctx.vm.heap.get(obj_id) {
                     return Some(ctx.ok_val(obj_id as u64));
                 }
-                if let Some(DalvikObject::Instance { class_name, fields }) = ctx.vm.heap.get(obj_id) {
-                    if &**class_name == "Ljava/lang/String;" {
-                        if let Some(&vid) = fields.get(crate::vm::FIELD_VALUE) {
-                            return Some(ctx.ok_val(vid as u64));
-                        }
-                    }
+                if let Some(DalvikObject::Instance { class_name, fields }) = ctx.vm.heap.get(obj_id)
+                    && &**class_name == "Ljava/lang/String;"
+                    && let Some(&vid) = fields.get(crate::vm::FIELD_VALUE) {
+                    return Some(ctx.ok_val(vid as u64));
                 }
 
                 if let Ok(res_id) = crate::interp::invoke_instance_method(ctx.vm, obj_id, crate::vm::METHOD_TO_STRING, &[]) {
@@ -2396,13 +2390,11 @@ pub(crate) fn string_code_point_at<'b>(vm: &mut crate::vm::Vm, _identity: &'b cr
         None => return Err(format!("java.lang.StringIndexOutOfBoundsException: String index out of range: {}", idx)),
     };
 
-    if (0xD800..0xDC00).contains(&first) {
-        if let Some(second) = units.next() {
-            if (0xDC00..0xE000).contains(&second) {
-                let cp = 0x10000 + (((first as u32 - 0xD800) << 10) | (second as u32 - 0xDC00));
-                return Ok(Some(cp as u64));
-            }
-        }
+    if (0xD800..0xDC00).contains(&first)
+        && let Some(second) = units.next()
+        && (0xDC00..0xE000).contains(&second) {
+        let cp = 0x10000 + (((first as u32 - 0xD800) << 10) | (second as u32 - 0xDC00));
+        return Ok(Some(cp as u64));
     }
 
     Ok(Some(first as u64))
@@ -2620,10 +2612,9 @@ pub(crate) fn string_equals<'b>(vm: &mut crate::vm::Vm, _identity: &'b crate::na
         return Ok(Some(1));
     }
 
-    if let (Some(a), Some(b)) = (vm.heap.string_len_hash_cached(a_id), vm.heap.string_len_hash_cached(b_id)) {
-        if a.0 != b.0 || (a.1.is_some() && b.1.is_some() && a.1 != b.1) {
-            return Ok(Some(0));
-        }
+    if let (Some(a), Some(b)) = (vm.heap.string_len_hash_cached(a_id), vm.heap.string_len_hash_cached(b_id))
+        && (a.0 != b.0 || (a.1.is_some() && b.1.is_some() && a.1 != b.1)) {
+        return Ok(Some(0));
     }
 
     let eq = match (vm.heap.get_string(a_id), vm.heap.get_string(b_id)) {

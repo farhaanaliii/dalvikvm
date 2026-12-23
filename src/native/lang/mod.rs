@@ -504,11 +504,10 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                     fields.insert("java/lang/ref/queue_count".to_string(), count - 1);
                 }
             }
-            if result != 0 {
-                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(result) {
-                    fields.insert("java/lang/ref/enqueued".to_string(), 0);
-                    fields.insert("java/lang/ref/queue".to_string(), 0);
-                }
+            if result != 0
+                && let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(result) {
+                fields.insert("java/lang/ref/enqueued".to_string(), 0);
+                fields.insert("java/lang/ref/queue".to_string(), 0);
             }
 
             Some(ctx.ok_val(result as u64))
@@ -660,25 +659,24 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                 for dex in &ctx.vm.dex_files {
                     if let Some(def) = dex.find_class(chain_desc) {
                         for m in def.direct_methods.iter().chain(def.virtual_methods.iter()) {
-                            if let Some((_, name, proto)) = dex.get_method(m.method_idx) {
-                                if name == method_name {
-                                    let cand_params: Vec<String> = proto.parameters.iter().map(|&pidx| dex.get_type_name(pidx as u32).unwrap_or("").to_string()).collect();
-                                    let is_exact = match &want_params {
-                                        Some(want) => *want == cand_params,
-                                        None => !exact_found,
-                                    };
+                            if let Some((_, name, proto)) = dex.get_method(m.method_idx)
+                                && name == method_name {
+                                let cand_params: Vec<String> = proto.parameters.iter().map(|&pidx| dex.get_type_name(pidx as u32).unwrap_or("").to_string()).collect();
+                                let is_exact = match &want_params {
+                                    Some(want) => *want == cand_params,
+                                    None => !exact_found,
+                                };
 
-                                    if is_exact {
-                                        exact_found = true;
-                                        access_flags = m.access_flags;
+                                if is_exact {
+                                    exact_found = true;
+                                    access_flags = m.access_flags;
 
-                                        if let Some(rtype) = dex.get_type_name(proto.return_type_idx) {
-                                            ret_desc = rtype.to_string();
-                                        }
-
-                                        param_types = cand_params.iter().map(|ptype| ctx.vm.heap.get_or_create_class_object(ptype)).collect();
-                                        break;
+                                    if let Some(rtype) = dex.get_type_name(proto.return_type_idx) {
+                                        ret_desc = rtype.to_string();
                                     }
+
+                                    param_types = cand_params.iter().map(|ptype| ctx.vm.heap.get_or_create_class_object(ptype)).collect();
+                                    break;
                                 }
                             }
                         }
@@ -758,10 +756,9 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                 }
             }
 
-            if !exact_found {
-                if let Some(want) = &want_params {
-                    param_types = want.iter().map(|ptype| ctx.vm.heap.get_or_create_class_object(ptype)).collect();
-                }
+            if !exact_found
+                && let Some(want) = &want_params {
+                param_types = want.iter().map(|ptype| ctx.vm.heap.get_or_create_class_object(ptype)).collect();
             }
 
             let ret_id = ctx.vm.get_or_create_class_object(&ret_desc);
@@ -888,11 +885,10 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                     }
 
                     let disk_path = std::path::Path::new(entry).join(&res_path);
-                    if disk_path.exists() {
-                        if let Ok(data) = std::fs::read(disk_path) {
-                            found_bytes = Some(data);
-                            break;
-                        }
+                    if disk_path.exists()
+                        && let Ok(data) = std::fs::read(disk_path) {
+                        found_bytes = Some(data);
+                        break;
                     }
                 }
             }
@@ -1020,14 +1016,13 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                 for dex in &ctx.vm.dex_files {
                     if let Some(def) = dex.find_class(chain_desc) {
                         for f in def.instance_fields.iter().chain(def.static_fields.iter()) {
-                            if let Some((_, type_name, fname)) = dex.get_field(f.field_idx) {
-                                if fname == field_name {
-                                    access_flags = f.access_flags;
-                                    type_desc = type_name.to_string();
-                                    field_sig = annotation::get_field_signature(def, fname);
-                                    found = true;
-                                    break;
-                                }
+                            if let Some((_, type_name, fname)) = dex.get_field(f.field_idx)
+                                && fname == field_name {
+                                access_flags = f.access_flags;
+                                type_desc = type_name.to_string();
+                                field_sig = annotation::get_field_signature(def, fname);
+                                found = true;
+                                break;
                             }
                         }
 
@@ -1180,36 +1175,35 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             for dex in &ctx.vm.dex_files {
                 if let Some(def) = dex.find_class(&class_desc) {
                     for m in def.direct_methods.iter() {
-                        if let Some((_, name, proto)) = dex.get_method(m.method_idx) {
-                            if name == "<init>" {
-                                found_any = true;
-                                let mut param_class_ids = Vec::new();
+                        if let Some((_, name, proto)) = dex.get_method(m.method_idx)
+                            && name == "<init>" {
+                            found_any = true;
+                            let mut param_class_ids = Vec::new();
 
-                                for &pidx in &proto.parameters {
-                                    if let Some(ptype) = dex.get_type_name(pidx as u32) {
-                                        param_class_ids.push(
-                                            ctx.vm.heap.get_or_create_class_object(ptype),
-                                        );
-                                    }
+                            for &pidx in &proto.parameters {
+                                if let Some(ptype) = dex.get_type_name(pidx as u32) {
+                                    param_class_ids.push(
+                                        ctx.vm.heap.get_or_create_class_object(ptype),
+                                    );
                                 }
-
-                                let param_arr = ctx.vm.heap.alloc(DalvikObject::Array {
-                                    element_type: crate::vm::intern_class_name("Ljava/lang/Class;"),
-                                    data: ArrayData::Object(param_class_ids),
-                                });
-
-                                let mut c_fields = crate::hash::InternalMap::default();
-                                c_fields.insert(crate::vm::FIELD_DECLARING_CLASS.to_string(), class_id);
-                                c_fields.insert(crate::vm::FIELD_MODIFIERS.to_string(), m.access_flags);
-                                c_fields.insert(crate::vm::FIELD_PARAMETER_TYPES.to_string(), param_arr);
-
-                                let cid = ctx.vm.heap.alloc(DalvikObject::Instance {
-                                    class_name: crate::vm::intern_class_name("Ljava/lang/reflect/Constructor;"),
-                                    fields: c_fields.into(),
-                                });
-
-                                ctor_ids.push(cid);
                             }
+
+                            let param_arr = ctx.vm.heap.alloc(DalvikObject::Array {
+                                element_type: crate::vm::intern_class_name("Ljava/lang/Class;"),
+                                data: ArrayData::Object(param_class_ids),
+                            });
+
+                            let mut c_fields = crate::hash::InternalMap::default();
+                            c_fields.insert(crate::vm::FIELD_DECLARING_CLASS.to_string(), class_id);
+                            c_fields.insert(crate::vm::FIELD_MODIFIERS.to_string(), m.access_flags);
+                            c_fields.insert(crate::vm::FIELD_PARAMETER_TYPES.to_string(), param_arr);
+
+                            let cid = ctx.vm.heap.alloc(DalvikObject::Instance {
+                                class_name: crate::vm::intern_class_name("Ljava/lang/reflect/Constructor;"),
+                                fields: c_fields.into(),
+                            });
+
+                            ctor_ids.push(cid);
                         }
                     }
 
@@ -1343,15 +1337,13 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             };
 
             for dex in &ctx.vm.dex_files {
-                if let Some(def) = dex.find_class(&class_desc) {
-                    if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff {
-                        if let Some(super_name) = dex.get_type_name(def.superclass_idx) {
-                            let id = ctx
-                                .vm
-                                .heap.get_or_create_class_object(super_name);
-                            return Some(ctx.ok_val(id as u64));
-                        }
-                    }
+                if let Some(def) = dex.find_class(&class_desc)
+                    && def.superclass_idx != 0 && def.superclass_idx != 0xffffffff
+                    && let Some(super_name) = dex.get_type_name(def.superclass_idx) {
+                    let id = ctx
+                        .vm
+                        .heap.get_or_create_class_object(super_name);
+                    return Some(ctx.ok_val(id as u64));
                 }
             }
 
@@ -1513,46 +1505,43 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                     if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                         fields.insert(crate::vm::FIELD_DETAIL_MESSAGE.to_string(), arg1);
                     }
-                } else if matches!(ctx.vm.heap.get(arg1), Some(DalvikObject::Instance { .. })) {
-                    if crate::native::receiver_belongs_to(ctx.vm, arg1, "java/lang/Throwable") {
-                        // Throwable(Throwable): detail message is
-                        // the cause toString.
-                        let cause_text = match ctx.vm.heap.get(arg1) {
-                            Some(DalvikObject::Instance { class_name, fields }) => {
-                                let name = clean_class_name(class_name).replace('/', ".");
-                                let msg_id = fields.get(crate::vm::FIELD_DETAIL_MESSAGE).copied().unwrap_or(0);
-                                match ctx.vm.heap.get_string(msg_id) {
-                                    Some(msg) => format!("{}: {}", name, msg),
-                                    None => name,
-                                }
+                } else if matches!(ctx.vm.heap.get(arg1), Some(DalvikObject::Instance { .. }))
+                    && crate::native::receiver_belongs_to(ctx.vm, arg1, "java/lang/Throwable") {
+                    // Throwable(Throwable): detail message is
+                    // the cause toString.
+                    let cause_text = match ctx.vm.heap.get(arg1) {
+                        Some(DalvikObject::Instance { class_name, fields }) => {
+                            let name = clean_class_name(class_name).replace('/', ".");
+                            let msg_id = fields.get(crate::vm::FIELD_DETAIL_MESSAGE).copied().unwrap_or(0);
+                            match ctx.vm.heap.get_string(msg_id) {
+                                Some(msg) => format!("{}: {}", name, msg),
+                                None => name,
                             }
-                            _ => String::new(),
-                        };
-                        let msg_id = ctx.vm.heap.alloc_string(&cause_text);
-                        if let Some(DalvikObject::Instance { fields, .. }) =
-                            ctx.vm.heap.get_mut(this_id)
-                        {
-                            fields.insert("cause".to_string(), arg1);
-                            fields.insert("exception".to_string(), arg1);
-                            fields.insert("causeSet".to_string(), 1);
-                            fields.insert(crate::vm::FIELD_DETAIL_MESSAGE.to_string(), msg_id);
                         }
+                        _ => String::new(),
+                    };
+                    let msg_id = ctx.vm.heap.alloc_string(&cause_text);
+                    if let Some(DalvikObject::Instance { fields, .. }) =
+                        ctx.vm.heap.get_mut(this_id)
+                    {
+                        fields.insert("cause".to_string(), arg1);
+                        fields.insert("exception".to_string(), arg1);
+                        fields.insert("causeSet".to_string(), 1);
+                        fields.insert(crate::vm::FIELD_DETAIL_MESSAGE.to_string(), msg_id);
                     }
                 }
             }
 
             if ctx.args.len() > 2 {
                 let arg2 = ctx.arg(2);
-                if matches!(ctx.vm.heap.get(arg2), Some(DalvikObject::Instance { .. })) {
-                    if crate::native::receiver_belongs_to(ctx.vm, arg2, "java/lang/Throwable") {
-                        if let Some(DalvikObject::Instance { fields, .. }) =
-                            ctx.vm.heap.get_mut(this_id)
-                        {
-                            fields.insert("cause".to_string(), arg2);
-                            fields.insert("exception".to_string(), arg2);
-                            fields.insert("causeSet".to_string(), 1);
-                        }
-                    }
+                if matches!(ctx.vm.heap.get(arg2), Some(DalvikObject::Instance { .. }))
+                    && crate::native::receiver_belongs_to(ctx.vm, arg2, "java/lang/Throwable")
+                    && let Some(DalvikObject::Instance { fields, .. }) =
+                    ctx.vm.heap.get_mut(this_id)
+                {
+                    fields.insert("cause".to_string(), arg2);
+                    fields.insert("exception".to_string(), arg2);
+                    fields.insert("causeSet".to_string(), 1);
                 }
             }
 
@@ -1673,10 +1662,9 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
         (cls, "getStackTrace")
             if cls.contains("Throwable") || cls.contains("Exception") || cls.contains("Error") => {
             let this_id = ctx.arg(0);
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                if let Some(&arr_id) = fields.get("stackTrace") {
-                    return Some(ctx.ok_val(arr_id as u64));
-                }
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id)
+                && let Some(&arr_id) = fields.get("stackTrace") {
+                return Some(ctx.ok_val(arr_id as u64));
             }
 
             let frames: Vec<crate::vm::StackFrameInfo> = ctx.vm.exception_traces.get(&this_id).cloned().unwrap_or_else(|| {
@@ -1779,23 +1767,21 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
 
             if ctx.args.len() > 1 && ctx.arg(1) != 0 {
                 let mut writer_id = ctx.arg(1);
-                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(writer_id) {
-                    if let Some(&out_id) = fields.get(crate::vm::FIELD_OUT) {
-                        writer_id = out_id;
-                    }
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(writer_id)
+                    && let Some(&out_id) = fields.get(crate::vm::FIELD_OUT) {
+                    writer_id = out_id;
                 }
 
-                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(writer_id) {
-                    if let Some(&buf_id) = fields.get(crate::vm::FIELD_BUF) {
-                        let mut prev = ctx.vm.heap.get_string(buf_id).unwrap_or("").to_string();
-                        prev.push_str(&trace);
-                        let new_id = ctx.vm.heap.alloc_string(&prev);
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(writer_id)
+                    && let Some(&buf_id) = fields.get(crate::vm::FIELD_BUF) {
+                    let mut prev = ctx.vm.heap.get_string(buf_id).unwrap_or("").to_string();
+                    prev.push_str(&trace);
+                    let new_id = ctx.vm.heap.alloc_string(&prev);
 
-                        if let Some(DalvikObject::Instance { fields: f2, .. }) =
-                            ctx.vm.heap.get_mut(writer_id)
-                        {
-                            f2.insert(crate::vm::FIELD_BUF.to_string(), new_id);
-                        }
+                    if let Some(DalvikObject::Instance { fields: f2, .. }) =
+                        ctx.vm.heap.get_mut(writer_id)
+                    {
+                        f2.insert(crate::vm::FIELD_BUF.to_string(), new_id);
                     }
                 }
             } else if !trace.is_empty() {
@@ -2164,10 +2150,9 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
 
         ("java/lang/Thread", "getContextClassLoader") => {
             let this_id = ctx.this();
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                if let Some(&loader_id) = fields.get("contextClassLoader") {
-                    return Some(ctx.ok_val(loader_id as u64));
-                }
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id)
+                && let Some(&loader_id) = fields.get("contextClassLoader") {
+                return Some(ctx.ok_val(loader_id as u64));
             }
 
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
@@ -2297,10 +2282,9 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                 _ => 0,
             };
 
-            if target_id != 0 {
-                if let Err(e) = invoke_instance_method(ctx.vm, target_id, "run", &[]) {
-                    return Some(Err(e));
-                }
+            if target_id != 0
+                && let Err(e) = invoke_instance_method(ctx.vm, target_id, "run", &[]) {
+                return Some(Err(e));
             }
 
             Some(ctx.ok_void())
