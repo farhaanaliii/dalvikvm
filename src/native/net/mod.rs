@@ -60,16 +60,14 @@ fn lookup_listener(vm: &Vm, handle: u32) -> Option<Arc<Mutex<TcpListener>>> {
 }
 
 fn close_socket_handle_for(vm: &Vm, handle: u32) {
-    if let Ok(mut map) = SOCKETS.lock() {
-        if map.get(&handle).is_some_and(|(owner, _)| *owner == vm_key(vm)) {
-            map.remove(&handle);
-        }
+    if let Ok(mut map) = SOCKETS.lock()
+        && map.get(&handle).is_some_and(|(owner, _)| *owner == vm_key(vm)) {
+        map.remove(&handle);
     }
 
-    if let Ok(mut map) = LISTENERS.lock() {
-        if map.get(&handle).is_some_and(|(owner, _)| *owner == vm_key(vm)) {
-            map.remove(&handle);
-        }
+    if let Ok(mut map) = LISTENERS.lock()
+        && map.get(&handle).is_some_and(|(owner, _)| *owner == vm_key(vm)) {
+        map.remove(&handle);
     }
 }
 
@@ -830,10 +828,9 @@ fn parse_http_response(raw: &[u8], is_head: bool) -> Result<HttpResponse, String
                     return Err("java.io.IOException: Invalid Content-Length".to_string());
                 }
 
-                if let Some(existing) = content_length {
-                    if existing != parsed {
-                        return Err("java.io.IOException: Invalid Content-Length".to_string());
-                    }
+                if let Some(existing) = content_length
+                    && existing != parsed {
+                    return Err("java.io.IOException: Invalid Content-Length".to_string());
                 }
 
                 content_length = Some(parsed);
@@ -1320,11 +1317,10 @@ fn bind_server_socket(vm: &mut Vm, this_id: u32, ip: IpAddr, port: u16, backlog:
         return Err("java.net.SocketException: Socket is closed".to_string());
     }
 
-    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id)
 
-        if fields.get("bound").copied().unwrap_or(0) != 0 {
-            return Err("java.net.BindException: Already bound".to_string());
-        }
+        && fields.get("bound").copied().unwrap_or(0) != 0 {
+        return Err("java.net.BindException: Already bound".to_string());
     }
 
     let listener = TcpListener::bind((ip, port)).map_err(|e| format!("java.net.BindException: {}", e))?;
@@ -1477,12 +1473,11 @@ fn percent_decode(raw: &str) -> String {
     let mut out = Vec::new();
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(byte) = u8::from_str_radix(&raw[i + 1..i + 3], 16) {
-                out.push(byte);
-                i += 3;
-                continue;
-            }
+        if bytes[i] == b'%' && i + 2 < bytes.len()
+            && let Ok(byte) = u8::from_str_radix(&raw[i + 1..i + 3], 16) {
+            out.push(byte);
+            i += 3;
+            continue;
         }
 
         out.push(bytes[i]);
@@ -1690,10 +1685,9 @@ fn quote_uri_query(value: &str) -> String {
 }
 
 fn assemble_uri(scheme: Option<&str>, authority: Option<&str>, path: Option<&str>, query: Option<&str>, fragment: Option<&str>) -> Result<String, String> {
-    if let Some(scheme) = scheme {
-        if !valid_scheme(scheme) {
-            return Err(uri_error("Illegal character in scheme name", scheme));
-        }
+    if let Some(scheme) = scheme
+        && !valid_scheme(scheme) {
+        return Err(uri_error("Illegal character in scheme name", scheme));
     }
 
     if let Some(path) = path {
@@ -2407,10 +2401,9 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
 
                 let ssp = ctx.string_arg(2);
                 let fragment = opt_string(ctx, 3);
-                if let Some(scheme) = &scheme {
-                    if !valid_scheme(scheme) {
-                        return Some(Err(uri_error("Illegal character in scheme name", scheme)));
-                    }
+                if let Some(scheme) = &scheme
+                    && !valid_scheme(scheme) {
+                    return Some(Err(uri_error("Illegal character in scheme name", scheme)));
                 }
 
                 let mut out = String::new();
@@ -2924,10 +2917,9 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 _ => 0,
             };
 
-            if is_connected == 0 {
-                if let Err(e) = execute_connection(ctx.vm, this_id) {
-                    return Some(Err(e));
-                }
+            if is_connected == 0
+                && let Err(e) = execute_connection(ctx.vm, this_id) {
+                return Some(Err(e));
             }
 
             Some(ctx.ok_void())
@@ -2945,10 +2937,9 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 _ => (0, 0),
             };
 
-            if is_conn == 0 && code == 0 {
-                if let Err(e) = execute_connection(ctx.vm, this_id) {
-                    return Some(Err(e));
-                }
+            if is_conn == 0 && code == 0
+                && let Err(e) = execute_connection(ctx.vm, this_id) {
+                return Some(Err(e));
             }
 
             let final_code = match ctx.vm.heap.get(this_id) {
@@ -2975,10 +2966,9 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 _ => (0, 0),
             };
 
-            if is_conn == 0 && msg_id == 0 {
-                if let Err(e) = execute_connection(ctx.vm, this_id) {
-                    return Some(Err(e));
-                }
+            if is_conn == 0 && msg_id == 0
+                && let Err(e) = execute_connection(ctx.vm, this_id) {
+                return Some(Err(e));
             }
 
             let final_msg = match ctx.vm.heap.get(this_id) {
@@ -3685,10 +3675,9 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                         Err(e) => return Some(Err(e)),
                     }
                 };
-                if ctx.args.len() >= 5 {
-                    if let Err(e) = validate_port(ctx.arg_i32(4)) {
-                        return Some(Err(e));
-                    }
+                if ctx.args.len() >= 5
+                    && let Err(e) = validate_port(ctx.arg_i32(4)) {
+                    return Some(Err(e));
                 }
 
                 let addrs: Vec<SocketAddr> = ips.iter().map(|ip| SocketAddr::new(*ip, port)).collect();

@@ -313,12 +313,11 @@ pub(crate) fn receiver_belongs_to(vm: &Vm, receiver_id: u32, clean_class: &str) 
         hasher.write(clean_class.as_bytes());
         hasher.finish()
     };
-    if let Ok(cache) = vm.receiver_belongs_cache.try_borrow() {
-        if let Some(entries) = cache.get(&key_hash) {
-            for entry in entries {
-                if entry.0 == receiver_class && entry.1 == clean_class {
-                    return entry.2;
-                }
+    if let Ok(cache) = vm.receiver_belongs_cache.try_borrow()
+        && let Some(entries) = cache.get(&key_hash) {
+        for entry in entries {
+            if entry.0 == receiver_class && entry.1 == clean_class {
+                return entry.2;
             }
         }
     }
@@ -420,10 +419,9 @@ fn validate_dispatch(
 
     crate::vm::validate_native_dispatch(clean_class, method_name, Some(sig), is_static)?;
 
-    if let Some((want_static, overloads)) = sensitive_overload(clean_class, method_name) {
-        if is_static != want_static || !overloads.contains(&sig) {
-            return Err(format!("java.lang.NoSuchMethodError: {}.{}{}", clean_class.replace('/', "."), method_name, sig));
-        }
+    if let Some((want_static, overloads)) = sensitive_overload(clean_class, method_name)
+        && (is_static != want_static || !overloads.contains(&sig)) {
+        return Err(format!("java.lang.NoSuchMethodError: {}.{}{}", clean_class.replace('/', "."), method_name, sig));
     }
 
     if !is_static {
@@ -487,10 +485,9 @@ pub(crate) fn registered_native_dispatch(clean_class: &str, method_name: &str, s
         return (body, u32::MAX, false, exact_body);
     }
 
-    if let Some((want_static, overloads)) = sensitive_overload(clean_class, method_name) {
-        if is_static != want_static || !overloads.contains(&sig) {
-            return (body, u32::MAX, false, exact_body);
-        }
+    if let Some((want_static, overloads)) = sensitive_overload(clean_class, method_name)
+        && (is_static != want_static || !overloads.contains(&sig)) {
+        return (body, u32::MAX, false, exact_body);
     }
 
     (body, (slots + usize::from(!is_static)) as u32, varargs_omitted(sig) || slots == 0, exact_body)
@@ -788,12 +785,10 @@ pub(crate) fn native_fallthrough(
                 return Ok(Some(this_id as u64));
             }
 
-            if clean_class == "java/util/jar/Attributes$Name" {
-                if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
-                    if let Some(&name_id) = fields.get(crate::vm::FIELD_NAME) {
-                        return Ok(Some(name_id as u64));
-                    }
-                }
+            if clean_class == "java/util/jar/Attributes$Name"
+                && let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id)
+                && let Some(&name_id) = fields.get(crate::vm::FIELD_NAME) {
+                return Ok(Some(name_id as u64));
             }
 
             let s = format!("{}@{:x}", clean_class.replace('/', "."), this_id);
@@ -806,10 +801,9 @@ pub(crate) fn native_fallthrough(
 
         "ordinal" => {
             let this_id = args.first().copied().unwrap_or(0);
-            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
-                if let Some(&ord) = fields.get(crate::vm::FIELD_ORDINAL) {
-                    return Ok(Some(ord as u64));
-                }
+            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id)
+                && let Some(&ord) = fields.get(crate::vm::FIELD_ORDINAL) {
+                return Ok(Some(ord as u64));
             }
 
             unimplemented_error(vm, identity)
