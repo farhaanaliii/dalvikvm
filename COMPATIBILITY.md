@@ -39,6 +39,18 @@ unimplemented native.
 | apksigner | 0.9 dex form | Signs and verifies APKs, v1, v2, and v3 | Bare dex without its help resources cannot print help; signing itself works |
 | manifest-merger | 32.5.3 | Merges manifests, output byte-identical to the JVM oracle on tested inputs | XML gaps below apply: no XPath, XSLT, validation, or XInclude |
 
+Class definitions in dex files with 512 or more classes parse on
+worker threads: `--threads <n>` / `--threads=<n>` (1 to 64, honored
+exactly, 1 is fully sequential) wins over `DALVIKVM_THREADS=<n>`,
+which wins over the automatic count of OS cores capped at 4.
+Smaller dex always parses sequentially. More threads use more CPU
+and can cut load wall time on large dex; memory stays roughly
+flat. A refused worker spawn under resource pressure falls back to
+sequential parsing for that share. Class order, output, and the
+first parse error are identical at every thread count. Guest
+execution itself stays serialized by the interpreter lock; this
+only parallelizes dex loading.
+
 Everything else is explicitly out of scope for now: no JNI, no Android
 framework, no GUI, headless only. This is not a JDK or ART replacement.
 New surface is added when a supported tool needs it, not to chase
