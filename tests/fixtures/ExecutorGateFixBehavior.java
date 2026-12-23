@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -175,6 +176,35 @@ public class ExecutorGateFixBehavior {
         System.out.println("zeroCore " + zeroCoreResult);
         zeroCore.shutdown();
         System.out.println("zeroCore await=" + zeroCore.awaitTermination(5, TimeUnit.SECONDS));
+
+        // Worker dies from an uncaught task exception after shutdown
+        // with work still queued: a replacement must drain the queue
+        // and isTerminated must stay false until it has.
+        ExecutorService dying = Executors.newSingleThreadExecutor();
+        CountDownLatch dyingStarted = new CountDownLatch(1);
+        CountDownLatch dyingRelease = new CountDownLatch(1);
+        dying.execute(() -> {
+            dyingStarted.countDown();
+            try {
+                dyingRelease.await();
+            } catch (InterruptedException e) {
+                throw new IllegalStateException(e);
+            }
+            throw new IllegalStateException("worker-death");
+        });
+        dyingStarted.await();
+        Future<Integer> dyingQueued = dying.submit((Callable<Integer>) () -> 13);
+        dying.shutdown();
+        dyingRelease.countDown();
+        String dyingResult;
+        try {
+            dyingResult = "value=" + dyingQueued.get(5, TimeUnit.SECONDS);
+        } catch (TimeoutException e) {
+            dyingResult = "timeout";
+        }
+        System.out.println("workerDeath " + dyingResult
+            + " await=" + dying.awaitTermination(5, TimeUnit.SECONDS)
+            + " terminated=" + dying.isTerminated());
         System.out.println("done");
     }
 }

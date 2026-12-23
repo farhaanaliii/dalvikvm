@@ -9,4 +9,5 @@ chunk sharedArray match=true
 spin done=true value=7
 zeroCore value=11
 zeroCore await=true
+workerDeath value=13 await=true terminated=true
 done

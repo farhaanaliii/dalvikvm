@@ -333,7 +333,10 @@ fn worker_loop(vm_ptr: usize, executor_id: u32, pool: std::sync::Arc<crate::vm::
             } else {
                 inner.workers = inner.workers.saturating_sub(1);
                 inner.worker_threads.retain(|&id| id != thread_id);
-                let replace = !inner.shutdown && (inner.workers < inner.core || !inner.queue.is_empty());
+                // Shutdown drains the queue, so a worker dying after
+                // shutdown still needs a replacement while queued
+                // work remains, or the queue strands with no worker.
+                let replace = (!inner.shutdown && inner.workers < inner.core) || !inner.queue.is_empty();
                 if replace {
                     inner.workers += 1;
                 }

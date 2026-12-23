@@ -210,7 +210,7 @@ impl ExecutorPool {
 
     pub(crate) fn is_terminated(&self) -> bool {
         let inner = self.inner.lock().unwrap();
-        inner.shutdown && inner.workers == 0
+        inner.shutdown && inner.workers == 0 && inner.queue.is_empty()
     }
 
     // A pool with live workers or pending work roots its executor,
