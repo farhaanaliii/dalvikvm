@@ -23,4 +23,12 @@ queue same=true prefilledSize=1
 queue sizeWhileBlocked=2 peekIsPolled=false
 queue prefilledRan=false polledSame=false polledRan=true offeredRan=true sizeAfter=0
 queue await=true
+phaser registerPhase=0 parties=2 arrived=1 unarrived=1 firstArrival=0
+phaser advanced=1 phase=1 arrivedAfter=0
+phaser bulkParties=4 deregisterPhase=1 partiesAfter=3
+phaser terminated=true arriveAfterTerminationNegative=true
+phaser soloTerminated=true soloPhaseNegative=true
+chunk phaser0 match=true
+chunk phaser1 match=true
+chunk phaser2 match=true
 done

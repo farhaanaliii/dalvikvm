@@ -13,6 +13,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.Phaser;
 import java.util.concurrent.RejectedExecutionHandler;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -20,6 +21,7 @@ import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 
 // Gate-fix regressions for executor pools. Chunked digest sections
 // mirror the signing content-digest shape: fixed pool, one Callable
@@ -325,6 +327,92 @@ public class ExecutorGateFixBehavior {
             + " sizeAfter=" + queue.size());
         queued.shutdown();
         System.out.println("queue await=" + queued.awaitTermination(5, TimeUnit.SECONDS));
+
+        // Phaser parties, arrival, phase advance, deregistration,
+        // and termination are real state, not no-ops.
+        Phaser phaser = new Phaser(1);
+        int registeredPhase = phaser.register();
+        int firstArrival = phaser.arrive();
+        System.out.println("phaser registerPhase=" + registeredPhase
+            + " parties=" + phaser.getRegisteredParties()
+            + " arrived=" + phaser.getArrivedParties()
+            + " unarrived=" + phaser.getUnarrivedParties()
+            + " firstArrival=" + firstArrival);
+        int advancedPhase = phaser.arriveAndAwaitAdvance();
+        System.out.println("phaser advanced=" + advancedPhase
+            + " phase=" + phaser.getPhase()
+            + " arrivedAfter=" + phaser.getArrivedParties());
+        phaser.bulkRegister(2);
+        int bulkParties = phaser.getRegisteredParties();
+        int deregisteredPhase = phaser.arriveAndDeregister();
+        System.out.println("phaser bulkParties=" + bulkParties
+            + " deregisterPhase=" + deregisteredPhase
+            + " partiesAfter=" + phaser.getRegisteredParties());
+        phaser.forceTermination();
+        System.out.println("phaser terminated=" + phaser.isTerminated()
+            + " arriveAfterTerminationNegative=" + (phaser.arrive() < 0));
+        Phaser solo = new Phaser(1);
+        solo.arriveAndDeregister();
+        System.out.println("phaser soloTerminated=" + solo.isTerminated()
+            + " soloPhaseNegative=" + (solo.getPhase() < 0));
+
+        // Chunked digest completion shape used by signing tools:
+        // bounded pool, small queue, caller-runs rejection, workers
+        // claim chunks from a shared atomic supplier and write chunk
+        // digests into a shared concat array, completion is awaited
+        // only through a Phaser, then the pool is shut down hard.
+        // A no-op Phaser lets the caller read the concat array
+        // before any worker has written it.
+        byte[] concatInline = new byte[5 + CHUNKS * 32];
+        concatInline[0] = 0x5a;
+        concatInline[1] = (byte) CHUNKS;
+        for (int i = 0; i < CHUNKS; i++) {
+            System.arraycopy(inline[i], 0, concatInline, 5 + i * 32, 32);
+        }
+        String concatExpected = hex(MessageDigest.getInstance("SHA-256").digest(concatInline));
+        for (int round = 0; round < 3; round++) {
+            byte[] concat = new byte[5 + CHUNKS * 32];
+            concat[0] = 0x5a;
+            concat[1] = (byte) CHUNKS;
+            AtomicInteger nextChunk = new AtomicInteger(0);
+            int parallelism = Math.min(32, Runtime.getRuntime().availableProcessors());
+            ExecutorService phaserPool = new ThreadPoolExecutor(parallelism, parallelism,
+                0L, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<Runnable>(4),
+                new ThreadPoolExecutor.CallerRunsPolicy());
+            Phaser tasks = new Phaser(1);
+            for (int i = 0; i < parallelism; i++) {
+                Runnable task = () -> {
+                    try {
+                        MessageDigest md = MessageDigest.getInstance("SHA-256");
+                        byte[] prefix = new byte[5];
+                        prefix[0] = (byte) 0xa5;
+                        prefix[1] = (byte) CHUNK;
+                        prefix[2] = (byte) (CHUNK >>> 8);
+                        prefix[3] = (byte) (CHUNK >>> 16);
+                        prefix[4] = (byte) (CHUNK >>> 24);
+                        int index;
+                        while ((index = nextChunk.getAndIncrement()) < CHUNKS) {
+                            ByteBuffer buffer = ByteBuffer.allocate(CHUNK);
+                            buffer.put(data, index * CHUNK, CHUNK);
+                            buffer.rewind();
+                            md.update(prefix, 0, 5);
+                            md.update(buffer);
+                            md.digest(concat, 5 + index * 32, 32);
+                        }
+                    } catch (Exception e) {
+                        throw new IllegalStateException(e);
+                    }
+                    tasks.arriveAndDeregister();
+                };
+                tasks.register();
+                phaserPool.execute(task);
+            }
+            tasks.arriveAndAwaitAdvance();
+            phaserPool.shutdownNow();
+            MessageDigest top = MessageDigest.getInstance("SHA-256");
+            System.out.println("chunk phaser" + round + " match="
+                + hex(top.digest(concat)).equals(concatExpected));
+        }
         System.out.println("done");
     }
 }
