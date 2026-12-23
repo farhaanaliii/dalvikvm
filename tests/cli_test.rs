@@ -168,3 +168,63 @@ fn env_toggles_parse_boolean_values() {
         assert!(stderr(&out).contains("DALVIKVM RUNTIME PROFILE"), "{on:?} must enable profiling");
     }
 }
+
+#[test]
+fn cli_threads_arg_env_precedence_and_invalid() {
+    let dex = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests").join("fixtures").join("ArrayInstanceofBehavior.dex");
+    let dex = dex.to_str().expect("fixture path");
+    let run_env = |args: &[&str], env_value: Option<&str>| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_dalvikvm"));
+        command.args(args);
+        match env_value {
+            Some(value) => command.env("DALVIKVM_THREADS", value),
+            None => command.env_remove("DALVIKVM_THREADS"),
+        };
+        command.output().expect("run dalvikvm")
+    };
+
+    let baseline = run_env(&["-cp", dex, "ArrayInstanceofBehavior"], None);
+    assert!(baseline.status.success(), "{}", stderr(&baseline));
+
+    // Arg space and equals forms, 1 sequential, explicit high count,
+    // duplicate last wins, env alone, and arg winning over invalid env
+    // all produce identical output.
+    for (args, env_value) in [
+        (vec!["--threads", "1", "-cp", dex, "ArrayInstanceofBehavior"], None),
+        (vec!["--threads=64", "-cp", dex, "ArrayInstanceofBehavior"], None),
+        (vec!["--threads", "2", "--threads", "1", "-cp", dex, "ArrayInstanceofBehavior"], None),
+        (vec!["-cp", dex, "ArrayInstanceofBehavior"], Some("1")),
+        (vec!["--threads", "1", "-cp", dex, "ArrayInstanceofBehavior"], Some("bogus")),
+    ] {
+        let out = run_env(&args, env_value);
+        assert!(out.status.success(), "{:?} env {:?}: {}", args, env_value, stderr(&out));
+        assert_eq!(stdout(&out), stdout(&baseline), "{:?} env {:?}", args, env_value);
+    }
+
+    // A --threads token after the class is a guest argument, untouched
+    // even when its value would be invalid as an option.
+    let guest = run_env(&["-cp", dex, "ArrayInstanceofBehavior", "--threads", "0"], None);
+    assert!(guest.status.success(), "{}", stderr(&guest));
+    assert_eq!(stdout(&guest), stdout(&baseline));
+
+    for value in ["0", "-1", "abc", "1.5", "65", "99999999999999999999999999", ""] {
+        let out = run_env(&["--threads", value, "-cp", dex, "ArrayInstanceofBehavior"], None);
+        assert!(!out.status.success(), "--threads {:?}", value);
+        assert!(stderr(&out).contains("not a valid thread count (expected 1 to 64)"), "--threads {:?}: {}", value, stderr(&out));
+        assert!(stdout(&out).is_empty(), "--threads {:?} must fail before execution", value);
+
+        let out = run_env(&["-cp", dex, "ArrayInstanceofBehavior"], Some(value));
+        assert!(!out.status.success(), "DALVIKVM_THREADS {:?}", value);
+        assert!(stderr(&out).contains("DALVIKVM_THREADS"), "env {:?}: {}", value, stderr(&out));
+        assert!(stdout(&out).is_empty(), "env {:?} must fail before execution", value);
+    }
+
+    let missing = run_env(&["--threads"], None);
+    assert!(!missing.status.success());
+    assert!(stderr(&missing).contains("--threads must be followed by an additional argument"), "{}", stderr(&missing));
+
+    let help = run_env(&["--help"], None);
+    assert!(help.status.success());
+    assert!(stdout(&help).contains("--threads <n>"), "{}", stdout(&help));
+    assert!(stdout(&help).contains("DALVIKVM_THREADS"), "{}", stdout(&help));
+}

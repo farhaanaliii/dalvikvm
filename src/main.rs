@@ -5,7 +5,7 @@ use std::path::Path;
 use std::process;
 use std::sync::Arc;
 
-use dalvikvm::dex::DexFile;
+use dalvikvm::dex::{auto_parse_threads, DexFile};
 use dalvikvm::interp::execute_method;
 use dalvikvm::vm::{intern_class_name, split_paths, ArrayData, DalvikObject, Vm};
 
@@ -82,6 +82,20 @@ original single-dash options):
                           backward branches or invokes). Default is
                           unlimited. For untrusted dex that might
                           loop forever.
+  --threads <n>           worker threads for parsing class
+  --threads=<n>           definitions in large dex files (512 or
+                          more classes; smaller dex always parses
+                          sequentially). n is 1 to 64 and is
+                          honored exactly; 1 is fully sequential.
+                          Default is automatic: OS cores capped
+                          at 4. DALVIKVM_THREADS=<n> sets the same
+                          value; --threads wins over the
+                          environment. More threads use more CPU
+                          and can cut load wall time on large
+                          dex; memory stays roughly flat. If the
+                          OS refuses a worker spawn under
+                          resource pressure, that share parses
+                          sequentially instead of failing.
 
 Accepted and ignored, so Android launch scripts keep working. This VM
 is an interpreter with no JIT, no oat files, and no agents. Options
@@ -115,6 +129,30 @@ fn cli_error(message: &str) -> ! {
     eprintln!("{}", message);
     eprintln!("{}", USAGE);
     process::exit(1);
+}
+
+const MAX_THREADS: usize = 64;
+
+fn parse_threads(value: &str, source: &str) -> Result<usize, String> {
+    let valid = !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit());
+    match valid.then(|| value.parse::<usize>()).transpose() {
+        Ok(Some(n)) if (1..=MAX_THREADS).contains(&n) => Ok(n),
+        _ => Err(format!("{}: '{}' is not a valid thread count (expected 1 to {})", source, value, MAX_THREADS)),
+    }
+}
+
+// Precedence: --threads wins over DALVIKVM_THREADS, which wins over
+// the automatic count. An invalid environment value is ignored when
+// the argument is present, since the argument wins completely.
+fn resolve_threads(arg: Option<usize>, env_value: Option<&str>) -> Result<usize, String> {
+    if let Some(n) = arg {
+        return Ok(n);
+    }
+
+    match env_value {
+        Some(value) => parse_threads(value, "DALVIKVM_THREADS"),
+        None => Ok(auto_parse_threads()),
+    }
 }
 
 const IGNORED_EXACT: &[&str] = &[
@@ -216,7 +254,7 @@ fn read_capped_file(path: &Path, label: &str) -> Result<Vec<u8>, String> {
     fs::read(path).map_err(|e| format!("Failed to read '{}': {}", label, e))
 }
 
-fn load_dex_from_path(path_str: &str, verbose: bool) -> Result<Vec<Arc<DexFile>>, String> {
+fn load_dex_from_path(path_str: &str, verbose: bool, threads: usize) -> Result<Vec<Arc<DexFile>>, String> {
     let path = Path::new(path_str);
     if !path.exists() {
         return Err(format!("Classpath entry not found: '{}'", path_str));
@@ -271,7 +309,7 @@ fn load_dex_from_path(path_str: &str, verbose: bool) -> Result<Vec<Arc<DexFile>>
                     return Err(format!("Dex entry '{}' in '{}' expands over the {} byte limit", name, path_str, MAX_DEX_ENTRY_BYTES));
                 }
 
-                let dex = DexFile::parse(&buf)?;
+                let dex = DexFile::parse_with_threads(&buf, threads)?;
 
                 if verbose {
                     eprintln!("[Loaded {}!/{}]", path.display(), name);
@@ -284,7 +322,7 @@ fn load_dex_from_path(path_str: &str, verbose: bool) -> Result<Vec<Arc<DexFile>>
                 return Err(format!("Dex file '{}' is {} bytes, over the {} byte limit", path_str, data.len(), MAX_DEX_ENTRY_BYTES));
             }
 
-            let dex = DexFile::parse(&data)?;
+            let dex = DexFile::parse_with_threads(&data, threads)?;
             if verbose {
                 eprintln!("[Loaded {}]", path.display());
             }
@@ -307,7 +345,7 @@ fn load_dex_from_path(path_str: &str, verbose: bool) -> Result<Vec<Arc<DexFile>>
                     return Err(format!("Dex files in '{}' total over the {} byte limit", path_str, MAX_TOTAL_DEX_BYTES));
                 }
 
-                let dex = DexFile::parse(&data)?;
+                let dex = DexFile::parse_with_threads(&data, threads)?;
                 if verbose {
                     eprintln!("[Loaded {}]", p.display());
                 }
@@ -359,6 +397,7 @@ fn run() -> i32 {
     let mut main_class = None;
     let mut program_args = Vec::new();
     let mut show_version = false;
+    let mut threads_arg: Option<usize> = None;
     let mut notices_shown = std::collections::HashSet::new();
     let mut vm = Vm::new();
 
@@ -392,6 +431,21 @@ fn run() -> i32 {
             match steps.parse::<u64>() {
                 Ok(n) if n > 0 => vm.set_execution_budget(Some(n)),
                 _ => cli_error(&format!("{}: not a valid step limit", arg)),
+            }
+        } else if arg == "--threads" {
+            i += 1;
+            if i >= args.len() {
+                cli_error("--threads must be followed by an additional argument");
+            }
+
+            match parse_threads(&args[i], "--threads") {
+                Ok(n) => threads_arg = Some(n),
+                Err(err) => cli_error(&err),
+            }
+        } else if let Some(value) = arg.strip_prefix("--threads=") {
+            match parse_threads(value, "--threads") {
+                Ok(n) => threads_arg = Some(n),
+                Err(err) => cli_error(&err),
             }
         } else if arg == "-showversion" {
             show_version = true;
@@ -486,6 +540,17 @@ fn run() -> i32 {
         i += 1;
     }
 
+    let threads_env = match env::var("DALVIKVM_THREADS") {
+        Ok(value) => Some(value),
+        Err(env::VarError::NotPresent) => None,
+        Err(env::VarError::NotUnicode(_)) if threads_arg.is_some() => None,
+        Err(env::VarError::NotUnicode(_)) => cli_error("DALVIKVM_THREADS: value is not valid UTF-8 (expected 1 to 64)"),
+    };
+    let threads = match resolve_threads(threads_arg, threads_env.as_deref()) {
+        Ok(n) => n,
+        Err(err) => cli_error(&err),
+    };
+
     if show_version {
         println!("{}", version_banner());
     }
@@ -509,7 +574,7 @@ fn run() -> i32 {
 
     if !bootclasspath.is_empty() {
         for entry in split_paths(&bootclasspath) {
-            match load_dex_from_path(entry, vm.verbose.class) {
+            match load_dex_from_path(entry, vm.verbose.class, threads) {
                 Ok(dex_list) => {
                     for dex in dex_list {
                         vm.add_dex(dex);
@@ -524,7 +589,7 @@ fn run() -> i32 {
     }
 
     for entry in split_paths(&classpath) {
-        match load_dex_from_path(entry, vm.verbose.class) {
+        match load_dex_from_path(entry, vm.verbose.class, threads) {
             Ok(dex_list) => {
                 for dex in dex_list {
                     vm.add_dex(dex);
