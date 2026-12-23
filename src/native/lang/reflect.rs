@@ -546,16 +546,18 @@ fn validate_field_set(vm: &Vm, ftype: &str, val_id: u32) -> Option<String> {
     None
 }
 
-fn write_field_val(
-    vm: &mut Vm,
+struct FieldWrite<'a> {
     obj_id: u32,
-    fname: &str,
-    dclass: &str,
+    fname: &'a str,
+    dclass: &'a str,
     mods: u32,
     low: u32,
     high: u32,
     is_wide: bool,
-) {
+}
+
+fn write_field_val(vm: &mut Vm, write: FieldWrite<'_>) {
+    let FieldWrite { obj_id, fname, dclass, mods, low, high, is_wide } = write;
     let is_static = (mods & 0x0008) != 0 || obj_id == 0;
     if is_static {
         let val = (low as u64) | ((high as u64) << 32);
@@ -1018,7 +1020,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 _ => (low, high, is_wide),
             };
 
-            write_field_val(ctx.vm, obj_id, &fname, &dclass, mods, low, high, is_wide);
+            write_field_val(ctx.vm, FieldWrite { obj_id, fname: &fname, dclass: &dclass, mods, low, high, is_wide });
             Some(ctx.ok_void())
         }
 
@@ -1058,7 +1060,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             let raw = ctx.arg_u64(2);
             match prim_convert(from, target, raw as u32, (raw >> 32) as u32) {
                 Some((low, high, is_wide)) => {
-                    write_field_val(ctx.vm, obj_id, &fname, &dclass, mods, low, high, is_wide);
+                    write_field_val(ctx.vm, FieldWrite { obj_id, fname: &fname, dclass: &dclass, mods, low, high, is_wide });
                     Some(ctx.ok_void())
                 }
 
