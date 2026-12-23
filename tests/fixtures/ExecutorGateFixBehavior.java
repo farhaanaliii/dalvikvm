@@ -7,10 +7,12 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.Callable;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionHandler;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -282,6 +284,47 @@ public class ExecutorGateFixBehavior {
             + " delayAfter=" + (later.getDelay(TimeUnit.MILLISECONDS) <= 0));
         scheduled.shutdown();
         System.out.println("scheduled await=" + scheduled.awaitTermination(5, TimeUnit.SECONDS));
+
+        // The queue object is the pool queue: identity, prefilled
+        // tasks, visible size, poll removal, and direct offer.
+        BlockingQueue<Runnable> queue = new LinkedBlockingQueue<>();
+        final boolean[] prefilledRan = {false};
+        queue.offer(() -> prefilledRan[0] = true);
+        ThreadPoolExecutor queued = new ThreadPoolExecutor(1, 1, 60L, TimeUnit.SECONDS, queue);
+        System.out.println("queue same=" + (queued.getQueue() == queue)
+            + " prefilledSize=" + queue.size());
+        CountDownLatch queuedStarted = new CountDownLatch(1);
+        CountDownLatch queuedRelease = new CountDownLatch(1);
+        queued.execute(() -> {
+            queuedStarted.countDown();
+            try {
+                queuedRelease.await();
+            } catch (InterruptedException e) {
+                throw new IllegalStateException(e);
+            }
+        });
+        queuedStarted.await();
+        final boolean[] polledRan = {false};
+        Runnable polledTask = () -> polledRan[0] = true;
+        queued.execute(polledTask);
+        System.out.println("queue sizeWhileBlocked=" + queue.size()
+            + " peekIsPolled=" + (queue.peek() == polledTask));
+        Runnable polled = queue.poll();
+        final boolean[] offeredRan = {false};
+        CountDownLatch offeredDone = new CountDownLatch(1);
+        queue.offer(() -> {
+            offeredRan[0] = true;
+            offeredDone.countDown();
+        });
+        queuedRelease.countDown();
+        offeredDone.await();
+        System.out.println("queue prefilledRan=" + prefilledRan[0]
+            + " polledSame=" + (polled == polledTask)
+            + " polledRan=" + polledRan[0]
+            + " offeredRan=" + offeredRan[0]
+            + " sizeAfter=" + queue.size());
+        queued.shutdown();
+        System.out.println("queue await=" + queued.awaitTermination(5, TimeUnit.SECONDS));
         System.out.println("done");
     }
 }

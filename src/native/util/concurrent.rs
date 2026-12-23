@@ -100,14 +100,101 @@ fn pool_for(ctx: &NativeCall) -> Option<std::sync::Arc<crate::vm::ExecutorPool>>
     ctx.vm.executor_pools.get(&ctx.this()).cloned()
 }
 
+fn make_queue_object(vm: &mut crate::vm::Vm, class_name: &str) -> u32 {
+    let mut fields = crate::hash::InternalMap::default();
+    let capacity = if class_name.contains("SynchronousQueue") { 0 } else { i32::MAX as u32 };
+    fields.insert(crate::vm::FIELD_CAPACITY.to_string(), capacity);
+    vm.heap.alloc(DalvikObject::Instance {
+        class_name: crate::vm::intern_class_name(class_name),
+        fields: fields.into(),
+    })
+}
+
+// The guest queue object mirrors the pool queue: queued runnables
+// are visible through getQueue, size, peek, and poll, and direct
+// queue mutations reach the pool. A zero-capacity handoff queue
+// mirrors nothing, matching SynchronousQueue size semantics.
+fn queue_mirror_add(vm: &mut crate::vm::Vm, pool: &std::sync::Arc<crate::vm::ExecutorPool>, runnable: u32) {
+    let (queue_id, capacity) = {
+        let inner = pool.inner.lock().unwrap();
+        (inner.queue_id, inner.queue_capacity)
+    };
+    if queue_id != 0 && capacity > 0 {
+        if let Some(coll) = vm.heap.ensure_coll(queue_id, CollKind::List) {
+            coll.bump_version_append();
+            coll.elems.push(runnable);
+        }
+    }
+}
+
+fn queue_mirror_remove(vm: &mut crate::vm::Vm, pool: &std::sync::Arc<crate::vm::ExecutorPool>, runnable: u32) {
+    let queue_id = pool.inner.lock().unwrap().queue_id;
+    if queue_id != 0 {
+        if let Some(coll) = vm.heap.coll_mut(queue_id) {
+            if let Some(pos) = coll.elems.iter().position(|&id| id == runnable) {
+                coll.bump_version();
+                coll.elems.remove(pos);
+            }
+        }
+    }
+}
+
+fn pool_for_queue(vm: &crate::vm::Vm, queue_id: u32) -> Option<(u32, std::sync::Arc<crate::vm::ExecutorPool>)> {
+    vm.executor_pools.iter().find(|(_, pool)| pool.inner.lock().unwrap().queue_id == queue_id).map(|(&id, pool)| (id, std::sync::Arc::clone(pool)))
+}
+
+// A task offered directly to a pool's queue object is queued work:
+// workers take it in order. It bypasses the shutdown rejection a
+// pool submission gets, matching a direct queue offer in the JDK.
+fn pool_enqueue_direct(vm: &mut crate::vm::Vm, executor_id: u32, pool: &std::sync::Arc<crate::vm::ExecutorPool>, runnable: u32) {
+    let spawn = {
+        let mut inner = pool.inner.lock().unwrap();
+        let seq = inner.next_seq;
+        inner.next_seq += 1;
+        inner.queue.push_back(crate::vm::ExecutorTask { runnable, deadline: std::time::Instant::now(), seq });
+        let spawn = inner.workers < inner.core || inner.workers == 0;
+        if spawn {
+            inner.workers += 1;
+        }
+        spawn
+    };
+    if spawn {
+        let _ = spawn_worker(vm, executor_id, pool, None);
+    } else {
+        pool.ready.notify_one();
+    }
+}
+
+fn pool_dequeue_direct(pool: &std::sync::Arc<crate::vm::ExecutorPool>, runnable: u32) {
+    let mut inner = pool.inner.lock().unwrap();
+    if let Some(pos) = inner.queue.iter().position(|task| task.runnable == runnable) {
+        inner.queue.remove(pos);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
-fn create_pool(ctx: &mut NativeCall, executor_id: u32, core: usize, max: usize, queue_capacity: usize, keep_alive: std::time::Duration, daemon: bool, common: bool, handler: u32, factory: u32) -> std::sync::Arc<crate::vm::ExecutorPool> {
+fn create_pool(ctx: &mut NativeCall, executor_id: u32, core: usize, max: usize, queue_capacity: usize, keep_alive: std::time::Duration, daemon: bool, common: bool, handler: u32, factory: u32, queue_id: u32) -> std::sync::Arc<crate::vm::ExecutorPool> {
     if let Some(pool) = ctx.vm.executor_pools.get(&executor_id) {
         return std::sync::Arc::clone(pool);
     }
 
-    let pool = crate::vm::ExecutorPool::new(core, max, queue_capacity, keep_alive, daemon, common, handler, factory);
+    let queue_id = if queue_id != 0 { queue_id } else { make_queue_object(ctx.vm, "Ljava/util/concurrent/LinkedBlockingQueue;") };
+    let pool = crate::vm::ExecutorPool::new(core, max, queue_capacity, keep_alive, daemon, common, handler, factory, queue_id);
     ctx.vm.executor_pools.insert(executor_id, std::sync::Arc::clone(&pool));
+
+    // Tasks already in the guest queue at construction are queued
+    // work, not decoration: they run in order once a worker starts,
+    // ahead of later submissions. No worker prestarts, as in the JDK.
+    let prefilled: Vec<u32> = ctx.vm.heap.coll(queue_id).map(|coll| coll.elems.clone()).unwrap_or_default();
+    if !prefilled.is_empty() {
+        let mut inner = pool.inner.lock().unwrap();
+        for runnable in prefilled {
+            let seq = inner.next_seq;
+            inner.next_seq += 1;
+            inner.queue.push_back(crate::vm::ExecutorTask { runnable, deadline: std::time::Instant::now(), seq });
+        }
+    }
+
     pool
 }
 
@@ -144,7 +231,7 @@ fn ensure_pool(ctx: &mut NativeCall) -> Option<std::sync::Arc<crate::vm::Executo
 
     let daemon = clean == "java/util/concurrent/ForkJoinPool";
     let this_id = ctx.this();
-    Some(create_pool(ctx, this_id, 1, 1, usize::MAX, std::time::Duration::ZERO, daemon, false, 0, 0))
+    Some(create_pool(ctx, this_id, 1, 1, usize::MAX, std::time::Duration::ZERO, daemon, false, 0, 0, 0))
 }
 
 fn make_future_task(vm: &mut crate::vm::Vm, task_id: u32, is_callable: bool, preset_result: Option<u32>, scheduled_delay: Option<std::time::Duration>) -> u32 {
@@ -253,7 +340,7 @@ fn throw_with_cause(vm: &mut crate::vm::Vm, class_desc: &str, cause_id: u32) -> 
     format!("{}: {}", super::super::common::clean_class_name(class_desc).replace('/', "."), message)
 }
 
-fn spawn_worker(vm: &mut crate::vm::Vm, executor_id: u32, pool: &std::sync::Arc<crate::vm::ExecutorPool>) -> Result<(), String> {
+fn spawn_worker(vm: &mut crate::vm::Vm, executor_id: u32, pool: &std::sync::Arc<crate::vm::ExecutorPool>, first_task: Option<u32>) -> Result<(), String> {
     let (pool_daemon, worker_no, factory) = {
         let mut inner = pool.inner.lock().unwrap();
         inner.next_worker += 1;
@@ -316,7 +403,7 @@ fn spawn_worker(vm: &mut crate::vm::Vm, executor_id: u32, pool: &std::sync::Arc<
     let vm_ptr = vm as *mut crate::vm::Vm as usize;
     let worker_pool = std::sync::Arc::clone(pool);
     let spawned = std::thread::Builder::new().stack_size(64 * 1024 * 1024).spawn(move || {
-        worker_loop(vm_ptr, executor_id, worker_pool, thread_id);
+        worker_loop(vm_ptr, executor_id, worker_pool, thread_id, first_task);
     });
     match spawned {
         Ok(handle) => {
@@ -355,10 +442,15 @@ fn mark_worker_dead(vm_ptr: usize, thread_id: u32) {
     crate::threading::set_current_thread(0);
 }
 
-fn worker_loop(vm_ptr: usize, executor_id: u32, pool: std::sync::Arc<crate::vm::ExecutorPool>, thread_id: u32) {
+fn worker_loop(vm_ptr: usize, executor_id: u32, pool: std::sync::Arc<crate::vm::ExecutorPool>, thread_id: u32, first_task: Option<u32>) {
     let _live = crate::threading::LiveGuestThread::new();
+    let mut first_task = first_task;
     loop {
-        let runnable = {
+        // A worker spawned below core size runs its first task
+        // directly, ahead of anything already queued, as in the JDK.
+        let runnable = if let Some(first) = first_task.take() {
+            first
+        } else {
             let mut inner = pool.inner.lock().unwrap();
             inner.idle += 1;
             let idle_since = std::time::Instant::now();
@@ -400,6 +492,7 @@ fn worker_loop(vm_ptr: usize, executor_id: u32, pool: std::sync::Arc<crate::vm::
         let vm = unsafe { &mut *(vm_ptr as *mut crate::vm::Vm) };
         crate::vm::exec_enter(vm);
         crate::threading::set_current_thread(thread_id);
+        queue_mirror_remove(vm, &pool, runnable);
         vm.take_interrupted(thread_id);
         vm.caught_exception = None;
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| invoke_instance_method(vm, runnable, "run", &[])));
@@ -445,7 +538,7 @@ fn worker_loop(vm_ptr: usize, executor_id: u32, pool: std::sync::Arc<crate::vm::
                 fields.insert(crate::vm::FIELD_DONE.to_string(), 1);
             }
             if replace {
-                let _ = spawn_worker(vm, executor_id, &pool);
+                let _ = spawn_worker(vm, executor_id, &pool, None);
             }
             pool.ready.notify_all();
         }
@@ -458,16 +551,25 @@ fn worker_loop(vm_ptr: usize, executor_id: u32, pool: std::sync::Arc<crate::vm::
     }
 }
 
-fn pool_execute(vm: &mut crate::vm::Vm, executor_id: u32, pool: &std::sync::Arc<crate::vm::ExecutorPool>, task_id: u32, deadline: std::time::Instant) -> Result<(), String> {
-    let (spawn, seq, handler) = {
+fn pool_execute(vm: &mut crate::vm::Vm, executor_id: u32, pool: &std::sync::Arc<crate::vm::ExecutorPool>, task_id: u32, deadline: std::time::Instant, mirror: bool, first_task_allowed: bool) -> Result<(), String> {
+    let (spawn, seq, handler, first_task) = {
         let mut inner = pool.inner.lock().unwrap();
         if inner.shutdown {
-            (false, u64::MAX, inner.handler)
-        } else if inner.workers < inner.core || inner.idle > 0 || inner.queue.len() < inner.queue_capacity || inner.workers < inner.max {
+            (false, u64::MAX, inner.handler, None)
+        } else if first_task_allowed && inner.workers < inner.core {
+            // Below core size the new worker runs this task directly,
+            // ahead of anything already in the queue, as in the JDK.
+            // It is rooted as running from submission, not mirrored.
+            inner.workers += 1;
+            let seq = inner.next_seq;
+            inner.next_seq += 1;
+            inner.running.push(task_id);
+            (true, seq, inner.handler, Some(task_id))
+        } else if inner.idle > 0 || inner.queue.len() < inner.queue_capacity || inner.workers < inner.max {
             // A core=0 pool queues the first task with no worker to
             // take it unless submission also spawns one, the JDK
             // recheck after a successful queue offer.
-            let spawn = inner.workers < inner.core || inner.workers == 0 || (inner.idle == 0 && inner.queue.len() >= inner.queue_capacity);
+            let spawn = inner.workers == 0 || (inner.idle == 0 && inner.queue.len() >= inner.queue_capacity);
             if spawn {
                 inner.workers += 1;
             }
@@ -483,9 +585,9 @@ fn pool_execute(vm: &mut crate::vm::Vm, executor_id: u32, pool: &std::sync::Arc<
                 pos -= 1;
             }
             inner.queue.insert(pos, task);
-            (spawn, seq, inner.handler)
+            (spawn, seq, inner.handler, None)
         } else {
-            (false, u64::MAX, inner.handler)
+            (false, u64::MAX, inner.handler, None)
         }
     };
 
@@ -496,11 +598,32 @@ fn pool_execute(vm: &mut crate::vm::Vm, executor_id: u32, pool: &std::sync::Arc<
         return Err("java.util.concurrent.RejectedExecutionException: task rejected".to_string());
     }
 
+    if mirror && first_task.is_none() {
+        queue_mirror_add(vm, pool, task_id);
+    }
+
     if spawn {
-        if let Err(e) = spawn_worker(vm, executor_id, pool) {
-            let mut inner = pool.inner.lock().unwrap();
-            if let Some(pos) = inner.queue.iter().position(|task| task.seq == seq) {
-                inner.queue.remove(pos);
+        if let Err(e) = spawn_worker(vm, executor_id, pool, first_task) {
+            let removed = {
+                let mut inner = pool.inner.lock().unwrap();
+                if let Some(pos) = inner.queue.iter().position(|task| task.seq == seq) {
+                    inner.queue.remove(pos);
+                    true
+                } else {
+                    false
+                }
+            };
+            if removed {
+                if mirror && first_task.is_none() {
+                    queue_mirror_remove(vm, pool, task_id);
+                }
+                return Err(e);
+            }
+            if first_task.is_some() {
+                let mut inner = pool.inner.lock().unwrap();
+                if let Some(pos) = inner.running.iter().position(|&id| id == task_id) {
+                    inner.running.remove(pos);
+                }
                 return Err(e);
             }
         }
@@ -843,9 +966,75 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(Ok(None))
         }
 
+        ("java/util/concurrent/LinkedBlockingQueue", "<init>") => {
+            let this_id = ctx.this();
+            // No-arg and collection forms are unbounded; the int form
+            // is a bounded capacity. A collection argument is an
+            // instance, a capacity is a plain int in the same slot.
+            let (capacity, collection_id) = if ctx.args.len() > 1 && ctx.sig.is_some_and(|sig| sig.contains("Collection")) {
+                (i32::MAX, ctx.arg(1))
+            } else if ctx.args.len() > 1 {
+                (ctx.arg_i32(1), 0)
+            } else {
+                (i32::MAX, 0)
+            };
+            if capacity <= 0 {
+                return Some(Err("java.lang.IllegalArgumentException".to_string()));
+            }
+            set_field(ctx.vm, this_id, crate::vm::FIELD_CAPACITY, capacity as u32);
+            if collection_id != 0 {
+                for elem in super::get_collection_items(ctx.vm, collection_id) {
+                    if elem == 0 {
+                        return Some(Err("java.lang.NullPointerException".to_string()));
+                    }
+                    if let Some(coll) = ctx.vm.heap.ensure_coll(this_id, CollKind::List) { coll.bump_version_append(); coll.elems.push(elem); }
+                }
+            }
+            Some(Ok(None))
+        }
+
+        ("java/util/concurrent/SynchronousQueue", "<init>") => {
+            let this_id = ctx.this();
+            set_field(ctx.vm, this_id, crate::vm::FIELD_CAPACITY, 0);
+            Some(Ok(None))
+        }
+
+        ("java/util/concurrent/SynchronousQueue", "offer")
+        | ("java/util/concurrent/SynchronousQueue", crate::vm::METHOD_ADD) => {
+            if ctx.arg(1) == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            // No waiting taker is modeled outside a pool handoff, so
+            // a direct offer cannot hand off.
+            if ctx.method == "offer" {
+                Some(ctx.ok_bool(false))
+            } else {
+                Some(Err("java.lang.IllegalStateException: Queue full".to_string()))
+            }
+        }
+
+        ("java/util/concurrent/SynchronousQueue", "poll")
+        | ("java/util/concurrent/SynchronousQueue", "peek") => Some(Ok(Some(0))),
+
+        ("java/util/concurrent/SynchronousQueue", crate::vm::METHOD_SIZE)
+        | ("java/util/concurrent/SynchronousQueue", "remainingCapacity")
+        | ("java/util/concurrent/SynchronousQueue", "drainTo") => Some(Ok(Some(0))),
+
+        ("java/util/concurrent/SynchronousQueue", crate::vm::METHOD_IS_EMPTY) => Some(ctx.ok_bool(true)),
+
+        ("java/util/concurrent/SynchronousQueue", crate::vm::METHOD_CLEAR) => Some(Ok(None)),
+
+        ("java/util/concurrent/SynchronousQueue", crate::vm::METHOD_REMOVE) => Some(ctx.ok_bool(false)),
+
         ("java/util/concurrent/ArrayBlockingQueue", "offer")
+        | ("java/util/concurrent/LinkedBlockingQueue", "offer")
+        | ("java/util/concurrent/ScheduledThreadPoolExecutor$DelayedWorkQueue", "offer")
         | ("java/util/concurrent/ArrayBlockingQueue", crate::vm::METHOD_ADD)
-        | ("java/util/concurrent/ArrayBlockingQueue", crate::vm::METHOD_PUT) => {
+        | ("java/util/concurrent/LinkedBlockingQueue", crate::vm::METHOD_ADD)
+        | ("java/util/concurrent/ScheduledThreadPoolExecutor$DelayedWorkQueue", crate::vm::METHOD_ADD)
+        | ("java/util/concurrent/ArrayBlockingQueue", crate::vm::METHOD_PUT)
+        | ("java/util/concurrent/LinkedBlockingQueue", crate::vm::METHOD_PUT)
+        | ("java/util/concurrent/ScheduledThreadPoolExecutor$DelayedWorkQueue", crate::vm::METHOD_PUT) => {
             let this_id = ctx.this();
             let elem = ctx.arg(1);
             if elem == 0 {
@@ -867,6 +1056,9 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             }
 
             if let Some(coll) = ctx.vm.heap.ensure_coll(this_id, CollKind::List) { coll.bump_version_append(); coll.elems.push(elem); }
+            if let Some((executor_id, pool)) = pool_for_queue(ctx.vm, this_id) {
+                pool_enqueue_direct(ctx.vm, executor_id, &pool, elem);
+            }
             if ctx.method == "offer" || ctx.method == crate::vm::METHOD_ADD {
                 Some(ctx.ok_bool(true))
             } else {
@@ -875,11 +1067,44 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/util/concurrent/ArrayBlockingQueue", "poll")
+        | ("java/util/concurrent/LinkedBlockingQueue", "poll")
+        | ("java/util/concurrent/ScheduledThreadPoolExecutor$DelayedWorkQueue", "poll")
         | ("java/util/concurrent/ArrayBlockingQueue", "take")
+        | ("java/util/concurrent/LinkedBlockingQueue", "take")
+        | ("java/util/concurrent/ScheduledThreadPoolExecutor$DelayedWorkQueue", "take")
         | ("java/util/concurrent/ArrayBlockingQueue", crate::vm::METHOD_REMOVE)
+        | ("java/util/concurrent/LinkedBlockingQueue", crate::vm::METHOD_REMOVE)
+        | ("java/util/concurrent/ScheduledThreadPoolExecutor$DelayedWorkQueue", crate::vm::METHOD_REMOVE)
         | ("java/util/concurrent/ArrayBlockingQueue", "peek")
-        | ("java/util/concurrent/ArrayBlockingQueue", "element") => {
+        | ("java/util/concurrent/LinkedBlockingQueue", "peek")
+        | ("java/util/concurrent/ScheduledThreadPoolExecutor$DelayedWorkQueue", "peek")
+        | ("java/util/concurrent/ArrayBlockingQueue", "element")
+        | ("java/util/concurrent/LinkedBlockingQueue", "element")
+        | ("java/util/concurrent/ScheduledThreadPoolExecutor$DelayedWorkQueue", "element") => {
             let this_id = ctx.this();
+            // remove(Object) removes that element wherever it sits,
+            // including from a pool queue it mirrors.
+            if ctx.method == crate::vm::METHOD_REMOVE && ctx.args.len() > 1 {
+                let elem = ctx.arg(1);
+                let removed = match ctx.vm.heap.coll_mut(this_id) {
+                    Some(coll) => match coll.elems.iter().position(|&id| id == elem) {
+                        Some(pos) => {
+                            coll.bump_version();
+                            coll.elems.remove(pos);
+                            true
+                        }
+                        None => false,
+                    },
+                    None => false,
+                };
+                if removed {
+                    if let Some((_, pool)) = pool_for_queue(ctx.vm, this_id) {
+                        pool_dequeue_direct(&pool, elem);
+                    }
+                }
+                return Some(ctx.ok_bool(removed));
+            }
+
             let head = ctx.vm.heap.coll(this_id).and_then(|coll| coll.elems.first().copied()).unwrap_or(0);
             if head == 0 {
                 return match ctx.method {
@@ -889,22 +1114,30 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 };
             }
 
-            if matches!(ctx.method, "poll" | "take" | crate::vm::METHOD_REMOVE)
-                && let Some(coll) = ctx.vm.heap.coll_mut(this_id) {
-                coll.bump_version();
-                coll.elems.remove(0);
+            if matches!(ctx.method, "poll" | "take" | crate::vm::METHOD_REMOVE) {
+                if let Some(coll) = ctx.vm.heap.coll_mut(this_id) {
+                    coll.bump_version();
+                    coll.elems.remove(0);
+                }
+                if let Some((_, pool)) = pool_for_queue(ctx.vm, this_id) {
+                    pool_dequeue_direct(&pool, head);
+                }
             }
 
             Some(Ok(Some(head as u64)))
         }
 
-        ("java/util/concurrent/ArrayBlockingQueue", crate::vm::METHOD_SIZE) => {
+        ("java/util/concurrent/ArrayBlockingQueue", crate::vm::METHOD_SIZE)
+        | ("java/util/concurrent/LinkedBlockingQueue", crate::vm::METHOD_SIZE)
+        | ("java/util/concurrent/ScheduledThreadPoolExecutor$DelayedWorkQueue", crate::vm::METHOD_SIZE) => {
             let this_id = ctx.this();
             let size = ctx.vm.heap.coll(this_id).map(|coll| coll.elems.len()).unwrap_or(0);
             Some(Ok(Some(size as u64)))
         }
 
-        ("java/util/concurrent/ArrayBlockingQueue", "remainingCapacity") => {
+        ("java/util/concurrent/ArrayBlockingQueue", "remainingCapacity")
+        | ("java/util/concurrent/LinkedBlockingQueue", "remainingCapacity")
+        | ("java/util/concurrent/ScheduledThreadPoolExecutor$DelayedWorkQueue", "remainingCapacity") => {
             let this_id = ctx.this();
             let capacity = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_CAPACITY).copied().unwrap_or(0) as usize,
@@ -915,20 +1148,59 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(capacity.saturating_sub(size) as u64)))
         }
 
-        ("java/util/concurrent/ArrayBlockingQueue", crate::vm::METHOD_IS_EMPTY) => {
+        ("java/util/concurrent/ArrayBlockingQueue", crate::vm::METHOD_IS_EMPTY)
+        | ("java/util/concurrent/LinkedBlockingQueue", crate::vm::METHOD_IS_EMPTY)
+        | ("java/util/concurrent/ScheduledThreadPoolExecutor$DelayedWorkQueue", crate::vm::METHOD_IS_EMPTY) => {
             let this_id = ctx.this();
             let size = ctx.vm.heap.coll(this_id).map(|coll| coll.elems.len()).unwrap_or(0);
             Some(ctx.ok_bool(size == 0))
         }
 
-        ("java/util/concurrent/ArrayBlockingQueue", crate::vm::METHOD_CLEAR) => {
+        ("java/util/concurrent/ArrayBlockingQueue", crate::vm::METHOD_CLEAR)
+        | ("java/util/concurrent/LinkedBlockingQueue", crate::vm::METHOD_CLEAR)
+        | ("java/util/concurrent/ScheduledThreadPoolExecutor$DelayedWorkQueue", crate::vm::METHOD_CLEAR) => {
             let this_id = ctx.this();
+            let drained: Vec<u32> = ctx.vm.heap.coll(this_id).map(|coll| coll.elems.clone()).unwrap_or_default();
             if let Some(coll) = ctx.vm.heap.coll_mut(this_id) {
                 coll.bump_version();
                 coll.elems.clear();
             }
+            if let Some((_, pool)) = pool_for_queue(ctx.vm, this_id) {
+                for elem in drained {
+                    pool_dequeue_direct(&pool, elem);
+                }
+            }
 
             Some(Ok(None))
+        }
+
+        ("java/util/concurrent/ArrayBlockingQueue", "drainTo")
+        | ("java/util/concurrent/LinkedBlockingQueue", "drainTo")
+        | ("java/util/concurrent/ScheduledThreadPoolExecutor$DelayedWorkQueue", "drainTo") => {
+            let this_id = ctx.this();
+            let target_id = ctx.arg(1);
+            if target_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            if target_id == this_id {
+                return Some(Err("java.lang.IllegalArgumentException".to_string()));
+            }
+            let max = if ctx.args.len() > 2 { ctx.arg_i32(2).max(0) as usize } else { usize::MAX };
+            let drained: Vec<u32> = ctx.vm.heap.coll(this_id).map(|coll| coll.elems.iter().take(max).copied().collect()).unwrap_or_default();
+            if let Some(coll) = ctx.vm.heap.coll_mut(this_id) {
+                coll.bump_version();
+                coll.elems.drain(..drained.len());
+            }
+            if let Some(coll) = ctx.vm.heap.ensure_coll(target_id, CollKind::List) {
+                coll.bump_version_append();
+                coll.elems.extend(drained.iter().copied());
+            }
+            if let Some((_, pool)) = pool_for_queue(ctx.vm, this_id) {
+                for elem in &drained {
+                    pool_dequeue_direct(&pool, *elem);
+                }
+            }
+            Some(Ok(Some(drained.len() as u64)))
         }
 
         ("java/util/concurrent/atomic/AtomicInteger", "<init>")
@@ -1053,7 +1325,12 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 class_name: crate::vm::intern_class_name(class_name),
                 fields: fields.into(),
             });
-            create_pool(ctx, id, core, max, queue_capacity, keep_alive, daemon, false, 0, factory);
+            let queue_id = match ctx.method {
+                "newCachedThreadPool" => make_queue_object(ctx.vm, "Ljava/util/concurrent/SynchronousQueue;"),
+                "newScheduledThreadPool" | "newSingleThreadScheduledExecutor" => make_queue_object(ctx.vm, "Ljava/util/concurrent/ScheduledThreadPoolExecutor$DelayedWorkQueue;"),
+                _ => 0,
+            };
+            create_pool(ctx, id, core, max, queue_capacity, keep_alive, daemon, false, 0, factory, queue_id);
             Some(Ok(Some(id as u64)))
         }
 
@@ -1089,7 +1366,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 usize::MAX
             };
             let this_id = ctx.this();
-            create_pool(ctx, this_id, core as usize, max as usize, queue_capacity, keep_alive, false, false, handler, factory);
+            create_pool(ctx, this_id, core as usize, max as usize, queue_capacity, keep_alive, false, false, handler, factory, queue_id);
             Some(Ok(None))
         }
 
@@ -1103,8 +1380,16 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 Err(e) => return Some(Err(e)),
             };
             let this_id = ctx.this();
-            create_pool(ctx, this_id, (core as usize).max(1), (core as usize).max(1), usize::MAX, std::time::Duration::ZERO, false, false, handler, factory);
+            let queue_id = make_queue_object(ctx.vm, "Ljava/util/concurrent/ScheduledThreadPoolExecutor$DelayedWorkQueue;");
+            create_pool(ctx, this_id, (core as usize).max(1), (core as usize).max(1), usize::MAX, std::time::Duration::ZERO, false, false, handler, factory, queue_id);
             Some(Ok(None))
+        }
+
+        ("java/util/concurrent/ThreadPoolExecutor", "getQueue")
+        | ("java/util/concurrent/ScheduledThreadPoolExecutor", "getQueue") => {
+            let pool = ensure_pool(ctx)?;
+            let queue_id = pool.inner.lock().unwrap().queue_id;
+            Some(Ok(Some(queue_id as u64)))
         }
 
         ("java/util/concurrent/Executor", "execute") => {
@@ -1114,7 +1399,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             }
             let pool = ensure_pool(ctx)?;
             let this_id = ctx.this();
-            match pool_execute(ctx.vm, this_id, &pool, task_id, std::time::Instant::now()) {
+            match pool_execute(ctx.vm, this_id, &pool, task_id, std::time::Instant::now(), true, true) {
                 Ok(()) => Some(Ok(None)),
                 Err(e) => Some(Err(e)),
             }
@@ -1538,7 +1823,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             let future_id = make_future_task(ctx.vm, task_id, is_callable, None, Some(delay));
             let this_id = ctx.this();
             ctx.vm.pin_root(future_id);
-            let result = pool_execute(ctx.vm, this_id, &pool, future_id, std::time::Instant::now() + delay);
+            let result = pool_execute(ctx.vm, this_id, &pool, future_id, std::time::Instant::now() + delay, true, false);
             ctx.vm.unpin_root(future_id);
             match result {
                 Ok(()) => Some(Ok(Some(future_id as u64))),
@@ -1569,6 +1854,9 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             };
             if !pool.inner.lock().unwrap().common {
                 executor_mark_shutdown(ctx);
+                for &task_id in &queued {
+                    queue_mirror_remove(ctx.vm, &pool, task_id);
+                }
                 let workers = pool.inner.lock().unwrap().worker_threads.clone();
                 for worker in workers {
                     ctx.vm.interrupt_thread(worker);
@@ -1642,8 +1930,11 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             }
             if clean.ends_with("$DiscardOldestPolicy") {
                 if let Some(pool) = ctx.vm.executor_pools.get(&executor_id).cloned() {
-                    pool.inner.lock().unwrap().queue.pop_front();
-                    return match pool_execute(ctx.vm, executor_id, &pool, task_id, std::time::Instant::now()) {
+                    let dropped = pool.inner.lock().unwrap().queue.pop_front().map(|task| task.runnable);
+                    if let Some(dropped) = dropped {
+                        queue_mirror_remove(ctx.vm, &pool, dropped);
+                    }
+                    return match pool_execute(ctx.vm, executor_id, &pool, task_id, std::time::Instant::now(), true, true) {
                         Ok(()) => Some(Ok(None)),
                         Err(_) => Some(Ok(None)),
                     };
@@ -2032,7 +2323,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 class_name: crate::vm::intern_class_name("Ljava/util/concurrent/ForkJoinPool;"),
                 fields: fields.into(),
             });
-            create_pool(ctx, id, parallelism, parallelism, usize::MAX, std::time::Duration::ZERO, true, true, 0, 0);
+            create_pool(ctx, id, parallelism, parallelism, usize::MAX, std::time::Duration::ZERO, true, true, 0, 0, 0);
             ctx.vm.set_static_field("Ljava/util/concurrent/ForkJoinPool;", "commonPool", id as u64);
             Some(Ok(Some(id as u64)))
         }
@@ -2061,7 +2352,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             };
             let this_id = ctx.this();
             set_field(ctx.vm, this_id, "_parallelism", parallelism as u32);
-            create_pool(ctx, this_id, parallelism, parallelism, usize::MAX, std::time::Duration::ZERO, true, false, 0, 0);
+            create_pool(ctx, this_id, parallelism, parallelism, usize::MAX, std::time::Duration::ZERO, true, false, 0, 0, 0);
             Some(Ok(None))
         }
 

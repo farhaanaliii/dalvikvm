@@ -19,4 +19,8 @@ factoryTpe await=true
 scheduled isScheduledFuture=true delayPositive=true compareLater=true compareSooner=true
 scheduled sooner=22 later=21 delayAfter=true
 scheduled await=true
+queue same=true prefilledSize=1
+queue sizeWhileBlocked=2 peekIsPolled=false
+queue prefilledRan=false polledSame=false polledRan=true offeredRan=true sizeAfter=0
+queue await=true
 done
