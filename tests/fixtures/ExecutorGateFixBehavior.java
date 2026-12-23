@@ -5,10 +5,14 @@ import java.nio.channels.FileChannel;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 // Gate-fix regressions for executor pools. Chunked digest sections
 // mirror the signing content-digest shape: fixed pool, one Callable
@@ -157,6 +161,20 @@ public class ExecutorGateFixBehavior {
         }
         System.out.println("spin done=" + spinFuture.isDone() + " value=" + spinFuture.get());
         spinPool.shutdown();
+
+        // Core 0 pool: the first queued task must still get a worker.
+        ThreadPoolExecutor zeroCore = new ThreadPoolExecutor(0, 1, 60L, TimeUnit.SECONDS,
+            new ArrayBlockingQueue<Runnable>(10));
+        String zeroCoreResult;
+        try {
+            zeroCoreResult = "value=" + zeroCore.submit((Callable<Integer>) () -> 11)
+                .get(5, TimeUnit.SECONDS);
+        } catch (TimeoutException e) {
+            zeroCoreResult = "timeout";
+        }
+        System.out.println("zeroCore " + zeroCoreResult);
+        zeroCore.shutdown();
+        System.out.println("zeroCore await=" + zeroCore.awaitTermination(5, TimeUnit.SECONDS));
         System.out.println("done");
     }
 }

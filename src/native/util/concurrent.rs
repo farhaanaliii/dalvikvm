@@ -365,7 +365,10 @@ fn pool_execute(vm: &mut crate::vm::Vm, executor_id: u32, pool: &std::sync::Arc<
         if inner.shutdown {
             (false, u64::MAX, inner.handler)
         } else if inner.workers < inner.core || inner.idle > 0 || inner.queue.len() < inner.queue_capacity || inner.workers < inner.max {
-            let spawn = inner.workers < inner.core || (inner.idle == 0 && inner.queue.len() >= inner.queue_capacity);
+            // A core=0 pool queues the first task with no worker to
+            // take it unless submission also spawns one, the JDK
+            // recheck after a successful queue offer.
+            let spawn = inner.workers < inner.core || inner.workers == 0 || (inner.idle == 0 && inner.queue.len() >= inner.queue_capacity);
             if spawn {
                 inner.workers += 1;
             }

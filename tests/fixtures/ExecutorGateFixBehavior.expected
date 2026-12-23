@@ -7,4 +7,6 @@ chunk channel1 match=true
 chunk channel2 match=true
 chunk sharedArray match=true
 spin done=true value=7
+zeroCore value=11
+zeroCore await=true
 done
