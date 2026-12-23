@@ -101,6 +101,17 @@ struct AttlistDefault {
     attr_type: String,
 }
 
+// Per-element ATTLIST summary built once and reused for every instance:
+// attribute meta for all declarations (including #IMPLIED and #REQUIRED,
+// which carry no value) plus the first valued default per attribute name.
+// Without this, each element instance rescans every declaration, so 5000
+// #IMPLIED declarations over 5000 elements is 25M uncharged hash inserts.
+#[derive(Debug, Clone)]
+struct AttlistMeta {
+    meta: HashMap<String, (bool, String)>,
+    valued: Vec<(String, String)>,
+}
+
 struct Parser {
     chars: Vec<char>,
     pos: usize,
@@ -113,6 +124,7 @@ struct Parser {
     parameter_entities: Rc<HashMap<String, String>>,
     attlist_defaults: Vec<AttlistDefault>,
     attlist_by_element: HashMap<String, Vec<usize>>,
+    attlist_meta_cache: HashMap<String, Rc<AttlistMeta>>,
     has_external_subset: bool,
     entity_expansions: usize,
     expanded_chars: usize,
@@ -458,6 +470,7 @@ impl Parser {
             parameter_entities: Rc::new(HashMap::new()),
             attlist_defaults: Vec::new(),
             attlist_by_element: HashMap::new(),
+            attlist_meta_cache: HashMap::new(),
             has_external_subset: false,
             entity_expansions: 0,
             expanded_chars: 0,
@@ -1004,8 +1017,33 @@ impl Parser {
     }
 
     fn push_attlist_default(&mut self, default: AttlistDefault) {
+        self.attlist_meta_cache.remove(&default.element);
         self.attlist_by_element.entry(default.element.clone()).or_default().push(self.attlist_defaults.len());
         self.attlist_defaults.push(default);
+    }
+
+    fn attlist_meta(&mut self, qname: &str) -> Rc<AttlistMeta> {
+        if let Some(meta) = self.attlist_meta_cache.get(qname) {
+            return Rc::clone(meta);
+        }
+
+        let mut meta: HashMap<String, (bool, String)> = HashMap::new();
+        let mut valued: Vec<(String, String)> = Vec::new();
+        let mut valued_seen: HashSet<&str> = HashSet::new();
+        for &index in self.attlist_by_element.get(qname).map(Vec::as_slice).unwrap_or(&[]) {
+            let default = &self.attlist_defaults[index];
+            let entry = meta.entry(default.qname.clone()).or_insert((false, default.attr_type.clone()));
+            entry.0 |= default.is_id;
+            if let Some(value) = &default.value
+                && valued_seen.insert(default.qname.as_str())
+            {
+                valued.push((default.qname.clone(), value.clone()));
+            }
+        }
+
+        let meta = Rc::new(AttlistMeta { meta, valued });
+        self.attlist_meta_cache.insert(qname.to_string(), Rc::clone(&meta));
+        meta
     }
 
     fn parse_attlist_decl(&mut self) -> Result<(), XmlError> {
@@ -1157,27 +1195,24 @@ impl Parser {
         }
 
         // DTD attribute defaults for attributes not specified, via the
-        // per-element index so a large DTD is not rescanned per element.
-        let default_indices: &[usize] = self.attlist_by_element.get(&qname).map(Vec::as_slice).unwrap_or(&[]);
-        let mut default_meta: HashMap<&str, (bool, &str)> = HashMap::new();
+        // cached per-element summary so a large DTD is scanned once per
+        // element name, not once per element instance. #IMPLIED and
+        // #REQUIRED declarations carry no value to charge, so the cache
+        // is what bounds their scan cost.
+        let attlist = self.attlist_meta(&qname);
         let mut applicable_defaults: Vec<(String, String)> = Vec::new();
-        for &index in default_indices {
-            let default = &self.attlist_defaults[index];
-            let meta = default_meta.entry(default.qname.as_str()).or_insert((false, default.attr_type.as_str()));
-            meta.0 |= default.is_id;
-            if let Some(value) = &default.value
-                && seen_attributes.insert(default.qname.clone())
-            {
+        for (name, value) in &attlist.valued {
+            if seen_attributes.insert(name.clone()) {
                 // Default attributes are expansion like entities: a small
                 // DTD can stamp the same defaults onto every element, so
                 // charge the materialized name and value against the
                 // expanded size limit before cloning them.
-                self.expanded_chars = self.expanded_chars.saturating_add(default.qname.len() + value.len() + 64);
+                self.expanded_chars = self.expanded_chars.saturating_add(name.len() + value.len() + 64);
                 if self.expanded_chars > MAX_EXPANDED_CHARS {
                     return Err(self.error("attribute default expansion size limit exceeded"));
                 }
 
-                applicable_defaults.push((default.qname.clone(), value.clone()));
+                applicable_defaults.push((name.clone(), value.clone()));
             }
         }
 
@@ -1199,8 +1234,8 @@ impl Parser {
                 return Err(self.error_at(format!("duplicate attribute '{}' in namespace '{}'", local, uri), attr_line, attr_column));
             }
 
-            let (is_id, attr_type) = match default_meta.get(attr_name.as_str()) {
-                Some(&(is_id, attr_type)) => (is_id, attr_type.to_string()),
+            let (is_id, attr_type) = match attlist.meta.get(attr_name.as_str()) {
+                Some((is_id, attr_type)) => (*is_id, attr_type.clone()),
                 None => (false, "CDATA".to_string()),
             };
             attributes.push(XmlAttribute {
@@ -1692,6 +1727,43 @@ mod tests {
         xml.push_str("</r>");
         let err = parse_xml_text(&xml, ns_options()).expect_err("default expansion must be bounded");
         assert!(err.message.contains("attribute default expansion"), "unexpected error: {}", err.message);
+    }
+
+    #[test]
+    fn attlist_implied_scan_is_cached_per_element() {
+        // 5000 #IMPLIED declarations over 5000 elements used to rescan
+        // every declaration per instance, 25M uncharged hash inserts.
+        // The per-element cache makes it one scan; meta must still apply.
+        let mut xml = String::from("<!DOCTYPE r [<!ATTLIST e id ID #IMPLIED><!ATTLIST e kind CDATA 'plain'>");
+        for i in 0..5000 {
+            xml.push_str(&format!("<!ATTLIST e a{i} CDATA #IMPLIED>"));
+        }
+        xml.push_str("]><r>");
+        for _ in 0..5000 {
+            xml.push_str("<e id='x'/>");
+        }
+        xml.push_str("<e kind='set'/></r>");
+        let events = parse_xml_text(&xml, ns_options()).expect("implied attlist parse");
+        let mut checked = 0;
+        for event in &events {
+            if let XmlEvent::StartElement { qname, attributes, .. } = event
+                && qname == "e"
+            {
+                checked += 1;
+                let id = attributes.iter().find(|a| a.qname == "id");
+                let kind = attributes.iter().find(|a| a.qname == "kind").expect("kind default or specified");
+                if checked <= 5000 {
+                    let id = id.expect("specified id");
+                    assert!(id.is_id && id.attr_type == "ID" && id.specified);
+                    assert_eq!(kind.value, "plain");
+                    assert!(!kind.specified);
+                } else {
+                    assert_eq!(kind.value, "set");
+                    assert!(kind.specified);
+                }
+            }
+        }
+        assert_eq!(checked, 5001);
     }
 
     #[test]
