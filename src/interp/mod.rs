@@ -53,10 +53,9 @@ pub(crate) fn ensure_class_initialized_vm_error(vm: &mut Vm, class_name: &str) -
         vm.profiler.class_init_checks += 1;
     }
     let cache_idx = ((class_name.as_ptr() as usize >> 4) ^ class_name.len()) & 511;
-    if let Some(cached) = &vm.initialized_cache[cache_idx] {
-        if *cached == class_name {
-            return Ok(());
-        }
+    if let Some(cached) = &vm.initialized_cache[cache_idx]
+        && *cached == class_name {
+        return Ok(());
     }
     if vm.initialized_classes.contains(class_name) {
         vm.initialized_cache[cache_idx] = Some(crate::vm::intern_class_name(class_name));
@@ -89,20 +88,17 @@ pub(crate) fn ensure_class_initialized_vm_error(vm: &mut Vm, class_name: &str) -
         let mut found_clinit = None;
         for dex in &vm.dex_files {
             if let Some(def) = dex.find_class(desc.as_ref()) {
-                if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff {
-                    if let Some(super_name) = dex.get_type_name(def.superclass_idx) {
-                        super_to_init = Some(super_name.to_string());
-                    }
+                if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff
+                    && let Some(super_name) = dex.get_type_name(def.superclass_idx) {
+                    super_to_init = Some(super_name.to_string());
                 }
 
                 for m in &def.direct_methods {
-                    if let Some((_, name, proto)) = dex.get_method(m.method_idx) {
-                        if name == "<clinit>" {
-                            if let Some(code) = &m.code {
-                                found_clinit = Some((Arc::clone(dex), proto.clone(), code.clone()));
-                                break;
-                            }
-                        }
+                    if let Some((_, name, proto)) = dex.get_method(m.method_idx)
+                        && name == "<clinit>"
+                        && let Some(code) = &m.code {
+                        found_clinit = Some((Arc::clone(dex), proto.clone(), code.clone()));
+                        break;
                     }
                 }
 
@@ -870,10 +866,9 @@ fn execute_method_internal<const PROFILING: bool>(
                         throw_catchable!("Ljava/lang/NullPointerException;", "array access on null array");
                     }
 
-                    if let Some(DalvikObject::Array { data, .. }) = vm.heap.get(arr_id) {
-                        if idx_signed < 0 || idx_signed as usize >= data.len() {
-                            throw_catchable!("Ljava/lang/ArrayIndexOutOfBoundsException;", &format!("Index {} out of bounds for length {}", idx_signed, data.len()));
-                        }
+                    if let Some(DalvikObject::Array { data, .. }) = vm.heap.get(arr_id)
+                        && (idx_signed < 0 || idx_signed as usize >= data.len()) {
+                        throw_catchable!("Ljava/lang/ArrayIndexOutOfBoundsException;", &format!("Index {} out of bounds for length {}", idx_signed, data.len()));
                     }
 
                     if insn.opcode == Opcode::AputObject && val != 0 {
@@ -1760,12 +1755,10 @@ fn run_tiny_plan(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opcod
                 let obj_id = arg(first.vb);
                 let slot = plan.slots[0];
                 let mut val = if slot != u32::MAX { vm.heap.get_slot(obj_id, slot as usize).unwrap_or(0) } else { 0 };
-                if val == 0 && slot == u32::MAX {
-                    if let Some((_, _, field_name)) = dex.get_field(first.index) {
-                        if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(obj_id) {
-                            val = fields.get(field_name).copied().unwrap_or(0);
-                        }
-                    }
+                if val == 0 && slot == u32::MAX
+                    && let Some((_, _, field_name)) = dex.get_field(first.index)
+                    && let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(obj_id) {
+                    val = fields.get(field_name).copied().unwrap_or(0);
                 }
 
                 Ok(if plan.shape == 1 || pre.insns[1].va == first.va { val } else { arg(pre.insns[1].va) } as u64)
@@ -1873,12 +1866,10 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
                 // SAFETY: A supported tiny plan has at most 32 instructions and slots is a fixed [u32; 32] baked per instruction index.
                 let slot = unsafe { *plan.slots.get_unchecked(cur_idx) };
                 let mut val = if slot != u32::MAX { vm.heap.get_slot(obj_id, slot as usize).unwrap_or(0) } else { 0 };
-                if val == 0 && slot == u32::MAX {
-                    if let Some((_, _, field_name)) = dex.get_field(insn.index) {
-                        if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(obj_id) {
-                            val = fields.get(field_name).copied().unwrap_or(0);
-                        }
-                    }
+                if val == 0 && slot == u32::MAX
+                    && let Some((_, _, field_name)) = dex.get_field(insn.index)
+                    && let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(obj_id) {
+                    val = fields.get(field_name).copied().unwrap_or(0);
                 }
 
                 regs[(insn.va as usize) & (N - 1)] = val;
@@ -1900,13 +1891,11 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
                     None => (0, 0),
                 };
 
-                if slot_val.is_none() {
-                    if let Some((_, _, field_name)) = dex.get_field(insn.index) {
-                        if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(obj_id) {
-                            low = fields.get(field_name).copied().unwrap_or(0);
-                            high = with_high_key(field_name, |k| fields.get(k).copied().unwrap_or(0));
-                        }
-                    }
+                if slot_val.is_none()
+                    && let Some((_, _, field_name)) = dex.get_field(insn.index)
+                    && let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(obj_id) {
+                    low = fields.get(field_name).copied().unwrap_or(0);
+                    high = with_high_key(field_name, |k| fields.get(k).copied().unwrap_or(0));
                 }
 
                 regs[(insn.va as usize) & (N - 1)] = low;
@@ -2226,11 +2215,10 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
                     return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, class_name, method_name, code, regs.as_ptr() as usize, N)));
                 }
 
-                if let Some(DalvikObject::Array { data, .. }) = vm.heap.get(arr_id) {
-                    if idx_signed < 0 || idx_signed as usize >= data.len() {
-                        let ex_id = new_exception_id(vm, "Ljava/lang/ArrayIndexOutOfBoundsException;", &format!("Index {} out of bounds for length {}", idx_signed, data.len()));
-                        return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, class_name, method_name, code, regs.as_ptr() as usize, N)));
-                    }
+                if let Some(DalvikObject::Array { data, .. }) = vm.heap.get(arr_id)
+                    && (idx_signed < 0 || idx_signed as usize >= data.len()) {
+                    let ex_id = new_exception_id(vm, "Ljava/lang/ArrayIndexOutOfBoundsException;", &format!("Index {} out of bounds for length {}", idx_signed, data.len()));
+                    return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, class_name, method_name, code, regs.as_ptr() as usize, N)));
                 }
 
                 if insn.opcode == Opcode::AputObject && val != 0 {
@@ -2598,21 +2586,20 @@ fn dispatch_hit<const PROFILING: bool>(vm: &mut Vm, dex: &DexFile, caller_pre: &
 
             // SAFETY: BakedPre points into the PredecodedCode inside an Arc<CodeItem> held by the same target, so it outlives this use. Its contents are immutable except atomic cache cells.
             let target_pre = unsafe { &*baked_pre.0 };
-            if tiny.supported {
-                if let Some(res) = run_tiny_plan(vm, target_dex, target_code, target_pre, tiny, actual_class, target_method, target_proto, args) {
-                    if PROFILING {
-                        vm.profiler.tiny_inline_hits += 1;
-                    }
-                    return match res {
-                        Ok(val) => {
-                            vm.return_val = val;
-                            Ok(None)
-                        }
-                        Err(err) => {
-                            dex_error_redirect(vm, &TargetCall { dex, caller_pre, frame }, err)
-                        }
-                    };
+            if tiny.supported
+                && let Some(res) = run_tiny_plan(vm, target_dex, target_code, target_pre, tiny, actual_class, target_method, target_proto, args) {
+                if PROFILING {
+                    vm.profiler.tiny_inline_hits += 1;
                 }
+                return match res {
+                    Ok(val) => {
+                        vm.return_val = val;
+                        Ok(None)
+                    }
+                    Err(err) => {
+                        dex_error_redirect(vm, &TargetCall { dex, caller_pre, frame }, err)
+                    }
+                };
             }
 
             vm.update_top_pc(frame.pc);
@@ -2711,16 +2698,15 @@ fn dispatch_invoke<const PROFILING: bool>(
             }
             if !vm.mega_cache.is_empty() {
                 let site_key = mega_site_key(pre, insn_idx);
-                if let Some(&(stored_site, entry)) = vm.mega_cache.get(&mega_hash(site_key, class_id)) {
-                    if stored_site == site_key && entry.class_id == class_id && entry.generation == vm.cache_tag {
-                        // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
-                        unsafe { pre.mono_targets.get_unchecked(insn_idx) }.store_ptr(entry);
-                        if PROFILING {
-                            vm.profiler.method_invocations += 1;
-                            vm.profiler.inline_cache_hits += 1;
-                        }
-                        return dispatch_hit::<PROFILING>(vm, dex, pre, frame, entry.kind, entry.payload, entry.actual_class, entry.target_method, call_args);
+                if let Some(&(stored_site, entry)) = vm.mega_cache.get(&mega_hash(site_key, class_id))
+                    && stored_site == site_key && entry.class_id == class_id && entry.generation == vm.cache_tag {
+                    // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
+                    unsafe { pre.mono_targets.get_unchecked(insn_idx) }.store_ptr(entry);
+                    if PROFILING {
+                        vm.profiler.method_invocations += 1;
+                        vm.profiler.inline_cache_hits += 1;
                     }
+                    return dispatch_hit::<PROFILING>(vm, dex, pre, frame, entry.kind, entry.payload, entry.actual_class, entry.target_method, call_args);
                 }
             }
         }
