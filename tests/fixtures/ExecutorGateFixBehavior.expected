@@ -10,4 +10,6 @@ spin done=true value=7
 zeroCore value=11
 zeroCore await=true
 workerDeath value=13 await=true terminated=true
+handlerRoot calls=1
+handlerRoot await=true
 done

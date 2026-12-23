@@ -11,6 +11,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionHandler;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -205,6 +206,38 @@ public class ExecutorGateFixBehavior {
         System.out.println("workerDeath " + dyingResult
             + " await=" + dying.awaitTermination(5, TimeUnit.SECONDS)
             + " terminated=" + dying.isTerminated());
+
+        // Rejection handler referenced only by an inactive pool must
+        // survive GC and still receive the rejection.
+        final int[] handlerCalls = {0};
+        RejectedExecutionHandler handler = (task, executor) -> handlerCalls[0]++;
+        ThreadPoolExecutor handled = new ThreadPoolExecutor(1, 1, 60L, TimeUnit.SECONDS,
+            new ArrayBlockingQueue<Runnable>(1), handler);
+        handler = null;
+        for (int i = 0; i < 200_000; i++) {
+            Object garbage = new Object();
+            if (garbage.hashCode() == 123456789) {
+                System.out.println("unreachable");
+            }
+        }
+        System.gc();
+        CountDownLatch handledStarted = new CountDownLatch(1);
+        CountDownLatch handledRelease = new CountDownLatch(1);
+        handled.execute(() -> {
+            handledStarted.countDown();
+            try {
+                handledRelease.await();
+            } catch (InterruptedException e) {
+                throw new IllegalStateException(e);
+            }
+        });
+        handledStarted.await();
+        handled.execute(() -> {});
+        handled.execute(() -> {});
+        System.out.println("handlerRoot calls=" + handlerCalls[0]);
+        handledRelease.countDown();
+        handled.shutdown();
+        System.out.println("handlerRoot await=" + handled.awaitTermination(5, TimeUnit.SECONDS));
         System.out.println("done");
     }
 }

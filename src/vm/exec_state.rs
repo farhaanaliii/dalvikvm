@@ -215,19 +215,23 @@ impl ExecutorPool {
 
     // A pool with live workers or pending work roots its executor,
     // queued and running tasks, handler, and worker Thread objects.
-    // A terminated idle pool roots nothing, so its executor can
-    // collect and the sweep drops the state entry with it.
+    // The handler is rooted for as long as the pool entry lives, even
+    // while the pool is inactive: the guest may drop its own
+    // reference and a later rejection must still reach the same
+    // object, not a reused id. Queued and running tasks and worker
+    // Thread objects root only while work is live. The executor
+    // itself roots only while active (see the GC scan), so a
+    // terminated idle pool still collects and the sweep drops the
+    // state entry, handler root included, with it.
     pub(crate) fn root_ids(&self) -> Vec<ObjectId> {
         let inner = self.inner.lock().unwrap();
-        if inner.workers == 0 && inner.queue.is_empty() && inner.running.is_empty() {
-            return Vec::new();
-        }
-
         let mut ids = Vec::with_capacity(inner.queue.len() + inner.running.len() + inner.worker_threads.len() + 1);
         ids.extend(inner.queue.iter().map(|task| task.runnable));
         ids.extend(inner.running.iter().copied());
         ids.extend(inner.worker_threads.iter().copied());
-        ids.push(inner.handler);
+        if inner.handler != 0 {
+            ids.push(inner.handler);
+        }
         ids
     }
 

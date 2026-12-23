@@ -300,12 +300,11 @@ impl Vm {
             push!(id, &mut stack, &mut marked);
         }
         for (&id, pool) in &self.executor_pools {
-            let roots = pool.root_ids();
-            if !roots.is_empty() {
+            if pool.is_active() {
                 push!(id, &mut stack, &mut marked);
-                for root in roots {
-                    push!(root, &mut stack, &mut marked);
-                }
+            }
+            for root in pool.root_ids() {
+                push!(root, &mut stack, &mut marked);
             }
         }
         push!(crate::threading::current_thread(), &mut stack, &mut marked);
