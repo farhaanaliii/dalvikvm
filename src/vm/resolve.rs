@@ -198,10 +198,9 @@ impl Vm {
                         if let Some((_, name, proto)) = dex.get_method(m.method_idx)
                             && name == method_name {
                             if let Some(target_sig) = signature
-                                && let Some(cand_sig) = dex.get_proto_signature(proto) {
-                                if cand_sig != target_sig {
-                                    continue;
-                                }
+                                && let Some(cand_sig) = dex.get_proto_signature(proto)
+                                && cand_sig != target_sig {
+                                continue;
                             }
 
                             if m.code.is_some() {
@@ -254,10 +253,9 @@ impl Vm {
                         if let Some((_, name, proto)) = dex.get_method(m.method_idx)
                             && name == method_name {
                             if let Some(target_sig) = signature
-                                && let Some(cand_sig) = dex.get_proto_signature(proto) {
-                                if cand_sig != target_sig {
-                                    continue;
-                                }
+                                && let Some(cand_sig) = dex.get_proto_signature(proto)
+                                && cand_sig != target_sig {
+                                continue;
                             }
 
                             candidates.push((desc.as_ref().to_string(), Arc::clone(dex), m.clone(), proto.clone()));
