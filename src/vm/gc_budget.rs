@@ -319,10 +319,9 @@ impl Vm {
                 continue;
             }
 
-            if let Some(Some(DalvikObject::Instance { class_name, fields })) = self.heap.objects.get(id) {
-                if *class_name == "Ljava/lang/Thread;" && fields.get(FIELD_ALIVE).copied().unwrap_or(0) != 0 && fields.get("started").copied().unwrap_or(0) != 0 {
-                    push!(id as ObjectId, &mut stack, &mut marked);
-                }
+            if let Some(Some(DalvikObject::Instance { class_name, fields })) = self.heap.objects.get(id)
+                && *class_name == "Ljava/lang/Thread;" && fields.get(FIELD_ALIVE).copied().unwrap_or(0) != 0 && fields.get("started").copied().unwrap_or(0) != 0 {
+                push!(id as ObjectId, &mut stack, &mut marked);
             }
         }
         if let Some(id) = self.caught_exception {
@@ -521,12 +520,11 @@ impl Vm {
                 }
             }
 
-            if queue != 0 && enqueued == 0 && marked.get(queue as usize).copied().unwrap_or(false) {
-                if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(queue) {
-                    let count = fields.get("java/lang/ref/queue_count").copied().unwrap_or(0);
-                    fields.insert(format!("java/lang/ref/queue_{}", count), ref_id);
-                    fields.insert("java/lang/ref/queue_count".to_string(), count + 1);
-                }
+            if queue != 0 && enqueued == 0 && marked.get(queue as usize).copied().unwrap_or(false)
+                && let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(queue) {
+                let count = fields.get("java/lang/ref/queue_count").copied().unwrap_or(0);
+                fields.insert(format!("java/lang/ref/queue_{}", count), ref_id);
+                fields.insert("java/lang/ref/queue_count".to_string(), count + 1);
             }
             if is_phantom {
                 rescues.push(referent);
@@ -544,39 +542,38 @@ impl Vm {
         }
 
         for id in weak_map_ids {
-            if let Some(DalvikObject::Instance { fields, .. }) = &mut self.heap.objects[id as usize] {
-                if let Some(coll) = &mut fields.coll {
-                    let old_keys_len = coll.keys.len();
-                    let old_hash_len = coll.entry_hashes.len();
-                    let hashes_known = coll.hashes_dirty || old_hash_len == old_keys_len;
-                    let mut write = 0usize;
-                    let mut hash_write = 0usize;
-                    for read in 0..coll.keys.len() {
-                        let key = coll.keys[read];
-                        if key == 0 || marked.get(key as usize).copied().unwrap_or(false) {
-                            coll.keys[write] = key;
-                            coll.vals[write] = coll.vals[read];
-                            if read < old_hash_len {
-                                coll.entry_hashes[write] = coll.entry_hashes[read];
-                                hash_write += 1;
-                            }
-                            write += 1;
+            if let Some(DalvikObject::Instance { fields, .. }) = &mut self.heap.objects[id as usize]
+                && let Some(coll) = &mut fields.coll {
+                let old_keys_len = coll.keys.len();
+                let old_hash_len = coll.entry_hashes.len();
+                let hashes_known = coll.hashes_dirty || old_hash_len == old_keys_len;
+                let mut write = 0usize;
+                let mut hash_write = 0usize;
+                for read in 0..coll.keys.len() {
+                    let key = coll.keys[read];
+                    if key == 0 || marked.get(key as usize).copied().unwrap_or(false) {
+                        coll.keys[write] = key;
+                        coll.vals[write] = coll.vals[read];
+                        if read < old_hash_len {
+                            coll.entry_hashes[write] = coll.entry_hashes[read];
+                            hash_write += 1;
                         }
+                        write += 1;
                     }
+                }
 
-                    if write != old_keys_len {
-                        coll.bump_version();
-                        coll.keys.truncate(write);
-                        coll.vals.truncate(write);
-                        if hashes_known {
-                            coll.entry_hashes.truncate(hash_write);
-                            coll.hashes_dirty = hash_write < write;
-                        } else {
-                            coll.entry_hashes.clear();
-                            coll.hashes_dirty = false;
-                        }
-                        coll.rebuild_buckets();
+                if write != old_keys_len {
+                    coll.bump_version();
+                    coll.keys.truncate(write);
+                    coll.vals.truncate(write);
+                    if hashes_known {
+                        coll.entry_hashes.truncate(hash_write);
+                        coll.hashes_dirty = hash_write < write;
+                    } else {
+                        coll.entry_hashes.clear();
+                        coll.hashes_dirty = false;
                     }
+                    coll.rebuild_buckets();
                 }
             }
         }

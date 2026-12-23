@@ -59,10 +59,9 @@ impl Vm {
                         continue;
                     }
 
-                    if let Some((_, name, _)) = d.get_method(method.method_idx) {
-                        if name == "<init>" || name == "<clinit>" {
-                            continue;
-                        }
+                    if let Some((_, name, _)) = d.get_method(method.method_idx)
+                        && (name == "<init>" || name == "<clinit>") {
+                        continue;
                     }
 
                     if let Some(code) = &method.code {
@@ -196,21 +195,19 @@ impl Vm {
                     }
 
                     for m in def.direct_methods.iter().chain(def.virtual_methods.iter()) {
-                        if let Some((_, name, proto)) = dex.get_method(m.method_idx) {
-                            if name == method_name {
-                                if let Some(target_sig) = signature {
-                                    if let Some(cand_sig) = dex.get_proto_signature(proto) {
-                                        if cand_sig != target_sig {
-                                            continue;
-                                        }
-                                    }
+                        if let Some((_, name, proto)) = dex.get_method(m.method_idx)
+                            && name == method_name {
+                            if let Some(target_sig) = signature
+                                && let Some(cand_sig) = dex.get_proto_signature(proto) {
+                                if cand_sig != target_sig {
+                                    continue;
                                 }
+                            }
 
-                                if m.code.is_some() {
-                                    return Some((Arc::clone(dex), m.clone(), proto.clone()));
-                                } else if fallback.is_none() {
-                                    fallback = Some((Arc::clone(dex), m.clone(), proto.clone()));
-                                }
+                            if m.code.is_some() {
+                                return Some((Arc::clone(dex), m.clone(), proto.clone()));
+                            } else if fallback.is_none() {
+                                fallback = Some((Arc::clone(dex), m.clone(), proto.clone()));
                             }
                         }
                     }
@@ -221,12 +218,10 @@ impl Vm {
                         }
                     }
 
-                    if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff {
-                        if let Some(super_name) = dex.get_type_name(def.superclass_idx) {
-                            if super_name != "Ljava/lang/Object;" {
-                                curr = Some(Cow::Borrowed(super_name));
-                            }
-                        }
+                    if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff
+                        && let Some(super_name) = dex.get_type_name(def.superclass_idx)
+                        && super_name != "Ljava/lang/Object;" {
+                        curr = Some(Cow::Borrowed(super_name));
                     }
                     break;
                 }
@@ -256,18 +251,16 @@ impl Vm {
             for dex in &self.dex_files {
                 if let Some(def) = dex.find_class(desc.as_ref()) {
                     for m in def.direct_methods.iter().chain(def.virtual_methods.iter()) {
-                        if let Some((_, name, proto)) = dex.get_method(m.method_idx) {
-                            if name == method_name {
-                                if let Some(target_sig) = signature {
-                                    if let Some(cand_sig) = dex.get_proto_signature(proto) {
-                                        if cand_sig != target_sig {
-                                            continue;
-                                        }
-                                    }
+                        if let Some((_, name, proto)) = dex.get_method(m.method_idx)
+                            && name == method_name {
+                            if let Some(target_sig) = signature
+                                && let Some(cand_sig) = dex.get_proto_signature(proto) {
+                                if cand_sig != target_sig {
+                                    continue;
                                 }
-
-                                candidates.push((desc.as_ref().to_string(), Arc::clone(dex), m.clone(), proto.clone()));
                             }
+
+                            candidates.push((desc.as_ref().to_string(), Arc::clone(dex), m.clone(), proto.clone()));
                         }
                     }
 
@@ -325,11 +318,10 @@ impl Vm {
                 }
             }
 
-            if fallback.is_none() {
-                if let Some(&i) = maximal.first() {
-                    let (_, dex, m, proto) = &candidates[i];
-                    fallback = Some((Arc::clone(dex), m.clone(), proto.clone()));
-                }
+            if fallback.is_none()
+                && let Some(&i) = maximal.first() {
+                let (_, dex, m, proto) = &candidates[i];
+                fallback = Some((Arc::clone(dex), m.clone(), proto.clone()));
             }
         }
 
@@ -399,17 +391,16 @@ impl Vm {
             });
 
         let dex_found = dex_res.is_some();
-        if let Some((dex, m, proto)) = dex_res {
-            if let Some(code) = m.code {
-                let res = ResolvedMethodTarget::Dex {
-                    dex,
-                    code,
-                    proto: Arc::new(proto),
-                };
+        if let Some((dex, m, proto)) = dex_res
+            && let Some(code) = m.code {
+            let res = ResolvedMethodTarget::Dex {
+                dex,
+                code,
+                proto: Arc::new(proto),
+            };
 
-                cache_insert!(res.clone());
-                return res;
-            }
+            cache_insert!(res.clone());
+            return res;
         }
 
         // No dex code backs this reference, so it can only reach a
@@ -424,12 +415,11 @@ impl Vm {
         // signature is an internal call and keeps its contract.
         if let Some(sig) = signature {
             for candidate in [class_name, target_class] {
-                if let Some((_, overloads)) = native_method_overloads(clean_class_name(candidate), method_name) {
-                    if !overloads.contains(&sig) {
-                        let res = ResolvedMethodTarget::NotFound;
-                        cache_insert!(res.clone());
-                        return res;
-                    }
+                if let Some((_, overloads)) = native_method_overloads(clean_class_name(candidate), method_name)
+                    && !overloads.contains(&sig) {
+                    let res = ResolvedMethodTarget::NotFound;
+                    cache_insert!(res.clone());
+                    return res;
                 }
             }
         }
@@ -533,10 +523,9 @@ impl Vm {
                             }
                         }
 
-                        if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff {
-                            if let Some(super_name) = dex.get_type_name(def.superclass_idx) {
-                                class_queue.push(super_name.to_string());
-                            }
+                        if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff
+                            && let Some(super_name) = dex.get_type_name(def.superclass_idx) {
+                            class_queue.push(super_name.to_string());
                         }
                         break;
                     }
@@ -594,10 +583,9 @@ impl Vm {
             } else {
                 for dex_check in &self.dex_files {
                     if let Some(def_check) = dex_check.find_class(curr_check.as_ref()) {
-                        if def_check.superclass_idx != 0 && def_check.superclass_idx != 0xffffffff {
-                            if let Some(sname) = dex_check.get_type_name(def_check.superclass_idx) {
-                                next_super = Some(Cow::Borrowed(sname));
-                            }
+                        if def_check.superclass_idx != 0 && def_check.superclass_idx != 0xffffffff
+                            && let Some(sname) = dex_check.get_type_name(def_check.superclass_idx) {
+                            next_super = Some(Cow::Borrowed(sname));
                         }
                         break;
                     }

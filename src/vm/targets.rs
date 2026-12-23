@@ -351,10 +351,9 @@ pub fn validate_native_dispatch(clean_class: &str, method_name: &str, signature:
         return Ok(());
     };
 
-    if let Some((want_static, overloads)) = native_method_overloads(clean_class, method_name) {
-        if is_static != want_static || !overloads.contains(&signature) {
-            return Err(format!("java.lang.NoSuchMethodError: {}.{}{}", clean_class.replace('/', "."), method_name, signature));
-        }
+    if let Some((want_static, overloads)) = native_method_overloads(clean_class, method_name)
+        && (is_static != want_static || !overloads.contains(&signature)) {
+        return Err(format!("java.lang.NoSuchMethodError: {}.{}{}", clean_class.replace('/', "."), method_name, signature));
     }
 
     Ok(())
