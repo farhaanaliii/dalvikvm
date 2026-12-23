@@ -34,7 +34,8 @@ pub(crate) fn month_len(y: i32, m0: u32) -> u32 {
     }
 }
 
-pub(super) struct CalParts {
+#[derive(Clone, Copy)]
+pub(crate) struct CalParts {
     year: i32,
     month: u32,
     day: u32,
@@ -44,6 +45,12 @@ pub(super) struct CalParts {
     millis: u32,
     doy: u32,
     dow: u32,
+}
+
+impl CalParts {
+    pub(crate) fn from_ymd_hms(year: i32, month: u32, day: u32, hour: u32, min: u32, sec: u32, millis: u32) -> Self {
+        Self { year, month, day, hour, min, sec, millis, doy: 0, dow: 0 }
+    }
 }
 
 pub(super) fn cal_parts(ms: i64, tz_offset: i64) -> CalParts {
@@ -102,12 +109,12 @@ pub(super) fn cal_actual_max_year(p: &CalParts, off: i64) -> u32 {
     }
 }
 
-pub(super) fn cal_ms_from_parts(year: i32, month: u32, day: u32, hour: u32, min: u32, sec: u32, millis: u32, tz_offset: i64) -> i64 {
-    let total_months = year as i64 * 12 + month as i64;
+pub(crate) fn cal_ms_from_parts(parts: &CalParts, tz_offset: i64) -> i64 {
+    let total_months = parts.year as i64 * 12 + parts.month as i64;
     let y = total_months.div_euclid(12) as i32;
     let m0 = total_months.rem_euclid(12) as u32;
-    let days = days_from_civil(y, m0, 1) + (day as i64 - 1);
-    days * 86400000 + hour as i64 * 3600000 + min as i64 * 60000 + sec as i64 * 1000 + millis as i64 - tz_offset
+    let days = days_from_civil(y, m0, 1) + (parts.day as i64 - 1);
+    days * 86400000 + parts.hour as i64 * 3600000 + parts.min as i64 * 60000 + parts.sec as i64 * 1000 + parts.millis as i64 - tz_offset
 }
 
 pub(super) fn cal_get_millis(vm: &Vm, id: u32) -> i64 {
@@ -226,12 +233,12 @@ pub(super) fn cal_effective_offset(vm: &Vm, id: u32, ms: i64) -> (i64, i64, i64)
     (stored, stored, 0)
 }
 
-pub(super) fn cal_parts_to_ms(vm: &Vm, id: u32, year: i32, month: u32, day: u32, hour: u32, min: u32, sec: u32, millis: u32, base_off: i64) -> i64 {
-    let mut ms = cal_ms_from_parts(year, month, day, hour, min, sec, millis, base_off);
+pub(super) fn cal_parts_to_ms(vm: &Vm, id: u32, parts: &CalParts, base_off: i64) -> i64 {
+    let mut ms = cal_ms_from_parts(parts, base_off);
     if cal_tz_id(vm, id).is_some() {
         let (total, _, _) = cal_effective_offset(vm, id, ms);
         if total != base_off {
-            ms = cal_ms_from_parts(year, month, day, hour, min, sec, millis, total);
+            ms = cal_ms_from_parts(parts, total);
         }
     }
 
@@ -443,7 +450,7 @@ pub(super) fn calendar_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Resul
                 let sec = if numeric.len() >= 6 { numeric[5] as u32 } else { 0 };
                 let min = if numeric.len() >= 5 { numeric[4] as u32 } else { 0 };
                 let hour = if numeric.len() >= 4 { numeric[3] as u32 } else { 0 };
-                cal_ms_from_parts(numeric[0], numeric[1] as u32, numeric[2] as u32, hour, min, sec, 0, tz_offset as i64)
+                cal_ms_from_parts(&CalParts::from_ymd_hms(numeric[0], numeric[1] as u32, numeric[2] as u32, hour, min, sec, 0), tz_offset as i64)
             } else {
                 std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -695,7 +702,7 @@ pub(super) fn calendar_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Resul
                 }
             }
 
-            let new_ms = cal_parts_to_ms(ctx.vm, this_id, year, month, day, hour, min, sec, millis, off);
+            let new_ms = cal_parts_to_ms(ctx.vm, this_id, &CalParts::from_ymd_hms(year, month, day, hour, min, sec, millis), off);
             cal_store_millis(ctx.vm, this_id, new_ms);
             Some(ctx.ok_void())
         }
@@ -736,7 +743,7 @@ pub(super) fn calendar_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Resul
                 }
             }
 
-            let new_ms = cal_parts_to_ms(ctx.vm, this_id, year, month, day, hour, min, sec, millis, off);
+            let new_ms = cal_parts_to_ms(ctx.vm, this_id, &CalParts::from_ymd_hms(year, month, day, hour, min, sec, millis), off);
             cal_store_millis(ctx.vm, this_id, new_ms);
             Some(ctx.ok_void())
         }
@@ -752,14 +759,14 @@ pub(super) fn calendar_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Resul
                 1 => {
                     let y = p.year + amount;
                     let d = p.day.min(month_len(y, p.month));
-                    cal_parts_to_ms(ctx.vm, this_id, y, p.month, d, p.hour, p.min, p.sec, p.millis, off)
+                    cal_parts_to_ms(ctx.vm, this_id, &CalParts { year: y, day: d, ..p }, off)
                 }
                 2 => {
                     let total = p.year as i64 * 12 + p.month as i64 + amount as i64;
                     let y = total.div_euclid(12) as i32;
                     let m0 = total.rem_euclid(12) as u32;
                     let d = p.day.min(month_len(y, m0));
-                    cal_parts_to_ms(ctx.vm, this_id, y, m0, d, p.hour, p.min, p.sec, p.millis, off)
+                    cal_parts_to_ms(ctx.vm, this_id, &CalParts { year: y, month: m0, day: d, ..p }, off)
                 }
                 3 => ms + amount as i64 * 7 * 86400000,
                 5..=7 => ms + amount as i64 * 86400000,
@@ -786,28 +793,28 @@ pub(super) fn calendar_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Resul
                 1 => {
                     let y = p.year + amount;
                     let d = p.day.min(month_len(y, p.month));
-                    cal_parts_to_ms(ctx.vm, this_id, y, p.month, d, p.hour, p.min, p.sec, p.millis, off)
+                    cal_parts_to_ms(ctx.vm, this_id, &CalParts { year: y, day: d, ..p }, off)
                 }
                 2 => {
                     let m0 = (p.month as i64 + amount as i64).rem_euclid(12) as u32;
                     let d = p.day.min(month_len(p.year, m0));
-                    cal_parts_to_ms(ctx.vm, this_id, p.year, m0, d, p.hour, p.min, p.sec, p.millis, off)
+                    cal_parts_to_ms(ctx.vm, this_id, &CalParts { month: m0, day: d, ..p }, off)
                 }
                 5 => {
                     let ml = month_len(p.year, p.month) as i64;
                     let d = ((p.day as i64 - 1 + amount as i64).rem_euclid(ml) + 1) as u32;
-                    cal_parts_to_ms(ctx.vm, this_id, p.year, p.month, d, p.hour, p.min, p.sec, p.millis, off)
+                    cal_parts_to_ms(ctx.vm, this_id, &CalParts { day: d, ..p }, off)
                 }
                 6 => {
                     let yl = if is_leap_year(p.year) { 366 } else { 365 };
                     let doy = ((p.doy as i64 - 1 + amount as i64).rem_euclid(yl) + 1) as u32;
                     let days = days_from_civil(p.year, 0, 1) + (doy as i64 - 1);
                     let (_, m2, d2) = civil_from_days(days);
-                    cal_parts_to_ms(ctx.vm, this_id, p.year, m2, d2, p.hour, p.min, p.sec, p.millis, off)
+                    cal_parts_to_ms(ctx.vm, this_id, &CalParts { month: m2, day: d2, ..p }, off)
                 }
-                11 => cal_parts_to_ms(ctx.vm, this_id, p.year, p.month, p.day, (p.hour as i64 + amount as i64).rem_euclid(24) as u32, p.min, p.sec, p.millis, off),
-                12 => cal_parts_to_ms(ctx.vm, this_id, p.year, p.month, p.day, p.hour, (p.min as i64 + amount as i64).rem_euclid(60) as u32, p.sec, p.millis, off),
-                13 => cal_parts_to_ms(ctx.vm, this_id, p.year, p.month, p.day, p.hour, p.min, (p.sec as i64 + amount as i64).rem_euclid(60) as u32, p.millis, off),
+                11 => cal_parts_to_ms(ctx.vm, this_id, &CalParts { hour: (p.hour as i64 + amount as i64).rem_euclid(24) as u32, ..p }, off),
+                12 => cal_parts_to_ms(ctx.vm, this_id, &CalParts { min: (p.min as i64 + amount as i64).rem_euclid(60) as u32, ..p }, off),
+                13 => cal_parts_to_ms(ctx.vm, this_id, &CalParts { sec: (p.sec as i64 + amount as i64).rem_euclid(60) as u32, ..p }, off),
                 _ => ms,
             };
 

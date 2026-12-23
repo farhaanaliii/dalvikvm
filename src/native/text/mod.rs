@@ -1,7 +1,7 @@
 use super::common::{field_u32, format_java_double, set_field};
 use crate::vm::java_string_hash;
 use super::call::NativeCall;
-use super::util::{civil_from_days, days_from_civil, iana_offsets_at};
+use super::util::{cal_ms_from_parts, civil_from_days, days_from_civil, iana_offsets_at, CalParts};
 use crate::interp::invoke_instance_method;
 use crate::vm::{ArrayData, DalvikObject, Vm};
 
@@ -39,14 +39,6 @@ fn date_parts(ms: i64, offset: i64) -> DateParts {
         doy: (days - jan1 + 1) as u32,
         dow: (days + 4).rem_euclid(7) as usize,
     }
-}
-
-fn ms_from_parts(year: i32, month: u32, day: u32, hour: u32, min: u32, sec: u32, millis: u32, offset: i64) -> i64 {
-    let total_months = year as i64 * 12 + month as i64;
-    let y = total_months.div_euclid(12) as i32;
-    let m0 = total_months.rem_euclid(12) as u32;
-    let days = days_from_civil(y, m0, 1) + (day as i64 - 1);
-    days * 86400000 + hour as i64 * 3600000 + min as i64 * 60000 + sec as i64 * 1000 + millis as i64 - offset
 }
 
 enum Tok {
@@ -352,7 +344,7 @@ fn sdf_parse(pattern: &str, text: &str, offset: i64) -> Result<i64, String> {
         day = d2;
     }
 
-    Ok(ms_from_parts(year, month, day, hour, min, sec, millis, offset))
+    Ok(cal_ms_from_parts(&CalParts::from_ymd_hms(year, month, day, hour, min, sec, millis), offset))
 }
 
 struct DfPattern {
