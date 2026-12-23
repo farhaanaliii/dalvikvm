@@ -90,14 +90,14 @@ pub(super) fn execute_callback_target(vm: &mut Vm, target: &'static crate::vm::C
                 }
 
                 if tiny.supported
-                    && let Some(res) = run_tiny_plan(vm, dex, code, pre_ref, tiny, cached_class, method_name, proto, CallArgs::contiguous(full_args)) {
+                    && let Some(res) = run_tiny_plan(vm, TinyCall { dex, code, pre: pre_ref, plan: tiny, class_name: cached_class, method_name, proto }, CallArgs::contiguous(full_args)) {
                     if vm.profiling {
                         vm.profiler.tiny_inline_hits += 1;
                     }
                     return Some(res.inspect(|v| vm.return_val = *v));
                 }
 
-                Some(execute_method_nested(vm, dex, cached_class, method_name, proto, code, CallArgs::contiguous(full_args), pre_ref, *layout))
+                Some(execute_method_nested(vm, DexCall { dex, class_name: cached_class, method_name, proto, code, pre: pre_ref, layout: *layout }, CallArgs::contiguous(full_args)))
             } else {
                 None
             }
