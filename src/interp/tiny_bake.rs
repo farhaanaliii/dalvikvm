@@ -202,9 +202,16 @@ pub(super) fn bake_dex_target(vm: &mut Vm, dex: std::sync::Arc<DexFile>, code: s
     Ok(InlineTarget::Dex(Box::leak(Box::new(crate::vm::DexTarget { dex, code, proto, pre: crate::vm::BakedPre(pre_ptr), tiny, layout }))))
 }
 
+pub(super) struct TinyFrame<'a> {
+    pub(super) class_name: &'a str,
+    pub(super) method_name: &'a str,
+    pub(super) code: &'a CodeItem,
+}
+
 #[cold]
 #[inline(never)]
-pub(super) fn throw_tiny(vm: &mut Vm, pre: &crate::opcode::PredecodedCode, insn_idx: usize, thrown: u32, class_name: &str, method_name: &str, code: &CodeItem, reg_ptr: usize, reg_len: usize) -> VmError {
+pub(super) fn throw_tiny(vm: &mut Vm, pre: &crate::opcode::PredecodedCode, insn_idx: usize, thrown: u32, frame: TinyFrame<'_>, reg_ptr: usize, reg_len: usize) -> VmError {
+    let TinyFrame { class_name, method_name, code } = frame;
     let ex_id = if thrown == 0 || !matches!(vm.heap.get(thrown), Some(DalvikObject::Instance { .. })) { new_exception_id(vm, "Ljava/lang/NullPointerException;", "throw with null exception") } else { thrown };
     let pc_before = pre.insn_pcs[insn_idx] as usize;
     let frame_info = crate::vm::FrameInfo::new(class_name, method_name, code.debug_info_off);

@@ -507,7 +507,7 @@ fn execute_method_internal<const PROFILING: bool>(vm: &mut Vm, call: DexCall<'_>
                         let cached = if cid != 0 { unsafe { pre.type_caches.get_unchecked(insn_idx) }.lookup(cid as u64, vm.cache_tag) } else { None };
                         let ok = match cached {
                             Some(v) => v,
-                            None => type_check_miss_cold(vm, dex, pre, insn_idx, insn, obj_id, cid, true)?,
+                            None => type_check_miss_cold(vm, dex, pre, TypeCheckMiss { insn_idx, insn, obj_id, cid, cast: true })?,
                         };
 
                         if !ok {
@@ -533,7 +533,7 @@ fn execute_method_internal<const PROFILING: bool>(vm: &mut Vm, call: DexCall<'_>
 
                     let is_inst = match is_inst {
                         Some(v) => v,
-                        None => type_check_miss_cold(vm, dex, pre, insn_idx, insn, obj_id, cid, false)?,
+                        None => type_check_miss_cold(vm, dex, pre, TypeCheckMiss { insn_idx, insn, obj_id, cid, cast: false })?,
                     };
 
                     frame.set_reg(insn.va, if is_inst { 1 } else { 0 });
@@ -2010,7 +2010,7 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, call: TinyCall<'_>, call_args
                 let b = regs[(insn.vc as usize) & (N - 1)] as i32;
                 if b == 0 {
                     let ex_id = new_exception_id(vm, "Ljava/lang/ArithmeticException;", "/ by zero");
-                    return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, class_name, method_name, code, regs.as_ptr() as usize, N)));
+                    return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, TinyFrame { class_name, method_name, code }, regs.as_ptr() as usize, N)));
                 }
                 let a = regs[(insn.vb as usize) & (N - 1)] as i32;
                 regs[(insn.va as usize) & (N - 1)] = (if insn.opcode == Opcode::DivInt { a.wrapping_div(b) } else { a.wrapping_rem(b) }) as u32;
@@ -2029,7 +2029,7 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, call: TinyCall<'_>, call_args
                 let b = regs[(insn.vb as usize) & (N - 1)] as i32;
                 if b == 0 {
                     let ex_id = new_exception_id(vm, "Ljava/lang/ArithmeticException;", "/ by zero");
-                    return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, class_name, method_name, code, regs.as_ptr() as usize, N)));
+                    return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, TinyFrame { class_name, method_name, code }, regs.as_ptr() as usize, N)));
                 }
                 let a = regs[(insn.va as usize) & (N - 1)] as i32;
                 regs[(insn.va as usize) & (N - 1)] = (if insn.opcode == Opcode::DivInt2Addr { a.wrapping_div(b) } else { a.wrapping_rem(b) }) as u32;
@@ -2048,7 +2048,7 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, call: TinyCall<'_>, call_args
                 let b = insn.literal as i32;
                 if b == 0 {
                     let ex_id = new_exception_id(vm, "Ljava/lang/ArithmeticException;", "/ by zero");
-                    return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, class_name, method_name, code, regs.as_ptr() as usize, N)));
+                    return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, TinyFrame { class_name, method_name, code }, regs.as_ptr() as usize, N)));
                 }
                 let a = regs[(insn.vb as usize) & (N - 1)] as i32;
                 regs[(insn.va as usize) & (N - 1)] = (if matches!(insn.opcode, Opcode::DivIntLit16 | Opcode::DivIntLit8) { a.wrapping_div(b) } else { a.wrapping_rem(b) }) as u32;
@@ -2082,7 +2082,7 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, call: TinyCall<'_>, call_args
                 let b = regs[(insn.vc as usize) & (N - 1)] as u64 | ((regs[(insn.vc as usize + 1) & (N - 1)] as u64) << 32);
                 if matches!(insn.opcode, Opcode::DivLong | Opcode::RemLong) && b == 0 {
                     let ex_id = new_exception_id(vm, "Ljava/lang/ArithmeticException;", "/ by zero");
-                    return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, class_name, method_name, code, regs.as_ptr() as usize, N)));
+                    return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, TinyFrame { class_name, method_name, code }, regs.as_ptr() as usize, N)));
                 }
                 let v = match insn.opcode { Opcode::AddLong => (a as i64).wrapping_add(b as i64) as u64, Opcode::SubLong => (a as i64).wrapping_sub(b as i64) as u64, Opcode::MulLong => (a as i64).wrapping_mul(b as i64) as u64, Opcode::DivLong => (a as i64).wrapping_div(b as i64) as u64, Opcode::RemLong => (a as i64).wrapping_rem(b as i64) as u64, Opcode::AndLong => a & b, Opcode::OrLong => a | b, Opcode::XorLong => a ^ b, Opcode::ShlLong => a << (regs[(insn.vc as usize) & (N - 1)] & 0x3f), Opcode::ShrLong => ((a as i64) >> (regs[(insn.vc as usize) & (N - 1)] & 0x3f)) as u64, _ => a >> (regs[(insn.vc as usize) & (N - 1)] & 0x3f) };
                 regs[(insn.va as usize) & (N - 1)] = v as u32; regs[(insn.va as usize + 1) & (N - 1)] = (v >> 32) as u32;
@@ -2093,7 +2093,7 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, call: TinyCall<'_>, call_args
                 let b = regs[(insn.vb as usize) & (N - 1)] as u64 | ((regs[(insn.vb as usize + 1) & (N - 1)] as u64) << 32);
                 if matches!(insn.opcode, Opcode::DivLong2Addr | Opcode::RemLong2Addr) && b == 0 {
                     let ex_id = new_exception_id(vm, "Ljava/lang/ArithmeticException;", "/ by zero");
-                    return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, class_name, method_name, code, regs.as_ptr() as usize, N)));
+                    return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, TinyFrame { class_name, method_name, code }, regs.as_ptr() as usize, N)));
                 }
                 let v = match insn.opcode { Opcode::AddLong2Addr => (a as i64).wrapping_add(b as i64) as u64, Opcode::SubLong2Addr => (a as i64).wrapping_sub(b as i64) as u64, Opcode::MulLong2Addr => (a as i64).wrapping_mul(b as i64) as u64, Opcode::DivLong2Addr => (a as i64).wrapping_div(b as i64) as u64, Opcode::RemLong2Addr => (a as i64).wrapping_rem(b as i64) as u64, Opcode::AndLong2Addr => a & b, Opcode::OrLong2Addr => a | b, Opcode::XorLong2Addr => a ^ b, Opcode::ShlLong2Addr => a << (regs[(insn.vb as usize) & (N - 1)] & 0x3f), Opcode::ShrLong2Addr => ((a as i64) >> (regs[(insn.vb as usize) & (N - 1)] & 0x3f)) as u64, _ => a >> (regs[(insn.vb as usize) & (N - 1)] & 0x3f) };
                 regs[(insn.va as usize) & (N - 1)] = v as u32; regs[(insn.va as usize + 1) & (N - 1)] = (v >> 32) as u32;
@@ -2151,7 +2151,7 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, call: TinyCall<'_>, call_args
                             ("Ljava/lang/ClassCastException;", "array length on non-array")
                         };
                         let ex_id = new_exception_id(vm, desc, message);
-                        return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, class_name, method_name, code, regs.as_ptr() as usize, N)));
+                        return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, TinyFrame { class_name, method_name, code }, regs.as_ptr() as usize, N)));
                     }
                 };
             }
@@ -2161,7 +2161,7 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, call: TinyCall<'_>, call_args
                 let idx_signed = regs[(insn.vc as usize) & (N - 1)] as i32;
                 if arr_id == 0 {
                     let ex_id = new_exception_id(vm, "Ljava/lang/NullPointerException;", "array access on null array");
-                    return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, class_name, method_name, code, regs.as_ptr() as usize, N)));
+                    return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, TinyFrame { class_name, method_name, code }, regs.as_ptr() as usize, N)));
                 }
 
                 let fetched: Result<u32, (&'static str, String)> = match vm.heap.get_array_data(arr_id) {
@@ -2190,7 +2190,7 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, call: TinyCall<'_>, call_args
                     Ok(val) => regs[(insn.va as usize) & (N - 1)] = val,
                     Err((desc, message)) => {
                         let ex_id = new_exception_id(vm, desc, &message);
-                        return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, class_name, method_name, code, regs.as_ptr() as usize, N)));
+                        return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, TinyFrame { class_name, method_name, code }, regs.as_ptr() as usize, N)));
                     }
                 }
             }
@@ -2200,7 +2200,7 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, call: TinyCall<'_>, call_args
                 let idx_signed = regs[(insn.vc as usize) & (N - 1)] as i32;
                 if arr_id == 0 {
                     let ex_id = new_exception_id(vm, "Ljava/lang/NullPointerException;", "array access on null array");
-                    return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, class_name, method_name, code, regs.as_ptr() as usize, N)));
+                    return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, TinyFrame { class_name, method_name, code }, regs.as_ptr() as usize, N)));
                 }
 
                 let fetched: Result<u64, (&'static str, String)> = match vm.heap.get_array_data(arr_id) {
@@ -2227,7 +2227,7 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, call: TinyCall<'_>, call_args
                     }
                     Err((desc, message)) => {
                         let ex_id = new_exception_id(vm, desc, &message);
-                        return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, class_name, method_name, code, regs.as_ptr() as usize, N)));
+                        return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, TinyFrame { class_name, method_name, code }, regs.as_ptr() as usize, N)));
                     }
                 }
             }
@@ -2238,13 +2238,13 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, call: TinyCall<'_>, call_args
                 let idx_signed = regs[(insn.vc as usize) & (N - 1)] as i32;
                 if arr_id == 0 {
                     let ex_id = new_exception_id(vm, "Ljava/lang/NullPointerException;", "array access on null array");
-                    return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, class_name, method_name, code, regs.as_ptr() as usize, N)));
+                    return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, TinyFrame { class_name, method_name, code }, regs.as_ptr() as usize, N)));
                 }
 
                 if let Some(DalvikObject::Array { data, .. }) = vm.heap.get(arr_id)
                     && (idx_signed < 0 || idx_signed as usize >= data.len()) {
                     let ex_id = new_exception_id(vm, "Ljava/lang/ArrayIndexOutOfBoundsException;", &format!("Index {} out of bounds for length {}", idx_signed, data.len()));
-                    return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, class_name, method_name, code, regs.as_ptr() as usize, N)));
+                    return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, TinyFrame { class_name, method_name, code }, regs.as_ptr() as usize, N)));
                 }
 
                 if insn.opcode == Opcode::AputObject && val != 0 {
@@ -2252,11 +2252,11 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, call: TinyCall<'_>, call_args
                         Some(DalvikObject::Array { element_type, data: ArrayData::Object(_) }) => *element_type,
                         Some(DalvikObject::Array { .. }) => {
                             let ex_id = new_exception_id(vm, "Ljava/lang/ArrayStoreException;", "array element type mismatch");
-                            return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, class_name, method_name, code, regs.as_ptr() as usize, N)));
+                            return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, TinyFrame { class_name, method_name, code }, regs.as_ptr() as usize, N)));
                         }
                         _ => {
                             let ex_id = new_exception_id(vm, "Ljava/lang/ClassCastException;", "array access on non-array");
-                            return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, class_name, method_name, code, regs.as_ptr() as usize, N)));
+                            return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, TinyFrame { class_name, method_name, code }, regs.as_ptr() as usize, N)));
                         }
                     };
                     if !checkcast_ok(vm, val, element_type) {
@@ -2267,7 +2267,7 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, call: TinyCall<'_>, call_args
                             _ => "java.lang.Object".to_string(),
                         };
                         let ex_id = new_exception_id(vm, "Ljava/lang/ArrayStoreException;", &value_class);
-                        return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, class_name, method_name, code, regs.as_ptr() as usize, N)));
+                        return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, TinyFrame { class_name, method_name, code }, regs.as_ptr() as usize, N)));
                     }
                 }
 
@@ -2295,7 +2295,7 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, call: TinyCall<'_>, call_args
                 };
                 if let Err((desc, message)) = outcome {
                     let ex_id = new_exception_id(vm, desc, &message);
-                    return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, class_name, method_name, code, regs.as_ptr() as usize, N)));
+                    return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, TinyFrame { class_name, method_name, code }, regs.as_ptr() as usize, N)));
                 }
             }
 
@@ -2305,7 +2305,7 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, call: TinyCall<'_>, call_args
                 let idx_signed = regs[(insn.vc as usize) & (N - 1)] as i32;
                 if arr_id == 0 {
                     let ex_id = new_exception_id(vm, "Ljava/lang/NullPointerException;", "array access on null array");
-                    return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, class_name, method_name, code, regs.as_ptr() as usize, N)));
+                    return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, TinyFrame { class_name, method_name, code }, regs.as_ptr() as usize, N)));
                 }
 
                 let outcome: Result<(), (&'static str, String)> = match vm.heap.get_array_data_mut(arr_id) {
@@ -2327,7 +2327,7 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, call: TinyCall<'_>, call_args
                 };
                 if let Err((desc, message)) = outcome {
                     let ex_id = new_exception_id(vm, desc, &message);
-                    return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, class_name, method_name, code, regs.as_ptr() as usize, N)));
+                    return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, TinyFrame { class_name, method_name, code }, regs.as_ptr() as usize, N)));
                 }
             }
 
@@ -2370,7 +2370,7 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, call: TinyCall<'_>, call_args
                         let target_type = dex.get_type_name(insn.index).unwrap_or("");
                         let message = format!("cannot be cast to {}", clean_class_name(target_type).replace('/', "."));
                         let ex_id = new_exception_id(vm, "Ljava/lang/ClassCastException;", &message);
-                        return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, class_name, method_name, code, regs.as_ptr() as usize, N)));
+                        return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, TinyFrame { class_name, method_name, code }, regs.as_ptr() as usize, N)));
                     }
                 }
             }
@@ -2515,14 +2515,14 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, call: TinyCall<'_>, call_args
 
                 if id == 0 {
                     let ex_id = new_exception_id(vm, "Ljava/lang/OutOfMemoryError;", "Java heap space");
-                    return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, class_name, method_name, code, regs.as_ptr() as usize, N)));
+                    return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, TinyFrame { class_name, method_name, code }, regs.as_ptr() as usize, N)));
                 }
                 regs[(insn.va as usize) & (N - 1)] = id;
             }
 
             Opcode::Throw => {
                 let ex_id = regs[(insn.va as usize) & (N - 1)];
-                return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, class_name, method_name, code, regs.as_ptr() as usize, N)));
+                return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, TinyFrame { class_name, method_name, code }, regs.as_ptr() as usize, N)));
             }
 
             Opcode::MoveResult | Opcode::MoveResultObject => {
@@ -2887,7 +2887,7 @@ fn dispatch_invoke_miss<const PROFILING: bool>(
                 Some(bake_dex_target(vm, d, c, p)?)
             }
             crate::vm::ResolvedMethodTarget::Native(nat_class) => {
-                Some(InlineTarget::Native(Box::leak(Box::new(bake_native(vm, nat_class, target_method, shorty, target_sig, is_static, None)))))
+                Some(InlineTarget::Native(Box::leak(Box::new(bake_native(vm, NativeBake { nat_class, method: target_method, shorty, sig: target_sig, is_static, pinned_receiver: None, expected_override: None })))))
             }
             crate::vm::ResolvedMethodTarget::NotFound => None,
         };
@@ -2939,7 +2939,7 @@ fn dispatch_invoke_miss<const PROFILING: bool>(
             Some(bake_dex_target(vm, d, c, p)?)
         }
         crate::vm::ResolvedMethodTarget::Native(nat_class) => {
-            Some(InlineTarget::Native(Box::leak(Box::new(bake_native(vm, nat_class, target_method, shorty, target_sig, is_static, Some((actual_class, call_args.get(0).unwrap_or(0))))))))
+            Some(InlineTarget::Native(Box::leak(Box::new(bake_native(vm, NativeBake { nat_class, method: target_method, shorty, sig: target_sig, is_static, pinned_receiver: Some((actual_class, call_args.get(0).unwrap_or(0))), expected_override: None })))))
         }
         crate::vm::ResolvedMethodTarget::NotFound => None,
     };

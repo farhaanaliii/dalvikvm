@@ -312,7 +312,7 @@ pub(crate) fn invoke_instance_method_sig_vm_error(
             if vm.profiling {
                 vm.profiler.callback_native_calls += 1;
             }
-            let native_target = Box::leak(Box::new(bake_native_expected(vm, nat_class, method_name, "", signature, false, Some((class_name, this_id)), signature.is_none().then_some(full_args.len() as u32))));
+            let native_target = Box::leak(Box::new(bake_native(vm, NativeBake { nat_class, method: method_name, shorty: "", sig: signature, is_static: false, pinned_receiver: Some((class_name, this_id)), expected_override: signature.is_none().then_some(full_args.len() as u32) })));
             callback_insert(vm, callback_class_id, method_name, signature, crate::vm::CallbackTarget::Native(native_target));
 
             match if vm.profiling { crate::native::invoke_native_target::<true>(vm, native_target, full_args) } else { crate::native::invoke_native_target::<false>(vm, native_target, full_args) } {

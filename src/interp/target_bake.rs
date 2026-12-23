@@ -152,11 +152,18 @@ impl<'a> CallArgs<'a> {
     }
 }
 
-pub(super) fn bake_native(vm: &Vm, nat_class: &str, method: &str, shorty: &str, sig: Option<&str>, is_static: bool, pinned_receiver: Option<(&str, u32)>) -> crate::vm::NativeTarget {
-    bake_native_expected(vm, nat_class, method, shorty, sig, is_static, pinned_receiver, None)
+pub(super) struct NativeBake<'a> {
+    pub(super) nat_class: &'a str,
+    pub(super) method: &'a str,
+    pub(super) shorty: &'a str,
+    pub(super) sig: Option<&'a str>,
+    pub(super) is_static: bool,
+    pub(super) pinned_receiver: Option<(&'a str, u32)>,
+    pub(super) expected_override: Option<u32>,
 }
 
-pub(super) fn bake_native_expected(vm: &Vm, nat_class: &str, method: &str, shorty: &str, sig: Option<&str>, is_static: bool, pinned_receiver: Option<(&str, u32)>, expected_override: Option<u32>) -> crate::vm::NativeTarget {
+pub(super) fn bake_native(vm: &Vm, bake: NativeBake<'_>) -> crate::vm::NativeTarget {
+    let NativeBake { nat_class, method, shorty, sig, is_static, pinned_receiver, expected_override } = bake;
     let clean = crate::native::common::clean_class_name(nat_class);
     let (body, mut expected_args, allow_short_args, exact_body) = crate::native::registered_native_dispatch(clean, method, sig, is_static);
     let mut receiver_class_id = 0;

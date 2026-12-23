@@ -51,9 +51,18 @@ pub(super) fn alloc_baked_instance(vm: &mut Vm, entry: &crate::opcode::AllocEntr
     vm.heap.alloc_with_class_id(DalvikObject::Instance { class_name: entry.type_name, fields }, entry.class_id)
 }
 
+pub(super) struct TypeCheckMiss<'a> {
+    pub(super) insn_idx: usize,
+    pub(super) insn: &'a DecodedInsn,
+    pub(super) obj_id: u32,
+    pub(super) cid: u32,
+    pub(super) cast: bool,
+}
+
 #[cold]
 #[inline(never)]
-pub(super) fn type_check_miss_cold(vm: &Vm, dex: &DexFile, pre: &crate::opcode::PredecodedCode, insn_idx: usize, insn: &DecodedInsn, obj_id: u32, cid: u32, cast: bool) -> Result<bool, VmError> {
+pub(super) fn type_check_miss_cold(vm: &Vm, dex: &DexFile, pre: &crate::opcode::PredecodedCode, miss: TypeCheckMiss<'_>) -> Result<bool, VmError> {
+    let TypeCheckMiss { insn_idx, insn, obj_id, cid, cast } = miss;
     let target_type = dex.get_type_name(insn.index)
         .ok_or_else(|| format!("Invalid type index {}", insn.index))?;
     let result = if cast { checkcast_ok(vm, obj_id, target_type) } else { is_instance_of(vm, obj_id, target_type) };
