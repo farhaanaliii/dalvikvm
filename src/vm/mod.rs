@@ -171,6 +171,10 @@ impl Bucket {
 
 pub const BUCKET_DEFER_MAX: usize = 16;
 
+pub(crate) type CachedListHash = std::cell::RefCell<Option<Box<(u64, Vec<u32>)>>>;
+pub(crate) type MethodCacheEntry = (&'static str, &'static str, &'static str, Option<&'static str>, Option<bool>, ResolvedMethodTarget);
+pub(crate) type CompatCache = std::cell::RefCell<InternalMap<u64, Vec<(String, String, bool)>>>;
+
 #[derive(Debug, Clone)]
 pub struct CollState {
     pub(crate) kind: CollKind,
@@ -205,7 +209,7 @@ pub struct CollState {
     pub(crate) cached_hash_value: std::cell::Cell<u32>,
     pub(crate) prefix_version: u64,
     pub(crate) prefix_valid_len: std::cell::Cell<usize>,
-    pub(crate) cached_list_hash: std::cell::RefCell<Option<Box<(u64, Vec<u32>)>>>,
+    pub(crate) cached_list_hash: CachedListHash,
 }
 
 static NEXT_COLL_VERSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -3063,13 +3067,13 @@ pub struct Vm {
     pub(crate) exec_owner: u64,
     pub(crate) exec_states: InternalMap<u64, ExecState>,
     pub(crate) exception_traces: InternalMap<ObjectId, Vec<StackFrameInfo>>,
-    pub(crate) method_cache: InternalMap<u64, Vec<(&'static str, &'static str, &'static str, Option<&'static str>, Option<bool>, ResolvedMethodTarget)>>,
+    pub(crate) method_cache: InternalMap<u64, Vec<MethodCacheEntry>>,
     pub(crate) mega_cache: InternalMap<u64, (u64, &'static crate::opcode::CallsiteEntry)>,
     pub(crate) callback_cache: InternalMap<u64, Vec<CallbackEntry>>,
     pub(crate) callback_slots: Vec<Option<CallbackEntry>>,
     coll_meta_cache: InternalMap<(usize, usize), u8>,
-    pub(crate) type_compat_cache: std::cell::RefCell<InternalMap<u64, Vec<(String, String, bool)>>>,
-    pub(crate) receiver_belongs_cache: std::cell::RefCell<InternalMap<u64, Vec<(String, String, bool)>>>,
+    pub(crate) type_compat_cache: CompatCache,
+    pub(crate) receiver_belongs_cache: CompatCache,
     pub open_files: InternalMap<u32, std::fs::File>,
     pub(crate) interned_strings: InternalMap<u64, ObjectId>,
     pub(crate) interned_overflow: InternalMap<String, ObjectId>,

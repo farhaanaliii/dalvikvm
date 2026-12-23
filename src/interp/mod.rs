@@ -69,7 +69,8 @@ pub(crate) fn ensure_class_initialized_vm_error(vm: &mut Vm, class_name: &str) -
     // blocked, slept, or was preempted inside <clinit>, and a failed
     // <clinit> left the class permanently "initialized". The visited
     // set keeps a hierarchy cycle terminating.
-    let mut chain: Vec<(String, Option<(Arc<DexFile>, ProtoId, Arc<CodeItem>)>)> = Vec::new();
+    type ClinitChainEntry = (String, Option<(Arc<DexFile>, ProtoId, Arc<CodeItem>)>);
+    let mut chain: Vec<ClinitChainEntry> = Vec::new();
     let mut visited: Vec<String> = Vec::new();
     let mut current = class_name.to_string();
     loop {

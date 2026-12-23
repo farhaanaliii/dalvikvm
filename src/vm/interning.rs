@@ -1,11 +1,14 @@
 use super::*;
+
+type InternCache<T> = std::cell::RefCell<Box<[Option<T>; 256]>>;
+type FieldNameTable = std::sync::RwLock<(InternalMap<&'static str, u32>, Vec<&'static str>)>;
 pub(super) fn class_name_table() -> &'static std::sync::RwLock<InternalMap<&'static str, u32>> {
     static TABLE: std::sync::OnceLock<std::sync::RwLock<InternalMap<&'static str, u32>>> = std::sync::OnceLock::new();
     TABLE.get_or_init(|| std::sync::RwLock::new(InternalMap::default()))
 }
 thread_local! {
-    static CLASS_INTERN_CACHE: std::cell::RefCell<Box<[Option<(&'static str, u32)>; 256]>> = std::cell::RefCell::new(Box::new([const { None }; 256]));
-    static STRING_INTERN_CACHE: std::cell::RefCell<Box<[Option<&'static str>; 256]>> = std::cell::RefCell::new(Box::new([const { None }; 256]));
+    static CLASS_INTERN_CACHE: InternCache<(&'static str, u32)> = std::cell::RefCell::new(Box::new([const { None }; 256]));
+    static STRING_INTERN_CACHE: InternCache<&'static str> = std::cell::RefCell::new(Box::new([const { None }; 256]));
 }
 #[inline(always)]
 pub(super) fn intern_cache_idx(name: &str) -> usize {
@@ -193,14 +196,14 @@ pub fn intern_string(name: &str) -> &'static str {
     stored
 }
 
-pub(super) fn field_name_table() -> &'static std::sync::RwLock<(InternalMap<&'static str, u32>, Vec<&'static str>)> {
-    static TABLE: std::sync::OnceLock<std::sync::RwLock<(InternalMap<&'static str, u32>, Vec<&'static str>)>> = std::sync::OnceLock::new();
+pub(super) fn field_name_table() -> &'static FieldNameTable {
+    static TABLE: std::sync::OnceLock<FieldNameTable> = std::sync::OnceLock::new();
     TABLE.get_or_init(|| std::sync::RwLock::new((InternalMap::default(), vec![""])))
 }
 
 thread_local! {
-    static FIELD_INTERN_CACHE: std::cell::RefCell<Box<[Option<(&'static str, u32)>; 256]>> = std::cell::RefCell::new(Box::new([const { None }; 256]));
-    static FIELD_NAME_CACHE: std::cell::RefCell<Box<[Option<(u32, &'static str)>; 256]>> = std::cell::RefCell::new(Box::new([const { None }; 256]));
+    static FIELD_INTERN_CACHE: InternCache<(&'static str, u32)> = std::cell::RefCell::new(Box::new([const { None }; 256]));
+    static FIELD_NAME_CACHE: InternCache<(u32, &'static str)> = std::cell::RefCell::new(Box::new([const { None }; 256]));
 }
 
 pub fn intern_field_id(name: &str) -> u32 {

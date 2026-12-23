@@ -117,7 +117,8 @@ impl Vm {
         // (A extends B extends A) or a deep chain must not recurse on the
         // host stack. Layouts are then built superclass-first; in a cycle
         // the first class built simply has no inherited base yet.
-        let mut chain: Vec<(String, Option<String>, Vec<(String, bool, bool)>)> = Vec::new();
+        type LayoutChainEntry = (String, Option<String>, Vec<(String, bool, bool)>);
+        let mut chain: Vec<LayoutChainEntry> = Vec::new();
         let mut visited = std::collections::HashSet::new();
         let mut current = class_name.to_string();
         loop {
