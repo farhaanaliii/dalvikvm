@@ -160,20 +160,19 @@ pub(super) fn bake_native_expected(vm: &Vm, nat_class: &str, method: &str, short
     let clean = crate::native::common::clean_class_name(nat_class);
     let (body, mut expected_args, allow_short_args, exact_body) = crate::native::registered_native_dispatch(clean, method, sig, is_static);
     let mut receiver_class_id = 0;
-    if let Some((_actual_class, receiver_id)) = pinned_receiver {
-        if !is_static {
-            // The polymorphic callsite guard pins this receiver class
-            // id, so proving this receiver once proves every hit. A
-            // receiver that fails, or carries no class id, bakes no
-            // proof and keeps full validation.
-            if crate::native::receiver_proven_at_bake(vm, clean, receiver_id) {
-                receiver_class_id = vm.heap.class_id(receiver_id);
-            }
-            if receiver_class_id == 0 {
-                expected_args = u32::MAX;
-            } else if let Some(expected) = expected_override {
-                expected_args = expected;
-            }
+    if let Some((_actual_class, receiver_id)) = pinned_receiver
+        && !is_static {
+        // The polymorphic callsite guard pins this receiver class
+        // id, so proving this receiver once proves every hit. A
+        // receiver that fails, or carries no class id, bakes no
+        // proof and keeps full validation.
+        if crate::native::receiver_proven_at_bake(vm, clean, receiver_id) {
+            receiver_class_id = vm.heap.class_id(receiver_id);
+        }
+        if receiver_class_id == 0 {
+            expected_args = u32::MAX;
+        } else if let Some(expected) = expected_override {
+            expected_args = expected;
         }
     }
 

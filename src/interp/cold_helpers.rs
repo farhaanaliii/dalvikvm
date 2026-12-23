@@ -22,22 +22,20 @@ pub(super) fn const_class_cold(vm: &mut Vm, dex: &DexFile, idx: usize, index: u3
 #[cold]
 #[inline(never)]
 pub(super) fn iget_fallback_cold(vm: &Vm, dex: &DexFile, obj_id: u32, index: u32) -> u32 {
-    if let Some((_, _, field_name)) = dex.get_field(index) {
-        if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(obj_id) {
-            return fields.get(field_name).copied().unwrap_or(0);
-        }
+    if let Some((_, _, field_name)) = dex.get_field(index)
+        && let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(obj_id) {
+        return fields.get(field_name).copied().unwrap_or(0);
     }
     0
 }
 #[cold]
 #[inline(never)]
 pub(super) fn iget_wide_fallback_cold(vm: &Vm, dex: &DexFile, obj_id: u32, index: u32) -> u64 {
-    if let Some((_, _, field_name)) = dex.get_field(index) {
-        if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(obj_id) {
-            let low = fields.get(field_name).copied().unwrap_or(0) as u64;
-            let high = with_high_key(field_name, |k| fields.get(k).copied().unwrap_or(0)) as u64;
-            return low | (high << 32);
-        }
+    if let Some((_, _, field_name)) = dex.get_field(index)
+        && let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(obj_id) {
+        let low = fields.get(field_name).copied().unwrap_or(0) as u64;
+        let high = with_high_key(field_name, |k| fields.get(k).copied().unwrap_or(0)) as u64;
+        return low | (high << 32);
     }
     0
 }
@@ -45,13 +43,12 @@ pub(super) fn iget_wide_fallback_cold(vm: &Vm, dex: &DexFile, obj_id: u32, index
 #[cold]
 #[inline(never)]
 pub(super) fn iput_fallback_cold(vm: &mut Vm, dex: &DexFile, obj_id: u32, index: u32, val: u32) {
-    if let Some((_, _, field_name)) = dex.get_field(index) {
-        if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(obj_id) {
-            if let Some(entry) = fields.get_mut(field_name) {
-                *entry = val;
-            } else {
-                fields.insert(field_name.to_string(), val);
-            }
+    if let Some((_, _, field_name)) = dex.get_field(index)
+        && let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(obj_id) {
+        if let Some(entry) = fields.get_mut(field_name) {
+            *entry = val;
+        } else {
+            fields.insert(field_name.to_string(), val);
         }
     }
 }
@@ -59,28 +56,27 @@ pub(super) fn iput_fallback_cold(vm: &mut Vm, dex: &DexFile, obj_id: u32, index:
 #[cold]
 #[inline(never)]
 pub(super) fn iput_wide_fallback_cold(vm: &mut Vm, dex: &DexFile, obj_id: u32, index: u32, val: u64) {
-    if let Some((_, _, field_name)) = dex.get_field(index) {
-        if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(obj_id) {
-            let low = (val & 0xffffffff) as u32;
-            let high = ((val >> 32) & 0xffffffff) as u32;
-            if let Some(entry) = fields.get_mut(field_name) {
-                *entry = low;
+    if let Some((_, _, field_name)) = dex.get_field(index)
+        && let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(obj_id) {
+        let low = (val & 0xffffffff) as u32;
+        let high = ((val >> 32) & 0xffffffff) as u32;
+        if let Some(entry) = fields.get_mut(field_name) {
+            *entry = low;
+        } else {
+            fields.insert(field_name.to_string(), low);
+        }
+
+        let updated = with_high_key(field_name, |k| {
+            if let Some(entry) = fields.get_mut(k) {
+                *entry = high;
+                true
             } else {
-                fields.insert(field_name.to_string(), low);
+                false
             }
+        });
 
-            let updated = with_high_key(field_name, |k| {
-                if let Some(entry) = fields.get_mut(k) {
-                    *entry = high;
-                    true
-                } else {
-                    false
-                }
-            });
-
-            if !updated {
-                fields.insert(format!("{}_high", field_name), high);
-            }
+        if !updated {
+            fields.insert(format!("{}_high", field_name), high);
         }
     }
 }

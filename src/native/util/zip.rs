@@ -951,17 +951,15 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                     data: ArrayData::Object(elems),
                     ..
                 }) = ctx.vm.heap.get(arr_id)
-                {
-                    if cursor < elems.len() {
-                        let elem = elems[cursor];
-                        if let Some(DalvikObject::Instance { fields: f2, .. }) =
-                            ctx.vm.heap.get_mut(this_id)
-                        {
-                            f2.insert(crate::vm::FIELD_CURSOR.to_string(), (cursor + 1) as u32);
-                        }
-
-                        return Some(Ok(Some(elem as u64)));
+                    && cursor < elems.len() {
+                    let elem = elems[cursor];
+                    if let Some(DalvikObject::Instance { fields: f2, .. }) =
+                        ctx.vm.heap.get_mut(this_id)
+                    {
+                        f2.insert(crate::vm::FIELD_CURSOR.to_string(), (cursor + 1) as u32);
                     }
+
+                    return Some(Ok(Some(elem as u64)));
                 }
             }
 

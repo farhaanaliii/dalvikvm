@@ -9,10 +9,9 @@ pub(super) fn resolve_static_field<'a>(
     let (cls, _, field_name) = dex.get_field(field_idx)
         .ok_or_else(|| format!("Invalid field index {}", field_idx))?;
     if let Some(cell) = dex.static_field_declaring_classes.get(idx) {
-        if let Some((generation, decl, found)) = cell.get() {
-            if *generation == vm.cache_tag {
-                return Ok((decl.as_str(), field_name, *found));
-            }
+        if let Some((generation, decl, found)) = cell.get()
+            && *generation == vm.cache_tag {
+            return Ok((decl.as_str(), field_name, *found));
         }
         let (decl, found) = match vm.find_static_field_declaring_class(cls, field_name) {
             Some(decl) => (decl, true),
@@ -82,11 +81,10 @@ pub(super) fn baked_field_slot_cold(vm: &mut Vm, dex: &DexFile, pre: &crate::opc
 pub(super) fn sget_value(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::PredecodedCode, insn_idx: usize, field_idx: u32) -> Result<u64, VmError> {
     // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
     let cell = unsafe { pre.field_slots.get_unchecked(insn_idx) };
-    if let Some(slot) = cell.load(vm.field_epoch) {
-        if slot != u32::MAX {
-            // SAFETY: The slot was stored under this Vm's field_epoch only after the slot was allocated in static_slots, which never shrinks.
-            return Ok(unsafe { *vm.static_slots.get_unchecked(slot as usize) });
-        }
+    if let Some(slot) = cell.load(vm.field_epoch)
+        && slot != u32::MAX {
+        // SAFETY: The slot was stored under this Vm's field_epoch only after the slot was allocated in static_slots, which never shrinks.
+        return Ok(unsafe { *vm.static_slots.get_unchecked(slot as usize) });
     }
     sget_value_cold(vm, dex, pre, insn_idx, field_idx)
 }
@@ -131,12 +129,11 @@ pub(super) fn sget_value_cold(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::P
 pub(super) fn sput_value(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::PredecodedCode, insn_idx: usize, field_idx: u32, val: u64) -> Result<(), VmError> {
     // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
     let cell = unsafe { pre.field_slots.get_unchecked(insn_idx) };
-    if let Some(slot) = cell.load(vm.field_epoch) {
-        if slot != u32::MAX {
-            // SAFETY: The slot was stored under this Vm's field_epoch only after the slot was allocated in static_slots, which never shrinks.
-            unsafe { *vm.static_slots.get_unchecked_mut(slot as usize) = val; }
-            return Ok(());
-        }
+    if let Some(slot) = cell.load(vm.field_epoch)
+        && slot != u32::MAX {
+        // SAFETY: The slot was stored under this Vm's field_epoch only after the slot was allocated in static_slots, which never shrinks.
+        unsafe { *vm.static_slots.get_unchecked_mut(slot as usize) = val; }
+        return Ok(());
     }
     sput_value_cold(vm, dex, pre, insn_idx, field_idx, val)
 }

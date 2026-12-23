@@ -2719,14 +2719,13 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             };
             set_field(ctx.vm, this_id, "_running", 0);
             set_field(ctx.vm, this_id, "_runner", 0);
-            if field_u32(ctx.vm, this_id, "cancelled") == 0 {
-                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                    match outcome {
-                        Ok(value) => fields.insert("result".to_string(), value as u32),
-                        Err(_) => fields.insert("error".to_string(), captured),
-                    };
-                    fields.insert(crate::vm::FIELD_DONE.to_string(), 1);
-                }
+            if field_u32(ctx.vm, this_id, "cancelled") == 0
+                && let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                match outcome {
+                    Ok(value) => fields.insert("result".to_string(), value as u32),
+                    Err(_) => fields.insert("error".to_string(), captured),
+                };
+                fields.insert(crate::vm::FIELD_DONE.to_string(), 1);
             }
             Some(Ok(None))
         }
@@ -2908,10 +2907,9 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                     return Some(Err("java.lang.InterruptedException".to_string()));
                 }
 
-                if let Some(deadline) = deadline {
-                    if std::time::Instant::now() >= deadline {
-                        return Some(Ok(Some(0)));
-                    }
+                if let Some(deadline) = deadline
+                    && std::time::Instant::now() >= deadline {
+                    return Some(Ok(Some(0)));
                 }
 
                 crate::threading::sleep_releasing(std::time::Duration::from_millis(1));
