@@ -1,4 +1,18 @@
 use super::*;
+
+// Bundle properties from a zip entry, capped the same way the other zip
+// entry paths are capped: read at most cap + 1 bytes so a deflate bomb
+// entry is refused instead of expanding without bound.
+fn read_capped_bundle_text(reader: impl std::io::Read, cap: u64) -> Option<String> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    if reader.take(cap + 1).read_to_end(&mut bytes).is_err() || bytes.len() as u64 > cap {
+        return None;
+    }
+
+    String::from_utf8(bytes).ok()
+}
+
 #[cold]
 #[inline(never)]
 pub(super) fn locale_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
@@ -63,10 +77,8 @@ pub(super) fn locale_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Result<
                     }
                     if let Ok(file) = std::fs::File::open(entry) {
                         if let Ok(mut archive) = ::zip::ZipArchive::new(file) {
-                            if let Ok(mut zf) = archive.by_name(&rel_path) {
-                                use std::io::Read;
-                                let mut text = String::new();
-                                if zf.read_to_string(&mut text).is_ok() {
+                            if let Ok(zf) = archive.by_name(&rel_path) {
+                                if let Some(text) = read_capped_bundle_text(zf, crate::vm::MAX_ZIP_ENTRY_BYTES) {
                                     parse_bundle_properties(ctx.vm, &text, &mut prop_fields);
                                 }
                             }
@@ -187,5 +199,22 @@ pub(super) fn jar_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Result<Opt
         }
 
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::read_capped_bundle_text;
+
+    #[test]
+    fn bundle_entry_cap_fires_and_legit_bundle_loads() {
+        let legit = "greeting=hello\nfarewell=bye\n";
+        assert_eq!(read_capped_bundle_text(legit.as_bytes(), 1024).as_deref(), Some(legit));
+        assert_eq!(read_capped_bundle_text(legit.as_bytes(), legit.len() as u64).as_deref(), Some(legit));
+
+        // Expanded entry over the cap is refused, not materialized.
+        let bomb = vec![b'x'; 4096];
+        assert_eq!(read_capped_bundle_text(&bomb[..], 1024), None);
+        assert_eq!(read_capped_bundle_text(&[0xff, 0xfe][..], 1024), None);
     }
 }
