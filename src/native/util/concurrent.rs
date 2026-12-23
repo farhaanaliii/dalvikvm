@@ -658,6 +658,28 @@ fn future_state(vm: &crate::vm::Vm, future_id: u32) -> (bool, bool, u32, u32) {
     }
 }
 
+// One poll step for a waiting caller: interrupt check, then a
+// bounded sleep releasing the interpreter lock. Ok(false) means
+// the deadline passed; the caller decides what timeout means.
+fn poll_wait(ctx: &mut NativeCall, deadline: Option<std::time::Instant>) -> Result<bool, String> {
+    let thread_id = ctx.vm.current_thread_object();
+    if ctx.vm.take_interrupted(thread_id) {
+        return Err("java.lang.InterruptedException".to_string());
+    }
+    let slice = match deadline {
+        Some(deadline) => {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                return Ok(false);
+            }
+            remaining.min(std::time::Duration::from_millis(1))
+        }
+        None => std::time::Duration::from_millis(1),
+    };
+    crate::threading::sleep_releasing(slice);
+    Ok(true)
+}
+
 fn future_get(ctx: &mut NativeCall, timeout: Option<std::time::Duration>) -> Result<u64, String> {
     let future_id = ctx.this();
     let deadline = timeout.map(|duration| std::time::Instant::now() + duration);
@@ -673,21 +695,9 @@ fn future_get(ctx: &mut NativeCall, timeout: Option<std::time::Duration>) -> Res
             return Ok(result as u64);
         }
 
-        let thread_id = ctx.vm.current_thread_object();
-        if ctx.vm.take_interrupted(thread_id) {
-            return Err("java.lang.InterruptedException".to_string());
+        if !poll_wait(ctx, deadline)? {
+            return Err("java.util.concurrent.TimeoutException".to_string());
         }
-        let slice = match deadline {
-            Some(deadline) => {
-                let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-                if remaining.is_zero() {
-                    return Err("java.util.concurrent.TimeoutException".to_string());
-                }
-                remaining.min(std::time::Duration::from_millis(1))
-            }
-            None => std::time::Duration::from_millis(1),
-        };
-        crate::threading::sleep_releasing(slice);
     }
 }
 
@@ -1776,21 +1786,11 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 if !pending {
                     break Err(throw_with_cause(ctx.vm, "Ljava/util/concurrent/ExecutionException;", last_error));
                 }
-                let thread_id = ctx.vm.current_thread_object();
-                if ctx.vm.take_interrupted(thread_id) {
-                    break Err("java.lang.InterruptedException".to_string());
+                match poll_wait(ctx, deadline) {
+                    Ok(true) => {}
+                    Ok(false) => break Err("java.util.concurrent.TimeoutException".to_string()),
+                    Err(e) => break Err(e),
                 }
-                let slice = match deadline {
-                    Some(deadline) => {
-                        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-                        if remaining.is_zero() {
-                            break Err("java.util.concurrent.TimeoutException".to_string());
-                        }
-                        remaining.min(std::time::Duration::from_millis(1))
-                    }
-                    None => std::time::Duration::from_millis(1),
-                };
-                crate::threading::sleep_releasing(slice);
             };
             for &future_id in &future_ids {
                 cancel_future(ctx, future_id, true);
@@ -1886,15 +1886,11 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 if pool.is_terminated() {
                     return Some(ctx.ok_bool(true));
                 }
-                let thread_id = ctx.vm.current_thread_object();
-                if ctx.vm.take_interrupted(thread_id) {
-                    return Some(Err("java.lang.InterruptedException".to_string()));
+                match poll_wait(ctx, Some(deadline)) {
+                    Ok(true) => {}
+                    Ok(false) => return Some(ctx.ok_bool(false)),
+                    Err(e) => return Some(Err(e)),
                 }
-                let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-                if remaining.is_zero() {
-                    return Some(ctx.ok_bool(false));
-                }
-                crate::threading::sleep_releasing(remaining.min(std::time::Duration::from_millis(1)));
             }
         }
 
