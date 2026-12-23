@@ -146,6 +146,17 @@ public class ExecutorGateFixBehavior {
         }
         sharedPool.shutdown();
         System.out.println("chunk sharedArray match=" + topDigest(shared).equals(expected));
+
+        // Busy spin on isDone with no yield, sleep, or block: the
+        // worker only runs if guest preemption accounting counts it.
+        ExecutorService spinPool = Executors.newSingleThreadExecutor();
+        Future<Integer> spinFuture = spinPool.submit((Callable<Integer>) () -> 7);
+        long spins = 0;
+        while (!spinFuture.isDone() && spins < 200_000_000L) {
+            spins++;
+        }
+        System.out.println("spin done=" + spinFuture.isDone() + " value=" + spinFuture.get());
+        spinPool.shutdown();
         System.out.println("done");
     }
 }

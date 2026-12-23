@@ -6,4 +6,5 @@ chunk channel0 match=true
 chunk channel1 match=true
 chunk channel2 match=true
 chunk sharedArray match=true
+spin done=true value=7
 done

@@ -280,6 +280,26 @@ pub fn sleep_releasing(duration: Duration) {
 
 static LIVE_GUEST_THREADS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+// Counts a host thread as a live guest thread for preemption
+// accounting while the guard lives. Pool workers run their own loop
+// instead of run_guest_thread, so without this the checkpoint above
+// sees zero live threads and a busy caller spin-waiting on a future
+// starves the worker forever.
+pub struct LiveGuestThread;
+
+impl LiveGuestThread {
+    pub fn new() -> Self {
+        LIVE_GUEST_THREADS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Self
+    }
+}
+
+impl Drop for LiveGuestThread {
+    fn drop(&mut self) {
+        LIVE_GUEST_THREADS.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 thread_local! {
     static LAST_PREEMPT_CHECK: Cell<Option<Instant>> = const { Cell::new(None) };
     static SLICE_START: Cell<Option<Instant>> = const { Cell::new(None) };
@@ -503,12 +523,11 @@ pub fn join_threads_for_vm(vm_key: usize) {
 // itself may be left inconsistent and must not be reused after a guest
 // panic.
 pub fn run_guest_thread(body: impl FnOnce()) {
-    LIVE_GUEST_THREADS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let _live = LiveGuestThread::new();
     acquire();
     SLICE_START.with(|cell| cell.set(Some(Instant::now())));
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body));
     release_all();
-    LIVE_GUEST_THREADS.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
     set_current_thread(0);
 
     if result.is_err() {

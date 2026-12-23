@@ -260,6 +260,7 @@ fn mark_worker_dead(vm_ptr: usize, thread_id: u32) {
 }
 
 fn worker_loop(vm_ptr: usize, executor_id: u32, pool: std::sync::Arc<crate::vm::ExecutorPool>, thread_id: u32) {
+    let _live = crate::threading::LiveGuestThread::new();
     loop {
         let runnable = {
             let mut inner = pool.inner.lock().unwrap();
