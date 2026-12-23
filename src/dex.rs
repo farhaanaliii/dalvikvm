@@ -578,13 +578,14 @@ pub fn auto_parse_threads() -> usize {
     std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).min(PARALLEL_CLASS_DEFS_AUTO_WORKERS)
 }
 
-fn parse_class_defs(bytes: &[u8], class_defs_off: u32, class_defs_size: u32, strings: &[String], types: &[u32], fields: &[FieldId], methods: &[MethodId], threads: usize, materialized: &AtomicUsize, budget: usize) -> Result<Vec<ClassDef>, String> {
+fn parse_class_defs(bytes: &[u8], class_defs_off: u32, class_defs_size: u32, tables: ClassDefTables<'_>, threads: usize, materialized: &AtomicUsize, budget: usize) -> Result<Vec<ClassDef>, String> {
+    let (strings, types, fields, methods) = tables;
     let count = class_defs_size as usize;
     let workers = threads.max(1).min(count.max(1));
     if count < PARALLEL_CLASS_DEFS_MIN || workers <= 1 {
         return (0..count).map(|i| parse_class_def(bytes, class_defs_off, i, strings, types, fields, methods, materialized, budget)).collect();
     }
-    parse_class_defs_workers(bytes, class_defs_off, count, (strings, types, fields, methods), workers, workers, materialized, budget)
+    parse_class_defs_workers(bytes, class_defs_off, count, tables, workers, workers, materialized, budget)
 }
 
 type ClassDefTables<'a> = (&'a [String], &'a [u32], &'a [FieldId], &'a [MethodId]);
@@ -937,7 +938,7 @@ impl DexFile {
             methods.push(method);
         }
 
-        let class_defs = parse_class_defs(bytes, class_defs_off, class_defs_size, &strings, &types, &fields, &methods, threads, &materialized, budget)?;
+        let class_defs = parse_class_defs(bytes, class_defs_off, class_defs_size, (&strings, &types, &fields, &methods), threads, &materialized, budget)?;
 
         let mut class_map = HashMap::new();
         for (i, def) in class_defs.iter().enumerate() {
@@ -1594,7 +1595,7 @@ mod tests {
     fn thread_count_keeps_order_and_first_error() {
         let (bytes, types) = synthetic_class_defs(600);
         for threads in [1, 2, 4, 64] {
-            let defs = parse_class_defs(&bytes, 0, 600, &[], &types, &[], &[], threads).unwrap();
+            let defs = parse_class_defs(&bytes, 0, 600, (&[], &types, &[], &[]), threads, &AtomicUsize::new(0), usize::MAX).unwrap();
             assert_eq!(defs.len(), 600);
             for (i, def) in defs.iter().enumerate() {
                 assert_eq!(def.class_idx as usize, i, "threads {}", threads);
@@ -1605,7 +1606,7 @@ mod tests {
         bad[10 * 32..10 * 32 + 4].copy_from_slice(&9999u32.to_le_bytes());
         bad[500 * 32..500 * 32 + 4].copy_from_slice(&8888u32.to_le_bytes());
         for threads in [1, 4, 64] {
-            let err = match parse_class_defs(&bad, 0, 600, &[], &types, &[], &[], threads) {
+            let err = match parse_class_defs(&bad, 0, 600, (&[], &types, &[], &[]), threads, &AtomicUsize::new(0), usize::MAX) {
                 Ok(_) => panic!("bad class defs must fail"),
                 Err(err) => err,
             };
