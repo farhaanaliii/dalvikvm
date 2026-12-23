@@ -170,10 +170,9 @@ fn is_dex_list_receiver(vm: &Vm, list_id: u32) -> bool {
     } else {
         std::borrow::Cow::Owned(format!("L{};", class_name.replace('.', "/")))
     };
-    if let Ok(cache) = vm.dex_receiver_cache.try_borrow() {
-        if let Some(&hit) = cache.get(&(class_name, "\0listSort")) {
-            return hit;
-        }
+    if let Ok(cache) = vm.dex_receiver_cache.try_borrow()
+        && let Some(&hit) = cache.get(&(class_name, "\0listSort")) {
+        return hit;
     }
     let hit = vm.dex_files.iter().any(|dex| dex.find_class(descriptor.as_ref()).is_some())
         && matches!(vm.find_method(class_name, crate::vm::METHOD_GET, Some("(I)Ljava/lang/Object;")), Some((_, method, _)) if method.code.is_some())
@@ -277,10 +276,9 @@ fn is_dex_map_receiver(vm: &Vm, map_id: u32) -> bool {
         std::borrow::Cow::Owned(format!("L{};", class_name.replace('.', "/")))
     };
 
-    if let Ok(cache) = vm.dex_receiver_cache.try_borrow() {
-        if let Some(&hit) = cache.get(&(class_name, "\0entrySet")) {
-            return hit;
-        }
+    if let Ok(cache) = vm.dex_receiver_cache.try_borrow()
+        && let Some(&hit) = cache.get(&(class_name, "\0entrySet")) {
+        return hit;
     }
 
     let hit = vm.dex_files.iter().any(|dex| dex.find_class(descriptor.as_ref()).is_some())
@@ -534,10 +532,9 @@ fn has_dex_method(vm: &Vm, id: u32, name: &'static str) -> bool {
         _ => return false,
     };
 
-    if let Ok(cache) = vm.dex_receiver_cache.try_borrow() {
-        if let Some(&hit) = cache.get(&(class_name, name)) {
-            return hit;
-        }
+    if let Ok(cache) = vm.dex_receiver_cache.try_borrow()
+        && let Some(&hit) = cache.get(&(class_name, name)) {
+        return hit;
     }
 
     let hit = vm.find_method(class_name, name, None).is_some();
@@ -599,10 +596,9 @@ fn list_search(vm: &mut Vm, this_id: u32, target_id: u32, reverse: bool) -> Opti
                 return Some(idx as i32);
             }
 
-            if let (Some(hash), Some(candidate_hash)) = (target_hash, vm.heap.string_hash_cached(val)) {
-                if hash != candidate_hash {
-                    continue;
-                }
+            if let (Some(hash), Some(candidate_hash)) = (target_hash, vm.heap.string_hash_cached(val))
+                && hash != candidate_hash {
+                continue;
             }
 
             let matched = match vm.heap.get(val) {
@@ -1193,16 +1189,15 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
                     }
                 }
                 Some(val) => {
-                    if ctx.method == "remove" {
-                        if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                            let size = fields.coll_len();
-                            for i in 1..size {
-                                let next = fields.elem_ref(i).copied().unwrap_or(0);
-                                fields.set_elem(i - 1, next);
-                            }
-                            fields.remove_elem(size - 1);
-                            fields.set_coll_len(size - 1);
+                    if ctx.method == "remove"
+                        && let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                        let size = fields.coll_len();
+                        for i in 1..size {
+                            let next = fields.elem_ref(i).copied().unwrap_or(0);
+                            fields.set_elem(i - 1, next);
                         }
+                        fields.remove_elem(size - 1);
+                        fields.set_coll_len(size - 1);
                     }
                     Some(Ok(Some(val as u64)))
                 }
@@ -2107,10 +2102,9 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
 
             if let Some(DalvikObject::Array { data: ArrayData::Object(elems), .. }) = ctx.vm.heap.get(arr_id).cloned() {
                 for e in elems {
-                    if let Ok(r) = invoke_instance_method(ctx.vm, coll_id, crate::vm::METHOD_ADD, &[e]) {
-                        if r != 0 {
-                            added = true;
-                        }
+                    if let Ok(r) = invoke_instance_method(ctx.vm, coll_id, crate::vm::METHOD_ADD, &[e])
+                        && r != 0 {
+                        added = true;
                     }
                 }
             }
@@ -2417,19 +2411,18 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
                 "complementOf" => {
                     let other = ctx.arg(0);
                     let members = get_collection_items(ctx.vm, other);
-                    if let Some(&first) = members.first() {
-                        if let Some(DalvikObject::Instance { class_name, .. }) = ctx.vm.heap.get(first) {
-                            let class_name = *class_name;
-                            let class_id = ctx.vm.get_or_create_class_object(class_name);
-                            let constants = match enum_constants(ctx.vm, class_id) {
-                            Ok(v) => v,
-                            Err(e) => return Some(Err(e)),
-                        };
+                    if let Some(&first) = members.first()
+                        && let Some(DalvikObject::Instance { class_name, .. }) = ctx.vm.heap.get(first) {
+                        let class_name = *class_name;
+                        let class_id = ctx.vm.get_or_create_class_object(class_name);
+                        let constants = match enum_constants(ctx.vm, class_id) {
+                        Ok(v) => v,
+                        Err(e) => return Some(Err(e)),
+                    };
 
-                        for c in constants {
-                                if !members.contains(&c) {
-                                    elems.push(c);
-                                }
+                    for c in constants {
+                            if !members.contains(&c) {
+                                elems.push(c);
                             }
                         }
                     }
@@ -2665,20 +2658,19 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
                 let coll_id = ctx.arg(1);
                 if coll_id != 0 {
                     let mut items_to_add = get_collection_items(ctx.vm, coll_id);
-                    if items_to_add.is_empty() && !collection_is_backed(ctx.vm, coll_id) {
-                        if let Ok(iter_id) = invoke_instance_method(ctx.vm, coll_id, crate::vm::METHOD_ITERATOR, &[]) {
-                            let iter_id = iter_id as u32;
-                            loop {
-                                match invoke_instance_method(ctx.vm, iter_id, crate::vm::METHOD_HAS_NEXT, &[]) {
-                                    Ok(0) => break,
-                                    Ok(_) => {}
-                                    Err(_) => break,
-                                }
+                    if items_to_add.is_empty() && !collection_is_backed(ctx.vm, coll_id)
+                        && let Ok(iter_id) = invoke_instance_method(ctx.vm, coll_id, crate::vm::METHOD_ITERATOR, &[]) {
+                        let iter_id = iter_id as u32;
+                        loop {
+                            match invoke_instance_method(ctx.vm, iter_id, crate::vm::METHOD_HAS_NEXT, &[]) {
+                                Ok(0) => break,
+                                Ok(_) => {}
+                                Err(_) => break,
+                            }
 
-                                match invoke_instance_method(ctx.vm, iter_id, crate::vm::METHOD_NEXT, &[]) {
-                                    Ok(v) => items_to_add.push(v as u32),
-                                    Err(_) => break,
-                                }
+                            match invoke_instance_method(ctx.vm, iter_id, crate::vm::METHOD_NEXT, &[]) {
+                                Ok(v) => items_to_add.push(v as u32),
+                                Err(_) => break,
                             }
                         }
                     }
@@ -2762,10 +2754,9 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
         ("java/util/ArrayDeque", "element")
         | ("java/util/LinkedList", "element") => {
             let this_id = ctx.this();
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                if fields.coll_len() as u32 > 0 {
-                    return Some(Ok(Some(fields.elem_ref(0).copied().unwrap_or(0) as u64)));
-                }
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id)
+                && fields.coll_len() as u32 > 0 {
+                return Some(Ok(Some(fields.elem_ref(0).copied().unwrap_or(0) as u64)));
             }
 
             Some(Ok(Some(0)))
@@ -3537,10 +3528,9 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
                     return Some(Ok(Some(fields.coll_len() as u64)));
                 }
 
-                if !class_name.starts_with("Ljava/util/") && has_dex_method(ctx.vm, this_id, crate::vm::METHOD_SIZE) {
-                    if let Ok(size) = invoke_instance_method(ctx.vm, this_id, crate::vm::METHOD_SIZE, &[]) {
-                        return Some(Ok(Some(size)));
-                    }
+                if !class_name.starts_with("Ljava/util/") && has_dex_method(ctx.vm, this_id, crate::vm::METHOD_SIZE)
+                    && let Ok(size) = invoke_instance_method(ctx.vm, this_id, crate::vm::METHOD_SIZE, &[]) {
+                    return Some(Ok(Some(size)));
                 }
             }
 
@@ -3677,10 +3667,9 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
         | ("java/util/Deque", "retainAll")
         | ("java/util/Queue", "retainAll")
         | ("java/util/PriorityQueue", "retainAll") => {
-            if !is_empty_collection(ctx.vm, ctx.raw_this()) {
-                if let Some(e) = check_modifiable(ctx) {
-                    return Some(Err(e));
-                }
+            if !is_empty_collection(ctx.vm, ctx.raw_this())
+                && let Some(e) = check_modifiable(ctx) {
+                return Some(Err(e));
             }
 
             let this_id = ctx.this();
@@ -3725,19 +3714,18 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
                 }
             }
 
-            if changed {
-                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                    let old_size = fields.coll_len() as u32 as usize;
-                    for (i, &val) in kept.iter().enumerate() {
-                        fields.set_elem(i, val);
-                    }
-
-                    for i in kept.len()..old_size {
-                        fields.remove_elem(i);
-                    }
-
-                    fields.set_coll_len((kept.len() as u32) as usize);
+            if changed
+                && let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                let old_size = fields.coll_len() as u32 as usize;
+                for (i, &val) in kept.iter().enumerate() {
+                    fields.set_elem(i, val);
                 }
+
+                for i in kept.len()..old_size {
+                    fields.remove_elem(i);
+                }
+
+                fields.set_coll_len((kept.len() as u32) as usize);
             }
 
             if changed {
@@ -3765,10 +3753,9 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
         | ("java/util/Deque", "removeIf")
         | ("java/util/Queue", "removeIf")
         | ("java/util/PriorityQueue", "removeIf") => {
-            if !is_empty_collection(ctx.vm, ctx.raw_this()) {
-                if let Some(e) = check_modifiable(ctx) {
-                    return Some(Err(e));
-                }
+            if !is_empty_collection(ctx.vm, ctx.raw_this())
+                && let Some(e) = check_modifiable(ctx) {
+                return Some(Err(e));
             }
 
             let this_id = ctx.this();
@@ -3820,19 +3807,18 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
                 }
             }
 
-            if changed {
-                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                    let old_size = fields.coll_len() as u32 as usize;
-                    for (i, &val) in kept.iter().enumerate() {
-                        fields.set_elem(i, val);
-                    }
-
-                    for i in kept.len()..old_size {
-                        fields.remove_elem(i);
-                    }
-
-                    fields.set_coll_len((kept.len() as u32) as usize);
+            if changed
+                && let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                let old_size = fields.coll_len() as u32 as usize;
+                for (i, &val) in kept.iter().enumerate() {
+                    fields.set_elem(i, val);
                 }
+
+                for i in kept.len()..old_size {
+                    fields.remove_elem(i);
+                }
+
+                fields.set_coll_len((kept.len() as u32) as usize);
             }
 
             if changed {
@@ -3863,10 +3849,9 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
                     return Some(Ok(Some(if fields.coll_len() == 0 { 1 } else { 0 })));
                 }
 
-                if !class_name.starts_with("Ljava/util/") && has_dex_method(ctx.vm, this_id, crate::vm::METHOD_SIZE) {
-                    if let Ok(size) = invoke_instance_method(ctx.vm, this_id, crate::vm::METHOD_SIZE, &[]) {
-                        return Some(Ok(Some(if size == 0 { 1 } else { 0 })));
-                    }
+                if !class_name.starts_with("Ljava/util/") && has_dex_method(ctx.vm, this_id, crate::vm::METHOD_SIZE)
+                    && let Ok(size) = invoke_instance_method(ctx.vm, this_id, crate::vm::METHOD_SIZE, &[]) {
+                    return Some(Ok(Some(if size == 0 { 1 } else { 0 })));
                 }
             }
 
@@ -3952,14 +3937,13 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
                         }
                     }
 
-                    if items.len() < arr_len {
-                        if let Some(DalvikObject::Array {
-                            data: ArrayData::Object(obj_ids),
-                            ..
-                        }) = ctx.vm.heap.get_mut(arr_id)
-                        {
-                            obj_ids[items.len()] = 0;
-                        }
+                    if items.len() < arr_len
+                        && let Some(DalvikObject::Array {
+                        data: ArrayData::Object(obj_ids),
+                        ..
+                    }) = ctx.vm.heap.get_mut(arr_id)
+                    {
+                        obj_ids[items.len()] = 0;
                     }
 
                     Some(Ok(Some(arr_id as u64)))
@@ -4273,10 +4257,9 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
                                     Ok(entries) => entries,
                                     Err(e) => return Some(Err(e)),
                                 };
-                                if let Some(key) = entries.iter().find(|&&(_, v)| v == removed_val).map(|&(k, _)| k) {
-                                    if let Err(e) = dex_map_remove_entry(ctx.vm, view_map_id, key) {
-                                        return Some(Err(e));
-                                    }
+                                if let Some(key) = entries.iter().find(|&&(_, v)| v == removed_val).map(|&(k, _)| k)
+                                    && let Err(e) = dex_map_remove_entry(ctx.vm, view_map_id, key) {
+                                    return Some(Err(e));
                                 }
                             } else {
                                 let found_key = ctx.vm.heap.map_entries(view_map_id).iter().find(|&&(_, v)| v == removed_val).map(|&(k, _)| k);
@@ -4615,10 +4598,9 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
                 let len = fields.get(crate::vm::FIELD_WORDS_LEN).copied().unwrap_or(0) as usize;
                 for i in 0..len {
-                    if let Some(&word) = fields.get(&format!("word_{}", i)) {
-                        if word != 0 {
-                            return Some(Ok(Some(0)));
-                        }
+                    if let Some(&word) = fields.get(&format!("word_{}", i))
+                        && word != 0 {
+                        return Some(Ok(Some(0)));
                     }
                 }
             }
@@ -4631,11 +4613,10 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
                 let len = fields.get(crate::vm::FIELD_WORDS_LEN).copied().unwrap_or(0) as usize;
                 for i in (0..len).rev() {
-                    if let Some(&word) = fields.get(&format!("word_{}", i)) {
-                        if word != 0 {
-                            let highest_bit = 31 - word.leading_zeros() as usize;
-                            return Some(Ok(Some((i * 32 + highest_bit + 1) as u64)));
-                        }
+                    if let Some(&word) = fields.get(&format!("word_{}", i))
+                        && word != 0 {
+                        let highest_bit = 31 - word.leading_zeros() as usize;
+                        return Some(Ok(Some((i * 32 + highest_bit + 1) as u64)));
                     }
                 }
             }
@@ -5144,10 +5125,9 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
 
             if ctx.args.len() > 2 {
                 let arg2 = ctx.arg(2);
-                if let Some(DalvikObject::Instance { class_name, .. }) = ctx.vm.heap.get(arg2) {
-                    if class_name.contains("Comparator") || class_name.contains("Lambda") {
-                        comp_id = arg2;
-                    }
+                if let Some(DalvikObject::Instance { class_name, .. }) = ctx.vm.heap.get(arg2)
+                    && (class_name.contains("Comparator") || class_name.contains("Lambda")) {
+                    comp_id = arg2;
                 }
             }
 
@@ -6612,20 +6592,18 @@ pub fn enum_constants(vm: &mut Vm, class_id: u32) -> Result<Vec<u32>, String> {
 
     crate::interp::ensure_class_initialized(vm, &class_desc)?;
     let values_id = vm.get_static_field(&class_desc, "$VALUES") as u32;
-    if values_id != 0 {
-        if let Some(DalvikObject::Array { data: crate::vm::ArrayData::Object(items), .. }) = vm.heap.get(values_id) {
-            return Ok(items.iter().copied().filter(|&id| id != 0).collect());
-        }
+    if values_id != 0
+        && let Some(DalvikObject::Array { data: crate::vm::ArrayData::Object(items), .. }) = vm.heap.get(values_id) {
+        return Ok(items.iter().copied().filter(|&id| id != 0).collect());
     }
 
     let mut field_names: Vec<String> = Vec::new();
     for dex in vm.dex_files.iter() {
         if let Some(def) = dex.find_class(&class_desc) {
             for f in def.static_fields.iter() {
-                if let Some((_, fname, ftype)) = dex.get_field(f.field_idx) {
-                    if ftype == class_desc {
-                        field_names.push(fname.to_string());
-                    }
+                if let Some((_, fname, ftype)) = dex.get_field(f.field_idx)
+                    && ftype == class_desc {
+                    field_names.push(fname.to_string());
                 }
             }
 
@@ -6998,10 +6976,9 @@ pub(crate) fn array_list_size<'b>(vm: &mut crate::vm::Vm, _identity: &'b crate::
         return Ok(Some(len as u64));
     }
 
-    if !(state >> 32 & 1 != 0) {
-        if let Some(size) = dex_collection_size(vm, this_id) {
-            return Ok(Some(size));
-        }
+    if !(state >> 32 & 1 != 0)
+        && let Some(size) = dex_collection_size(vm, this_id) {
+        return Ok(Some(size));
     }
 
     Ok(Some(0))
@@ -7274,10 +7251,9 @@ fn map_compute_family(vm: &mut Vm, raw_id: u32, this_id: u32, method: &str, key_
         match method {
             "compute" => Ok(Some(invoke_instance_method(vm, func_id, "apply", &[key_id, existing.unwrap_or(0)])? as u32)),
             "computeIfAbsent" => {
-                if let Some(old) = existing {
-                    if old != 0 {
-                        return Ok(None);
-                    }
+                if let Some(old) = existing
+                    && old != 0 {
+                    return Ok(None);
                 }
                 Ok(Some(invoke_instance_method(vm, func_id, "apply", &[key_id])? as u32))
             }
@@ -7701,13 +7677,11 @@ pub(crate) fn list_clear<'b>(vm: &mut crate::vm::Vm, identity: &'b crate::native
 pub(crate) fn list_remove_first<'b>(vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     check_receiver_unless_exact(vm, state, this_id, DEQUE_RECEIVERS)?;
-    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
-        if let Some(coll) = fields.coll.as_mut() {
-            if !coll.elems.is_empty() {
-                coll.bump_version();
-                return Ok(Some(coll.elems.remove(0) as u64));
-            }
-        }
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id)
+        && let Some(coll) = fields.coll.as_mut()
+        && !coll.elems.is_empty() {
+        coll.bump_version();
+        return Ok(Some(coll.elems.remove(0) as u64));
     }
 
     Ok(Some(0))
@@ -7791,10 +7765,9 @@ pub(crate) fn collection_size<'b>(vm: &mut crate::vm::Vm, identity: &'b crate::n
         return Ok(Some(len as u64));
     }
 
-    if !(state >> 32 & 1 != 0) {
-        if let Some(size) = dex_collection_size(vm, this_id) {
-            return Ok(Some(size));
-        }
+    if !(state >> 32 & 1 != 0)
+        && let Some(size) = dex_collection_size(vm, this_id) {
+        return Ok(Some(size));
     }
 
     if matches!(identity.class, "java/util/Map" | "java/util/Queue" | "java/util/Deque") && is_dex_map_receiver(vm, this_id) {
@@ -7811,10 +7784,9 @@ pub(crate) fn resource_bundle_get_object<'b>(vm: &mut crate::vm::Vm, _identity: 
     let key = vm.heap.get_string(key_id).unwrap_or("").to_string();
     let mut val_id = 0;
 
-    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
-        if let Some(&id) = fields.get(&key) {
-            val_id = id;
-        }
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id)
+        && let Some(&id) = fields.get(&key) {
+        val_id = id;
     }
 
     if val_id == 0 {
