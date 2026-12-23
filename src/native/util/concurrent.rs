@@ -900,10 +900,7 @@ fn phaser_arrive(ctx: &mut NativeCall, id: u32, deregister: bool) -> Result<i32,
     let terminate = if receiver_class(ctx, id) == "java.util.concurrent.Phaser" {
         parties == 0
     } else {
-        match invoke_instance_method(ctx.vm, id, "onAdvance", &[phase as u32, parties as u32]) {
-            Ok(value) => value != 0,
-            Err(e) => return Err(e),
-        }
+        invoke_instance_method(ctx.vm, id, "onAdvance", &[phase as u32, parties as u32])? != 0
     };
     let parent = field_u32(ctx.vm, id, "_phaser_parent");
     if parties == 0 && parent != 0 {
@@ -2096,10 +2093,8 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             set_field(ctx.vm, this_id, "_phaser_phase", 0);
             set_field(ctx.vm, this_id, "_phaser_terminated", 0);
             set_field(ctx.vm, this_id, "_phaser_parent_registered", 0);
-            if parties > 0 {
-                if let Err(e) = phaser_parent_register(ctx, this_id) {
-                    return Some(Err(e));
-                }
+            if parties > 0 && let Err(e) = phaser_parent_register(ctx, this_id) {
+                return Some(Err(e));
             }
             Some(Ok(None))
         }
