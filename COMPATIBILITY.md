@@ -90,7 +90,8 @@ deep where those programs needed it and thin elsewhere:
   stream: update calls process input into bounded state instead of
   buffering the whole message. `java.util.Base64` is covered under
   `java.util` above.
-- `java.util.concurrent`: atomics, CountDownLatch,
+- `java.util.concurrent`: atomics, CountDownLatch, Phaser (parties, arrival, phase
+  advance, deregistration, termination, tiered parents),
   ConcurrentHashMap (including newKeySet views and the Map compute
   family; recursive update from a remapping callback is rejected,
   and compute atomicity holds under the interpreter lock except
