@@ -17,8 +17,9 @@ use crate::vm::{ArrayData, DalvikObject, Vm};
 // sockets still open and a new Vm lands on the same address, the
 // random token is still required to reach the entry.
 static HANDLE_COUNTER: AtomicU64 = AtomicU64::new(1);
-static SOCKETS: LazyLock<Mutex<HashMap<u32, (usize, Arc<Mutex<TcpStream>>)>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
-static LISTENERS: LazyLock<Mutex<HashMap<u32, (usize, Arc<Mutex<TcpListener>>)>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+type HandleTable<T> = LazyLock<Mutex<HashMap<u32, (usize, Arc<Mutex<T>>)>>>;
+static SOCKETS: HandleTable<TcpStream> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static LISTENERS: HandleTable<TcpListener> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 fn next_handle() -> u32 {
     loop {

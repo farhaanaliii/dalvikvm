@@ -113,6 +113,9 @@ impl ArrayData {
 
 }
 
+// Zip stream entry: name, data, method, time millis, comment.
+pub type ZipEntry = (String, Vec<u8>, i32, i64, Option<String>);
+
 #[derive(Debug, Clone)]
 pub enum NativeResource {
     Hasher(String, Vec<u8>),
@@ -122,8 +125,7 @@ pub enum NativeResource {
     Crc32(crc32fast::Hasher),
     Deflater(std::sync::Arc<std::sync::Mutex<flate2::Compress>>),
     Inflater(std::sync::Arc<std::sync::Mutex<flate2::Decompress>>),
-    // Zip stream entries: name, data, method, time millis, comment.
-    ZipArchive(Vec<(String, Vec<u8>, i32, i64, Option<String>)>),
+    ZipArchive(Vec<ZipEntry>),
 }
 
 #[derive(Debug, Clone, Default)]

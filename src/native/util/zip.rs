@@ -112,7 +112,7 @@ fn checksum_update(ctx: &NativeCall, arg: &ChecksumArg, mut update: impl FnMut(&
 // field id on the stream instance; entries buffer in memory and the
 // archive is written whole on finish, which is observably the same
 // bytes a streaming writer produces for STORED and DEFLATED entries.
-fn zip_entries_mut<'a>(ctx: &'a mut NativeCall, stream_id: u32) -> Option<&'a mut Vec<(String, Vec<u8>, i32, i64, Option<String>)>> {
+fn zip_entries_mut<'a>(ctx: &'a mut NativeCall, stream_id: u32) -> Option<&'a mut Vec<crate::vm::ZipEntry>> {
     let archive_id = field_u32(ctx.vm, stream_id, "zipArchive");
     match ctx.vm.heap.get_mut(archive_id) {
         Some(DalvikObject::Native(NativeResource::ZipArchive(entries))) => Some(entries),

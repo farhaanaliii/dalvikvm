@@ -88,7 +88,9 @@ pub(super) fn write_to_stream(vm: &mut Vm, out_id: u32, data: &[u8]) {
     }
 }
 
-pub(super) fn parse_manifest(bytes: &[u8]) -> (Vec<(String, String)>, Vec<(String, Vec<(String, String)>)>) {
+pub(super) type ManifestData = (Vec<(String, String)>, Vec<(String, Vec<(String, String)>)>);
+
+pub(super) fn parse_manifest(bytes: &[u8]) -> ManifestData {
     let s = String::from_utf8_lossy(bytes);
     let mut lines: Vec<String> = Vec::new();
     for raw_line in s.lines() {

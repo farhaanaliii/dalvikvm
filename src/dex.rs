@@ -1234,6 +1234,8 @@ fn parse_annotation_set(
     Ok(list)
 }
 
+type AnnotationMaps = (Vec<EncodedAnnotation>, HashMap<String, Vec<EncodedAnnotation>>, HashMap<u32, Vec<EncodedAnnotation>>);
+
 fn parse_annotations_directory(
     bytes: &[u8],
     offset: usize,
@@ -1242,14 +1244,7 @@ fn parse_annotations_directory(
     fields: &[FieldId],
     materialized: &AtomicUsize,
     budget: usize,
-) -> Result<
-    (
-        Vec<EncodedAnnotation>,
-        HashMap<String, Vec<EncodedAnnotation>>,
-        HashMap<u32, Vec<EncodedAnnotation>>,
-    ),
-    String,
-> {
+) -> Result<AnnotationMaps, String> {
     let mut reader = BinaryReader::at(bytes, offset);
     let class_ann_off = reader.read_u32()? as usize;
     let fields_size = reader.read_u32()? as usize;

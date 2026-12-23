@@ -203,7 +203,8 @@ fn differential_enum_name_ordinal_compare_to() {
 
 #[test]
 fn differential_wrapper_equals_all_eight() {
-    let cases: [(&str, &str, u32, Option<u32>, u32, Option<u32>); 8] = [
+    type WrapperCase = (&'static str, &'static str, u32, Option<u32>, u32, Option<u32>);
+    let cases: [WrapperCase; 8] = [
         ("java/lang/Boolean", "Ljava/lang/Boolean;", 1, None, 0, None),
         ("java/lang/Byte", "Ljava/lang/Byte;", 250, None, 251, None),
         ("java/lang/Character", "Ljava/lang/Character;", 97, None, 98, None),
