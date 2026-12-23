@@ -1,0 +1,151 @@
+import java.io.File;
+import java.io.RandomAccessFile;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+
+// Gate-fix regressions for executor pools. Chunked digest sections
+// mirror the signing content-digest shape: fixed pool, one Callable
+// per chunk, per-task MessageDigest, results assembled in submission
+// order and compared against the same computation inline.
+public class ExecutorGateFixBehavior {
+    static final int CHUNK = 256 * 1024;
+    static final int CHUNKS = 32;
+
+    static byte[] data() {
+        byte[] data = new byte[CHUNK * CHUNKS];
+        long x = 0x2545F4914F6CDD1DL;
+        for (int i = 0; i < data.length; i++) {
+            x = x * 6364136223846793005L + 1442695040888963407L;
+            data[i] = (byte) (x >>> 33);
+        }
+        return data;
+    }
+
+    static byte[] chunkDigest(byte[] data, int index) throws Exception {
+        MessageDigest md = MessageDigest.getInstance("SHA-256");
+        md.update((byte) 0xa5);
+        md.update((byte) CHUNK);
+        md.update((byte) (CHUNK >>> 8));
+        md.update((byte) (CHUNK >>> 16));
+        md.update((byte) (CHUNK >>> 24));
+        md.update(ByteBuffer.wrap(data, index * CHUNK, CHUNK).slice());
+        return md.digest();
+    }
+
+    static String hex(byte[] bytes) {
+        StringBuilder sb = new StringBuilder();
+        for (byte b : bytes) {
+            sb.append(String.format("%02x", b));
+        }
+        return sb.toString();
+    }
+
+    static String topDigest(byte[][] digests) throws Exception {
+        MessageDigest md = MessageDigest.getInstance("SHA-256");
+        md.update((byte) 0x5a);
+        md.update((byte) digests.length);
+        for (byte[] digest : digests) {
+            md.update(digest);
+        }
+        return hex(md.digest());
+    }
+
+    public static void main(String[] args) throws Exception {
+        byte[] data = data();
+        byte[][] inline = new byte[CHUNKS][];
+        for (int i = 0; i < CHUNKS; i++) {
+            inline[i] = chunkDigest(data, i);
+        }
+        String expected = topDigest(inline);
+        System.out.println("chunk inline=" + expected);
+
+        for (int round = 0; round < 3; round++) {
+            ExecutorService pool = Executors.newFixedThreadPool(4);
+            List<Callable<byte[]>> tasks = new ArrayList<>();
+            for (int i = 0; i < CHUNKS; i++) {
+                final int index = i;
+                tasks.add(() -> chunkDigest(data, index));
+            }
+            List<Future<byte[]>> futures = pool.invokeAll(tasks);
+            byte[][] digests = new byte[CHUNKS][];
+            for (int i = 0; i < CHUNKS; i++) {
+                digests[i] = futures.get(i).get();
+            }
+            pool.shutdown();
+            System.out.println("chunk invokeAll" + round + " match=" + topDigest(digests).equals(expected));
+        }
+
+        File tmp = File.createTempFile("chunkdigest", ".bin");
+        try (RandomAccessFile raf = new RandomAccessFile(tmp, "rw")) {
+            raf.write(data);
+        }
+        for (int round = 0; round < 3; round++) {
+            final FileChannel channel = new RandomAccessFile(tmp, "r").getChannel();
+            ExecutorService pool = Executors.newFixedThreadPool(4);
+            List<Callable<byte[]>> tasks = new ArrayList<>();
+            for (int i = 0; i < CHUNKS; i++) {
+                final int index = i;
+                tasks.add(() -> {
+                    ByteBuffer buf = ByteBuffer.allocate(CHUNK);
+                    long pos = (long) index * CHUNK;
+                    while (buf.hasRemaining()) {
+                        int read = channel.read(buf, pos + buf.position());
+                        if (read < 0) {
+                            break;
+                        }
+                    }
+                    buf.flip();
+                    MessageDigest md = MessageDigest.getInstance("SHA-256");
+                    md.update((byte) 0xa5);
+                    md.update((byte) CHUNK);
+                    md.update((byte) (CHUNK >>> 8));
+                    md.update((byte) (CHUNK >>> 16));
+                    md.update((byte) (CHUNK >>> 24));
+                    md.update(buf);
+                    return md.digest();
+                });
+            }
+            List<Future<byte[]>> futures = pool.invokeAll(tasks);
+            byte[][] digests = new byte[CHUNKS][];
+            for (int i = 0; i < CHUNKS; i++) {
+                digests[i] = futures.get(i).get();
+            }
+            pool.shutdown();
+            channel.close();
+            System.out.println("chunk channel" + round + " match=" + topDigest(digests).equals(expected));
+        }
+        tmp.delete();
+
+        byte[][] shared = new byte[CHUNKS][];
+        ExecutorService sharedPool = Executors.newFixedThreadPool(4);
+        List<Future<?>> sharedFutures = new ArrayList<>();
+        MessageDigest prototype = MessageDigest.getInstance("SHA-256");
+        for (int i = 0; i < CHUNKS; i++) {
+            final int index = i;
+            sharedFutures.add(sharedPool.submit(() -> {
+                MessageDigest md = (MessageDigest) prototype.clone();
+                md.update((byte) 0xa5);
+                md.update((byte) CHUNK);
+                md.update((byte) (CHUNK >>> 8));
+                md.update((byte) (CHUNK >>> 16));
+                md.update((byte) (CHUNK >>> 24));
+                md.update(ByteBuffer.wrap(data, index * CHUNK, CHUNK).slice());
+                shared[index] = md.digest();
+                return null;
+            }));
+        }
+        for (Future<?> future : sharedFutures) {
+            future.get();
+        }
+        sharedPool.shutdown();
+        System.out.println("chunk sharedArray match=" + topDigest(shared).equals(expected));
+        System.out.println("done");
+    }
+}

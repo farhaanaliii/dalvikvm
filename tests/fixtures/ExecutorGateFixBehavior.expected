@@ -1,0 +1,9 @@
+chunk inline=ca5a80c88102c2ee4facbc07bc47e74b2db1d6c96408f7d7d77f38d8b78419eb
+chunk invokeAll0 match=true
+chunk invokeAll1 match=true
+chunk invokeAll2 match=true
+chunk channel0 match=true
+chunk channel1 match=true
+chunk channel2 match=true
+chunk sharedArray match=true
+done

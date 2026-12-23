@@ -504,6 +504,11 @@ fn executor_pool_behavior() {
 }
 
 #[test]
+fn executor_gate_fix_behavior() {
+    check("ExecutorGateFixBehavior");
+}
+
+#[test]
 fn lock_dispatch_behavior() {
     check("LockDispatchBehavior");
 }
