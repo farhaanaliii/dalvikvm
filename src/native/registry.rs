@@ -164,6 +164,7 @@ static NATIVE_CLASSES: &[NativeClass] = &[
     NativeClass { name: "java/util/jar/JarEntry", parents: &["java/util/zip/ZipEntry"], hash: registry_hash("java/util/jar/JarEntry") },
     NativeClass { name: "java/util/zip/GZIPOutputStream", parents: &["java/util/zip/DeflaterOutputStream"], hash: registry_hash("java/util/zip/GZIPOutputStream") },
     NativeClass { name: "java/util/concurrent/ThreadPoolExecutor$AbortPolicy", parents: &["java/lang/Object", "java/util/concurrent/RejectedExecutionHandler"], hash: registry_hash("java/util/concurrent/ThreadPoolExecutor$AbortPolicy") },
+    NativeClass { name: "java/util/concurrent/ThreadPoolExecutor$Worker", parents: &["java/lang/Object", "java/lang/Runnable"], hash: registry_hash("java/util/concurrent/ThreadPoolExecutor$Worker") },
     NativeClass { name: "java/nio/DoubleBuffer", parents: &["java/nio/Buffer", "java/lang/Comparable"], hash: registry_hash("java/nio/DoubleBuffer") },
     NativeClass { name: "java/util/concurrent/ScheduledFuture", parents: &["java/util/concurrent/Delayed", "java/util/concurrent/Future"], hash: registry_hash("java/util/concurrent/ScheduledFuture") },
     NativeClass { name: "org/w3c/dom/NamedNodeMap", parents: &[], hash: registry_hash("org/w3c/dom/NamedNodeMap") },

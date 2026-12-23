@@ -12,6 +12,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionHandler;
+import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -238,6 +239,31 @@ public class ExecutorGateFixBehavior {
         handledRelease.countDown();
         handled.shutdown();
         System.out.println("handlerRoot await=" + handled.awaitTermination(5, TimeUnit.SECONDS));
+
+        // ThreadFactory decides worker name and daemon flag.
+        ThreadFactory daemonFactory = runnable -> {
+            Thread thread = new Thread(runnable, "gate-worker");
+            thread.setDaemon(true);
+            return thread;
+        };
+        ExecutorService factoryPool = Executors.newSingleThreadExecutor(daemonFactory);
+        String factoryInfo = factoryPool.submit((Callable<String>) () -> {
+            Thread current = Thread.currentThread();
+            return current.getName() + " daemon=" + current.isDaemon();
+        }).get();
+        System.out.println("factory " + factoryInfo);
+        factoryPool.shutdown();
+        System.out.println("factory await=" + factoryPool.awaitTermination(5, TimeUnit.SECONDS));
+
+        ThreadPoolExecutor factoryTpe = new ThreadPoolExecutor(1, 1, 60L, TimeUnit.SECONDS,
+            new ArrayBlockingQueue<Runnable>(1), daemonFactory);
+        String factoryTpeInfo = factoryTpe.submit((Callable<String>) () -> {
+            Thread current = Thread.currentThread();
+            return current.getName() + " daemon=" + current.isDaemon();
+        }).get();
+        System.out.println("factoryTpe " + factoryTpeInfo);
+        factoryTpe.shutdown();
+        System.out.println("factoryTpe await=" + factoryTpe.awaitTermination(5, TimeUnit.SECONDS));
         System.out.println("done");
     }
 }

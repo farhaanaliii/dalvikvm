@@ -171,6 +171,7 @@ pub(crate) struct ExecutorPoolInner {
     pub(crate) common: bool,
     pub(crate) daemon: bool,
     pub(crate) handler: ObjectId,
+    pub(crate) factory: ObjectId,
     pub(crate) next_seq: u64,
     pub(crate) next_worker: u64,
 }
@@ -181,7 +182,7 @@ pub(crate) struct ExecutorPool {
 }
 
 impl ExecutorPool {
-    pub(crate) fn new(core: usize, max: usize, queue_capacity: usize, keep_alive: std::time::Duration, daemon: bool, common: bool, handler: ObjectId) -> Arc<Self> {
+    pub(crate) fn new(core: usize, max: usize, queue_capacity: usize, keep_alive: std::time::Duration, daemon: bool, common: bool, handler: ObjectId, factory: ObjectId) -> Arc<Self> {
         Arc::new(Self {
             inner: std::sync::Mutex::new(ExecutorPoolInner {
                 core,
@@ -197,6 +198,7 @@ impl ExecutorPool {
                 common,
                 daemon,
                 handler,
+                factory,
                 next_seq: 0,
                 next_worker: 0,
             }),
@@ -231,6 +233,9 @@ impl ExecutorPool {
         ids.extend(inner.worker_threads.iter().copied());
         if inner.handler != 0 {
             ids.push(inner.handler);
+        }
+        if inner.factory != 0 {
+            ids.push(inner.factory);
         }
         ids
     }

@@ -101,14 +101,35 @@ fn pool_for(ctx: &NativeCall) -> Option<std::sync::Arc<crate::vm::ExecutorPool>>
 }
 
 #[allow(clippy::too_many_arguments)]
-fn create_pool(ctx: &mut NativeCall, executor_id: u32, core: usize, max: usize, queue_capacity: usize, keep_alive: std::time::Duration, daemon: bool, common: bool, handler: u32) -> std::sync::Arc<crate::vm::ExecutorPool> {
+fn create_pool(ctx: &mut NativeCall, executor_id: u32, core: usize, max: usize, queue_capacity: usize, keep_alive: std::time::Duration, daemon: bool, common: bool, handler: u32, factory: u32) -> std::sync::Arc<crate::vm::ExecutorPool> {
     if let Some(pool) = ctx.vm.executor_pools.get(&executor_id) {
         return std::sync::Arc::clone(pool);
     }
 
-    let pool = crate::vm::ExecutorPool::new(core, max, queue_capacity, keep_alive, daemon, common, handler);
+    let pool = crate::vm::ExecutorPool::new(core, max, queue_capacity, keep_alive, daemon, common, handler, factory);
     ctx.vm.executor_pools.insert(executor_id, std::sync::Arc::clone(&pool));
     pool
+}
+
+// ThreadPoolExecutor and ScheduledThreadPoolExecutor constructors
+// share the trailing shape: an optional ThreadFactory slot followed
+// by an optional RejectedExecutionHandler slot, or the handler alone
+// in the factory slot when the signature has no factory. Null in any
+// present slot is a NullPointerException, as in the JDK.
+fn ctor_factory_handler(ctx: &NativeCall, slot: usize) -> Result<(u32, u32), String> {
+    let has_factory = ctx.sig.is_some_and(|sig| sig.contains("ThreadFactory"));
+    if ctx.args.len() > slot && ctx.arg(slot) == 0 {
+        return Err("java.lang.NullPointerException".to_string());
+    }
+
+    let factory = if has_factory && ctx.args.len() > slot { ctx.arg(slot) } else { 0 };
+    let handler_index = if has_factory { slot + 1 } else { slot };
+    let handler = if ctx.args.len() > handler_index { ctx.arg(handler_index) } else { 0 };
+    if ctx.args.len() > handler_index && handler == 0 {
+        return Err("java.lang.NullPointerException".to_string());
+    }
+
+    Ok((factory, handler))
 }
 
 fn ensure_pool(ctx: &mut NativeCall) -> Option<std::sync::Arc<crate::vm::ExecutorPool>> {
@@ -123,7 +144,7 @@ fn ensure_pool(ctx: &mut NativeCall) -> Option<std::sync::Arc<crate::vm::Executo
 
     let daemon = clean == "java/util/concurrent/ForkJoinPool";
     let this_id = ctx.this();
-    Some(create_pool(ctx, this_id, 1, 1, usize::MAX, std::time::Duration::ZERO, daemon, false, 0))
+    Some(create_pool(ctx, this_id, 1, 1, usize::MAX, std::time::Duration::ZERO, daemon, false, 0, 0))
 }
 
 fn make_future_task(vm: &mut crate::vm::Vm, task_id: u32, is_callable: bool, preset_result: Option<u32>) -> u32 {
@@ -199,23 +220,64 @@ fn throw_with_cause(vm: &mut crate::vm::Vm, class_desc: &str, cause_id: u32) -> 
 }
 
 fn spawn_worker(vm: &mut crate::vm::Vm, executor_id: u32, pool: &std::sync::Arc<crate::vm::ExecutorPool>) -> Result<(), String> {
-    let (daemon, worker_no) = {
+    let (pool_daemon, worker_no, factory) = {
         let mut inner = pool.inner.lock().unwrap();
         inner.next_worker += 1;
-        (inner.daemon, inner.next_worker)
+        (inner.daemon, inner.next_worker, inner.factory)
     };
-    let name_id = vm.heap.alloc_string_owned(format!("pool-{}-thread-{}", executor_id, worker_no));
-    let mut fields = crate::hash::InternalMap::default();
-    fields.insert(crate::vm::FIELD_NAME.to_string(), name_id);
-    fields.insert("started".to_string(), 1);
-    fields.insert(crate::vm::FIELD_ALIVE.to_string(), 1);
-    fields.insert("interrupted".to_string(), 0);
-    fields.insert("priority".to_string(), 5);
-    fields.insert("daemon".to_string(), if daemon { 1 } else { 0 });
-    let thread_id = vm.heap.alloc(DalvikObject::Instance {
-        class_name: crate::vm::intern_class_name("Ljava/lang/Thread;"),
-        fields: fields.into(),
-    });
+    // A guest ThreadFactory decides the worker Thread object, its
+    // name, daemon flag, and priority included: a daemon-factory
+    // pool must not hang CLI exit. The factory receives a Worker
+    // runnable like the JDK and returns the Thread to run it on; a
+    // null return fails the spawn visibly instead of silently
+    // substituting a default thread.
+    let (thread_id, daemon) = if factory != 0 {
+        let worker_id = vm.heap.alloc(DalvikObject::Instance {
+            class_name: crate::vm::intern_class_name("Ljava/util/concurrent/ThreadPoolExecutor$Worker;"),
+            fields: crate::hash::InternalMap::default().into(),
+        });
+        vm.pin_root(worker_id);
+        let created = invoke_instance_method(vm, factory, "newThread", &[worker_id]);
+        vm.unpin_root(worker_id);
+        let thread_id = match created {
+            Ok(id) if id != 0 => id as u32,
+            Ok(_) => {
+                let mut inner = pool.inner.lock().unwrap();
+                inner.workers = inner.workers.saturating_sub(1);
+                drop(inner);
+                pool.ready.notify_all();
+                return Err("java.lang.NullPointerException: ThreadFactory returned null".to_string());
+            }
+            Err(e) => {
+                let mut inner = pool.inner.lock().unwrap();
+                inner.workers = inner.workers.saturating_sub(1);
+                drop(inner);
+                pool.ready.notify_all();
+                return Err(e);
+            }
+        };
+        let daemon = field_u32(vm, thread_id, "daemon") != 0;
+        if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(thread_id) {
+            fields.insert("started".to_string(), 1);
+            fields.insert(crate::vm::FIELD_ALIVE.to_string(), 1);
+            fields.insert("interrupted".to_string(), 0);
+        }
+        (thread_id, daemon)
+    } else {
+        let name_id = vm.heap.alloc_string_owned(format!("pool-{}-thread-{}", executor_id, worker_no));
+        let mut fields = crate::hash::InternalMap::default();
+        fields.insert(crate::vm::FIELD_NAME.to_string(), name_id);
+        fields.insert("started".to_string(), 1);
+        fields.insert(crate::vm::FIELD_ALIVE.to_string(), 1);
+        fields.insert("interrupted".to_string(), 0);
+        fields.insert("priority".to_string(), 5);
+        fields.insert("daemon".to_string(), if pool_daemon { 1 } else { 0 });
+        let thread_id = vm.heap.alloc(DalvikObject::Instance {
+            class_name: crate::vm::intern_class_name("Ljava/lang/Thread;"),
+            fields: fields.into(),
+        });
+        (thread_id, pool_daemon)
+    };
     vm.pin_root(thread_id);
     let vm_ptr = vm as *mut crate::vm::Vm as usize;
     let worker_pool = std::sync::Arc::clone(pool);
@@ -940,6 +1002,15 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 "newSingleThreadScheduledExecutor" => (1, 1, usize::MAX, std::time::Duration::ZERO, false, "Ljava/util/concurrent/ScheduledThreadPoolExecutor;"),
                 _ => (1, 1, usize::MAX, std::time::Duration::ZERO, false, "Ljava/util/concurrent/ExecutorService;"),
             };
+            let factory = if ctx.sig.is_some_and(|sig| sig.contains("ThreadFactory")) {
+                let factory = ctx.arg(if explicit { 1 } else { 0 });
+                if factory == 0 {
+                    return Some(Err("java.lang.NullPointerException".to_string()));
+                }
+                factory
+            } else {
+                0
+            };
             let mut fields = crate::hash::InternalMap::default();
             if class_name.contains("ForkJoinPool") {
                 fields.insert("_parallelism".to_string(), core as u32);
@@ -948,7 +1019,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 class_name: crate::vm::intern_class_name(class_name),
                 fields: fields.into(),
             });
-            create_pool(ctx, id, core, max, queue_capacity, keep_alive, daemon, false, 0);
+            create_pool(ctx, id, core, max, queue_capacity, keep_alive, daemon, false, 0, factory);
             Some(Ok(Some(id as u64)))
         }
 
@@ -967,14 +1038,10 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             if queue_id == 0 {
                 return Some(Err("java.lang.NullPointerException".to_string()));
             }
-            let handler_index = if ctx.sig.is_some_and(|sig| sig.contains("ThreadFactory")) { 8 } else { 7 };
-            if ctx.args.len() > 7 && ctx.arg(7) == 0 {
-                return Some(Err("java.lang.NullPointerException".to_string()));
-            }
-            let handler = if ctx.args.len() > handler_index { ctx.arg(handler_index) } else { 0 };
-            if ctx.args.len() > handler_index && handler == 0 {
-                return Some(Err("java.lang.NullPointerException".to_string()));
-            }
+            let (factory, handler) = match ctor_factory_handler(ctx, 7) {
+                Ok(pair) => pair,
+                Err(e) => return Some(Err(e)),
+            };
             let queue_class = match ctx.vm.heap.get(queue_id) {
                 Some(DalvikObject::Instance { class_name, .. }) => super::super::common::clean_class_name(class_name).to_string(),
                 _ => String::new(),
@@ -988,7 +1055,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 usize::MAX
             };
             let this_id = ctx.this();
-            create_pool(ctx, this_id, core as usize, max as usize, queue_capacity, keep_alive, false, false, handler);
+            create_pool(ctx, this_id, core as usize, max as usize, queue_capacity, keep_alive, false, false, handler, factory);
             Some(Ok(None))
         }
 
@@ -997,16 +1064,12 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             if core < 0 {
                 return Some(Err("java.lang.IllegalArgumentException".to_string()));
             }
-            let handler_index = if ctx.sig.is_some_and(|sig| sig.contains("ThreadFactory")) { 3 } else { 2 };
-            if ctx.args.len() > 2 && ctx.arg(2) == 0 {
-                return Some(Err("java.lang.NullPointerException".to_string()));
-            }
-            let handler = if ctx.args.len() > handler_index { ctx.arg(handler_index) } else { 0 };
-            if ctx.args.len() > handler_index && handler == 0 {
-                return Some(Err("java.lang.NullPointerException".to_string()));
-            }
+            let (factory, handler) = match ctor_factory_handler(ctx, 2) {
+                Ok(pair) => pair,
+                Err(e) => return Some(Err(e)),
+            };
             let this_id = ctx.this();
-            create_pool(ctx, this_id, (core as usize).max(1), (core as usize).max(1), usize::MAX, std::time::Duration::ZERO, false, false, handler);
+            create_pool(ctx, this_id, (core as usize).max(1), (core as usize).max(1), usize::MAX, std::time::Duration::ZERO, false, false, handler, factory);
             Some(Ok(None))
         }
 
@@ -1935,7 +1998,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 class_name: crate::vm::intern_class_name("Ljava/util/concurrent/ForkJoinPool;"),
                 fields: fields.into(),
             });
-            create_pool(ctx, id, parallelism, parallelism, usize::MAX, std::time::Duration::ZERO, true, true, 0);
+            create_pool(ctx, id, parallelism, parallelism, usize::MAX, std::time::Duration::ZERO, true, true, 0, 0);
             ctx.vm.set_static_field("Ljava/util/concurrent/ForkJoinPool;", "commonPool", id as u64);
             Some(Ok(Some(id as u64)))
         }
@@ -1964,7 +2027,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             };
             let this_id = ctx.this();
             set_field(ctx.vm, this_id, "_parallelism", parallelism as u32);
-            create_pool(ctx, this_id, parallelism, parallelism, usize::MAX, std::time::Duration::ZERO, true, false, 0);
+            create_pool(ctx, this_id, parallelism, parallelism, usize::MAX, std::time::Duration::ZERO, true, false, 0, 0);
             Some(Ok(None))
         }
 
