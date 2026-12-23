@@ -579,16 +579,21 @@ pub fn auto_parse_threads() -> usize {
 }
 
 fn parse_class_defs(bytes: &[u8], class_defs_off: u32, class_defs_size: u32, tables: ClassDefTables<'_>, threads: usize, materialized: &AtomicUsize, budget: usize) -> Result<Vec<ClassDef>, String> {
-    let (strings, types, fields, methods) = tables;
     let count = class_defs_size as usize;
     let workers = threads.max(1).min(count.max(1));
     if count < PARALLEL_CLASS_DEFS_MIN || workers <= 1 {
-        return (0..count).map(|i| parse_class_def(bytes, class_defs_off, i, strings, types, fields, methods, materialized, budget)).collect();
+        return (0..count).map(|i| parse_class_def(bytes, class_defs_off, i, tables, materialized, budget)).collect();
     }
-    parse_class_defs_workers(bytes, class_defs_off, count, tables, workers, workers, materialized, budget)
+    parse_class_defs_workers(bytes, class_defs_off, count, tables, ClassDefWorkers { workers, spawn_budget: workers }, materialized, budget)
 }
 
 type ClassDefTables<'a> = (&'a [String], &'a [u32], &'a [FieldId], &'a [MethodId]);
+
+#[derive(Clone, Copy)]
+struct ClassDefWorkers {
+    workers: usize,
+    spawn_budget: usize,
+}
 type StrideResults = Vec<Option<Result<ClassDef, String>>>;
 
 // spawn_budget caps how many worker spawns are attempted; strides
@@ -596,11 +601,11 @@ type StrideResults = Vec<Option<Result<ClassDef, String>>>;
 // production caller passes the full worker count, tests pass less
 // to pin the spawn-failure fallback deterministically, since a real
 // OS refusal cannot be forced inside the test process.
-fn parse_class_defs_workers(bytes: &[u8], class_defs_off: u32, count: usize, tables: ClassDefTables<'_>, workers: usize, spawn_budget: usize, materialized: &AtomicUsize, budget: usize) -> Result<Vec<ClassDef>, String> {
-    let (strings, types, fields, methods) = tables;
+fn parse_class_defs_workers(bytes: &[u8], class_defs_off: u32, count: usize, tables: ClassDefTables<'_>, plan: ClassDefWorkers, materialized: &AtomicUsize, budget: usize) -> Result<Vec<ClassDef>, String> {
+    let ClassDefWorkers { workers, spawn_budget } = plan;
     let parse_stride = |worker: usize| {
         (worker..count).step_by(workers)
-            .map(|i| Some(parse_class_def(bytes, class_defs_off, i, strings, types, fields, methods, materialized, budget)))
+            .map(|i| Some(parse_class_def(bytes, class_defs_off, i, tables, materialized, budget)))
             .collect::<StrideResults>()
     };
 
@@ -630,7 +635,8 @@ fn parse_class_defs_workers(bytes: &[u8], class_defs_off: u32, count: usize, tab
     (0..count).map(|i| slots[i % workers][i / workers].take().expect("class def result slot filled by its worker")).collect()
 }
 
-fn parse_class_def(bytes: &[u8], class_defs_off: u32, i: usize, strings: &[String], types: &[u32], fields: &[FieldId], methods: &[MethodId], materialized: &AtomicUsize, budget: usize) -> Result<ClassDef, String> {
+fn parse_class_def(bytes: &[u8], class_defs_off: u32, i: usize, tables: ClassDefTables<'_>, materialized: &AtomicUsize, budget: usize) -> Result<ClassDef, String> {
+    let (strings, types, fields, methods) = tables;
     let offset_pos = class_defs_off as usize + i * 32;
     let mut def_reader = BinaryReader::at(bytes, offset_pos);
     let class_idx = def_reader.read_u32()?;
@@ -1567,7 +1573,7 @@ mod tests {
         // them at budget zero. Order and first error must not change.
         let (bytes, types) = synthetic_class_defs(600);
         for spawn_budget in [0, 1, 3] {
-            let defs = parse_class_defs_workers(&bytes, 0, 600, (&[], &types, &[], &[]), 4, spawn_budget, &AtomicUsize::new(0), usize::MAX).unwrap();
+            let defs = parse_class_defs_workers(&bytes, 0, 600, (&[], &types, &[], &[]), ClassDefWorkers { workers: 4, spawn_budget }, &AtomicUsize::new(0), usize::MAX).unwrap();
             assert_eq!(defs.len(), 600);
             for (i, def) in defs.iter().enumerate() {
                 assert_eq!(def.class_idx as usize, i, "spawn_budget {}", spawn_budget);
@@ -1578,7 +1584,7 @@ mod tests {
         bad[10 * 32..10 * 32 + 4].copy_from_slice(&9999u32.to_le_bytes());
         bad[500 * 32..500 * 32 + 4].copy_from_slice(&8888u32.to_le_bytes());
         for spawn_budget in [0, 1] {
-            let err = match parse_class_defs_workers(&bad, 0, 600, (&[], &types, &[], &[]), 4, spawn_budget, &AtomicUsize::new(0), usize::MAX) {
+            let err = match parse_class_defs_workers(&bad, 0, 600, (&[], &types, &[], &[]), ClassDefWorkers { workers: 4, spawn_budget }, &AtomicUsize::new(0), usize::MAX) {
                 Ok(_) => panic!("bad class defs must fail"),
                 Err(err) => err,
             };
