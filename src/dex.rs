@@ -566,6 +566,9 @@ pub struct DexFile {
 // assignment for balance, then merge in class index order. The
 // first error by class index wins, exactly as the sequential loop
 // reported it. Small dex files stay sequential and spawn nothing.
+// If the OS refuses a worker spawn under resource pressure, that
+// worker stride parses sequentially on the calling thread instead
+// of panicking; order, first error, and output are unchanged.
 const PARALLEL_CLASS_DEFS_MIN: usize = 512;
 const PARALLEL_CLASS_DEFS_MAX_WORKERS: usize = 4;
 
@@ -575,20 +578,46 @@ fn parse_class_defs(bytes: &[u8], class_defs_off: u32, class_defs_size: u32, str
     if count < PARALLEL_CLASS_DEFS_MIN || workers <= 1 {
         return (0..count).map(|i| parse_class_def(bytes, class_defs_off, i, strings, types, fields, methods, materialized, budget)).collect();
     }
+    parse_class_defs_workers(bytes, class_defs_off, count, (strings, types, fields, methods), workers, workers, materialized, budget)
+}
 
-    let mut slots: Vec<Vec<Option<Result<ClassDef, String>>>> = std::thread::scope(|scope| {
-        let handles: Vec<_> = (0..workers).map(|worker| {
-            scope.spawn(move || {
-                (worker..count).step_by(workers)
-                    .map(|i| Some(parse_class_def(bytes, class_defs_off, i, strings, types, fields, methods, materialized, budget)))
-                    .collect::<Vec<_>>()
-            })
-        }).collect();
+type ClassDefTables<'a> = (&'a [String], &'a [u32], &'a [FieldId], &'a [MethodId]);
+type StrideResults = Vec<Option<Result<ClassDef, String>>>;
 
-        handles.into_iter().map(|handle| match handle.join() {
-            Ok(results) => results,
-            Err(payload) => std::panic::resume_unwind(payload),
-        }).collect()
+// spawn_budget caps how many worker spawns are attempted; strides
+// beyond it take the same sequential path as a refused spawn. The
+// production caller passes the full worker count, tests pass less
+// to pin the spawn-failure fallback deterministically, since a real
+// OS refusal cannot be forced inside the test process.
+fn parse_class_defs_workers(bytes: &[u8], class_defs_off: u32, count: usize, tables: ClassDefTables<'_>, workers: usize, spawn_budget: usize, materialized: &AtomicUsize, budget: usize) -> Result<Vec<ClassDef>, String> {
+    let (strings, types, fields, methods) = tables;
+    let parse_stride = |worker: usize| {
+        (worker..count).step_by(workers)
+            .map(|i| Some(parse_class_def(bytes, class_defs_off, i, strings, types, fields, methods, materialized, budget)))
+            .collect::<StrideResults>()
+    };
+
+    let mut slots: Vec<StrideResults> = std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        let mut done: Vec<Option<StrideResults>> = (0..workers).map(|_| None).collect();
+        for (worker, slot) in done.iter_mut().enumerate() {
+            let spawned = if worker < spawn_budget {
+                std::thread::Builder::new().spawn_scoped(scope, move || parse_stride(worker)).ok()
+            } else {
+                None
+            };
+            match spawned {
+                Some(handle) => handles.push((worker, handle)),
+                None => *slot = Some(parse_stride(worker)),
+            }
+        }
+        for (worker, handle) in handles {
+            done[worker] = Some(match handle.join() {
+                Ok(results) => results,
+                Err(payload) => std::panic::resume_unwind(payload),
+            });
+        }
+        done.into_iter().map(|slot| slot.expect("class def stride filled by worker or fallback")).collect()
     });
 
     (0..count).map(|i| slots[i % workers][i / workers].take().expect("class def result slot filled by its worker")).collect()
@@ -1499,5 +1528,47 @@ fn parse_encoded_value(
         0x1e => Ok(AnnotationValue::Null),
         0x1f => Ok(AnnotationValue::Boolean(val_arg != 0)),
         _ => Err(format!("DEX encoded value has unknown type {:#04x}", val_type)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn synthetic_class_defs(count: usize) -> (Vec<u8>, Vec<u32>) {
+        let mut bytes = vec![0u8; count * 32];
+        for i in 0..count {
+            let def = i * 32;
+            bytes[def..def + 4].copy_from_slice(&(i as u32).to_le_bytes());
+            bytes[def + 8..def + 12].copy_from_slice(&NO_INDEX.to_le_bytes());
+            bytes[def + 16..def + 20].copy_from_slice(&NO_INDEX.to_le_bytes());
+        }
+        (bytes, (0..count as u32).collect())
+    }
+
+    #[test]
+    fn spawn_failure_fallback_keeps_order_and_first_error() {
+        // spawn_budget below the worker count forces the refused-spawn
+        // sequential path for the remaining strides, including all of
+        // them at budget zero. Order and first error must not change.
+        let (bytes, types) = synthetic_class_defs(600);
+        for spawn_budget in [0, 1, 3] {
+            let defs = parse_class_defs_workers(&bytes, 0, 600, (&[], &types, &[], &[]), 4, spawn_budget, &AtomicUsize::new(0), usize::MAX).unwrap();
+            assert_eq!(defs.len(), 600);
+            for (i, def) in defs.iter().enumerate() {
+                assert_eq!(def.class_idx as usize, i, "spawn_budget {}", spawn_budget);
+            }
+        }
+
+        let mut bad = bytes;
+        bad[10 * 32..10 * 32 + 4].copy_from_slice(&9999u32.to_le_bytes());
+        bad[500 * 32..500 * 32 + 4].copy_from_slice(&8888u32.to_le_bytes());
+        for spawn_budget in [0, 1] {
+            let err = match parse_class_defs_workers(&bad, 0, 600, (&[], &types, &[], &[]), 4, spawn_budget, &AtomicUsize::new(0), usize::MAX) {
+                Ok(_) => panic!("bad class defs must fail"),
+                Err(err) => err,
+            };
+            assert!(err.contains("class_idx 9999"), "spawn_budget {}: {}", spawn_budget, err);
+        }
     }
 }
