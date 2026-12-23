@@ -258,6 +258,10 @@ impl CollState {
         }
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
     pub(crate) fn bump_version(&mut self) {
         self.version = self.version.wrapping_add(1);
         self.prefix_version = self.prefix_version.wrapping_add(1);
@@ -1514,6 +1518,12 @@ fn intern_wrapped_id(prefix: u8, body: &str, suffix: Option<u8>, dots_to_slashes
         buf[total - 1] = suffix;
     }
     intern_class_id(std::str::from_utf8(&buf[..total]).unwrap())
+}
+
+impl Default for Heap {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Heap {

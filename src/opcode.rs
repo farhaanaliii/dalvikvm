@@ -1111,6 +1111,12 @@ impl<T> BakedCell<T> {
     }
 }
 
+impl<T> Default for BakedCell<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl<T> std::fmt::Debug for BakedCell<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("BakedCell").finish()
@@ -1331,6 +1337,12 @@ impl FieldSlotCell {
         if epoch != 0 {
             self.packed.store(((epoch as u64) << 32) | slot as u64, std::sync::atomic::Ordering::Relaxed);
         }
+    }
+}
+
+impl Default for FieldSlotCell {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

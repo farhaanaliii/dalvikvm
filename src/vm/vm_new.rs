@@ -1,4 +1,11 @@
 use super::*;
+
+impl Default for Vm {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Vm {
     pub fn new() -> Self {
         let mut props = HashMap::new();
