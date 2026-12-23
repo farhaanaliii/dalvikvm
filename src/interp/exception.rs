@@ -89,18 +89,16 @@ pub(super) fn find_catch_handler(
 ) -> Option<usize> {
     let pc_u32 = pc as u32;
     for try_item in &code.tries {
-        if pc_u32 >= try_item.start_addr && pc_u32 < try_item.start_addr + (try_item.insn_count as u32) {
-            if let Some(handler) = code.handlers.iter().find(|h| h.offset == try_item.handler_off) {
-                for &(type_idx, addr) in &handler.pairs {
-                    if let Some(type_name) = dex.get_type_name(type_idx) {
-                        if is_type_compatible(vm, ex_class, type_name) || is_exception_subclass(ex_class, type_name) {
-                            return Some(addr as usize);
-                        }
-                    }
-                }
-                if let Some(addr) = handler.catch_all_addr {
+        if pc_u32 >= try_item.start_addr && pc_u32 < try_item.start_addr + (try_item.insn_count as u32)
+            && let Some(handler) = code.handlers.iter().find(|h| h.offset == try_item.handler_off) {
+            for &(type_idx, addr) in &handler.pairs {
+                if let Some(type_name) = dex.get_type_name(type_idx)
+                    && (is_type_compatible(vm, ex_class, type_name) || is_exception_subclass(ex_class, type_name)) {
                     return Some(addr as usize);
                 }
+            }
+            if let Some(addr) = handler.catch_all_addr {
+                return Some(addr as usize);
             }
         }
     }
@@ -337,10 +335,9 @@ pub(super) fn hierarchy_reaches_object(vm: &Vm, actual: &str) -> bool {
 
         for dex in &vm.dex_files {
             if let Some(def) = dex.find_class(&curr) {
-                if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff {
-                    if let Some(super_name) = dex.get_type_name(def.superclass_idx) {
-                        queue.push_back(super_name.to_string());
-                    }
+                if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff
+                    && let Some(super_name) = dex.get_type_name(def.superclass_idx) {
+                    queue.push_back(super_name.to_string());
                 }
 
                 for &iface_idx in &def.interfaces {
@@ -388,12 +385,11 @@ pub(crate) fn is_type_compatible(vm: &Vm, actual: &str, target: &str) -> bool {
 
         (sample(actual) ^ sample(target).rotate_left(31)).wrapping_mul(0xbf58476d1ce4e5b9)
     };
-    if let Ok(cache) = vm.type_compat_cache.try_borrow() {
-        if let Some(entries) = cache.get(&key_hash) {
-            for entry in entries {
-                if entry.0 == actual && entry.1 == target {
-                    return entry.2;
-                }
+    if let Ok(cache) = vm.type_compat_cache.try_borrow()
+        && let Some(entries) = cache.get(&key_hash) {
+        for entry in entries {
+            if entry.0 == actual && entry.1 == target {
+                return entry.2;
             }
         }
     }
@@ -413,44 +409,37 @@ pub(super) fn is_type_compatible_uncached(vm: &Vm, actual: &str, target: &str) -
         return true;
     }
 
-    if a_clean == "java.lang.String" {
-        if matches!(t_clean.as_str(), "java.lang.CharSequence" | "java.lang.Comparable" | "java.io.Serializable") {
-            return true;
-        }
+    if a_clean == "java.lang.String"
+        && matches!(t_clean.as_str(), "java.lang.CharSequence" | "java.lang.Comparable" | "java.io.Serializable") {
+        return true;
     }
-    if a_clean.ends_with("List") || a_clean.contains("ArrayList") {
-        if matches!(t_clean.as_str(), "java.util.List" | "java.util.Collection" | "java.lang.Iterable") {
-            return true;
-        }
+    if (a_clean.ends_with("List") || a_clean.contains("ArrayList"))
+        && matches!(t_clean.as_str(), "java.util.List" | "java.util.Collection" | "java.lang.Iterable") {
+        return true;
     }
-    if a_clean.ends_with("Set") || a_clean.contains("HashSet") {
-        if matches!(t_clean.as_str(), "java.util.Set" | "java.util.Collection" | "java.lang.Iterable") {
-            return true;
-        }
+    if (a_clean.ends_with("Set") || a_clean.contains("HashSet"))
+        && matches!(t_clean.as_str(), "java.util.Set" | "java.util.Collection" | "java.lang.Iterable") {
+        return true;
     }
-    if a_clean.ends_with("Map") || a_clean.contains("HashMap") {
-        if t_clean == "java.util.Map" {
-            return true;
-        }
+    if (a_clean.ends_with("Map") || a_clean.contains("HashMap"))
+        && t_clean == "java.util.Map" {
+        return true;
     }
 
     // Crypto interface hierarchy
-    if a_clean.contains("RSAPrivateKey") || a_clean.contains("PrivateKey") {
-        if matches!(t_clean.as_str(),
-            "java.security.PrivateKey" | "java.security.Key" | "java.security.interfaces.RSAPrivateKey") {
-            return true;
-        }
+    if (a_clean.contains("RSAPrivateKey") || a_clean.contains("PrivateKey"))
+        && matches!(t_clean.as_str(),
+        "java.security.PrivateKey" | "java.security.Key" | "java.security.interfaces.RSAPrivateKey") {
+        return true;
     }
-    if a_clean.contains("X509Certificate") || a_clean.contains("Certificate") {
-        if matches!(t_clean.as_str(),
-            "java.security.cert.Certificate" | "java.security.cert.X509Certificate") {
-            return true;
-        }
+    if (a_clean.contains("X509Certificate") || a_clean.contains("Certificate"))
+        && matches!(t_clean.as_str(),
+        "java.security.cert.Certificate" | "java.security.cert.X509Certificate") {
+        return true;
     }
-    if a_clean == "java.lang.reflect.ParameterizedType" {
-        if matches!(t_clean.as_str(), "java.lang.reflect.Type" | "java.lang.reflect.ParameterizedType") {
-            return true;
-        }
+    if a_clean == "java.lang.reflect.ParameterizedType"
+        && matches!(t_clean.as_str(), "java.lang.reflect.Type" | "java.lang.reflect.ParameterizedType") {
+        return true;
     }
 
     if is_exception_subclass(actual, target) {
@@ -472,14 +461,13 @@ pub(super) fn is_type_compatible_uncached(vm: &Vm, actual: &str, target: &str) -
 
         for dex in &vm.dex_files {
             if let Some(def) = dex.find_class(&curr) {
-                if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff {
-                    if let Some(super_name) = dex.get_type_name(def.superclass_idx) {
-                        if super_name == target_desc {
-                            return true;
-                        }
-                        if super_name != "Ljava/lang/Object;" {
-                            queue.push_back(super_name.to_string());
-                        }
+                if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff
+                    && let Some(super_name) = dex.get_type_name(def.superclass_idx) {
+                    if super_name == target_desc {
+                        return true;
+                    }
+                    if super_name != "Ljava/lang/Object;" {
+                        queue.push_back(super_name.to_string());
                     }
                 }
 

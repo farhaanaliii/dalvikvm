@@ -89,13 +89,12 @@ pub(super) fn execute_callback_target(vm: &mut Vm, target: &'static crate::vm::C
                     vm.profiler.tiny_reject[tiny.bucket as usize] += 1;
                 }
 
-                if tiny.supported {
-                    if let Some(res) = run_tiny_plan(vm, dex, code, pre_ref, tiny, cached_class, method_name, proto, CallArgs::contiguous(full_args)) {
-                        if vm.profiling {
-                            vm.profiler.tiny_inline_hits += 1;
-                        }
-                        return Some(res.inspect(|v| vm.return_val = *v));
+                if tiny.supported
+                    && let Some(res) = run_tiny_plan(vm, dex, code, pre_ref, tiny, cached_class, method_name, proto, CallArgs::contiguous(full_args)) {
+                    if vm.profiling {
+                        vm.profiler.tiny_inline_hits += 1;
                     }
+                    return Some(res.inspect(|v| vm.return_val = *v));
                 }
 
                 Some(execute_method_nested(vm, dex, cached_class, method_name, proto, code, CallArgs::contiguous(full_args), pre_ref, *layout))
@@ -202,24 +201,23 @@ pub(crate) fn invoke_instance_method_sig_vm_error(
 
     let receiver_word = vm.heap.receiver_word(this_id);
     let early_class_id = receiver_word as u32;
-    if early_class_id != 0 && receiver_word >> 32 & 1 == 0 {
-        if let Some(target) = callback_lookup(vm, early_class_id, method_name, signature) {
-            let mut buf = [0u32; 16];
-            let mut vec;
-            let full_args: &[u32] = if args.len() < 16 {
-                buf[0] = this_id;
-                buf[1..=args.len()].copy_from_slice(args);
-                &buf[..=args.len()]
-            } else {
-                vec = Vec::with_capacity(args.len() + 1);
-                vec.push(this_id);
-                vec.extend_from_slice(args);
-                &vec
-            };
+    if early_class_id != 0 && receiver_word >> 32 & 1 == 0
+        && let Some(target) = callback_lookup(vm, early_class_id, method_name, signature) {
+        let mut buf = [0u32; 16];
+        let mut vec;
+        let full_args: &[u32] = if args.len() < 16 {
+            buf[0] = this_id;
+            buf[1..=args.len()].copy_from_slice(args);
+            &buf[..=args.len()]
+        } else {
+            vec = Vec::with_capacity(args.len() + 1);
+            vec.push(this_id);
+            vec.extend_from_slice(args);
+            &vec
+        };
 
-            if let Some(res) = execute_callback_target(vm, target, method_name, signature, args.len(), full_args) {
-                return res;
-            }
+        if let Some(res) = execute_callback_target(vm, target, method_name, signature, args.len(), full_args) {
+            return res;
         }
     }
 
@@ -303,12 +301,10 @@ pub(crate) fn invoke_instance_method_sig_vm_error(
     };
 
     let callback_class_id = vm.heap.class_id(this_id);
-    if callback_class_id != 0 {
-        if let Some(target) = callback_lookup(vm, callback_class_id, method_name, signature) {
-            if let Some(res) = execute_callback_target(vm, target, method_name, signature, args.len(), full_args) {
-                return res;
-            }
-        }
+    if callback_class_id != 0
+        && let Some(target) = callback_lookup(vm, callback_class_id, method_name, signature)
+        && let Some(res) = execute_callback_target(vm, target, method_name, signature, args.len(), full_args) {
+        return res;
     }
 
     match vm.resolve_method_target(class_name, class_name, method_name, signature, Some(false)) {
@@ -371,35 +367,31 @@ pub(crate) fn invoke_instance_method_sig_vm_error(
         for (di, dex) in vm.dex_files.iter().enumerate() {
             if let Some(def) = dex.find_class(cname) {
                 for m in def.direct_methods.iter().chain(def.virtual_methods.iter()) {
-                    if let Some((_, name, proto)) = dex.get_method(m.method_idx) {
-                        if name == method_name {
-                            name_matches += 1;
+                    if let Some((_, name, proto)) = dex.get_method(m.method_idx)
+                        && name == method_name {
+                        name_matches += 1;
 
-                            let matches = match signature {
-                                Some(sig) => dex.get_proto_signature(proto) == Some(sig),
-                                None => {
-                                    let param_slots = proto.parameters.iter().map(|&t| match dex.get_type_name(t as u32) { Some("J") | Some("D") => 2, _ => 1 }).sum::<usize>();
-                                    param_slots + 1 == expected_arity
-                                }
-                            };
-
-                            if matches {
-                                if let Some(code) = m.code.clone() {
-                                    found = Some((di, cname, proto.clone(), code));
-                                    break;
-                                }
+                        let matches = match signature {
+                            Some(sig) => dex.get_proto_signature(proto) == Some(sig),
+                            None => {
+                                let param_slots = proto.parameters.iter().map(|&t| match dex.get_type_name(t as u32) { Some("J") | Some("D") => 2, _ => 1 }).sum::<usize>();
+                                param_slots + 1 == expected_arity
                             }
+                        };
+
+                        if matches
+                            && let Some(code) = m.code.clone() {
+                            found = Some((di, cname, proto.clone(), code));
+                            break;
                         }
                     }
                 }
 
                 if found.is_some() { break; }
-                if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff {
-                    if let Some(sname) = dex.get_type_name(def.superclass_idx) {
-                        if sname != "Ljava/lang/Object;" {
-                            next_super = Some(crate::vm::intern_class_name(sname));
-                        }
-                    }
+                if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff
+                    && let Some(sname) = dex.get_type_name(def.superclass_idx)
+                    && sname != "Ljava/lang/Object;" {
+                    next_super = Some(crate::vm::intern_class_name(sname));
                 }
 
                 break;
