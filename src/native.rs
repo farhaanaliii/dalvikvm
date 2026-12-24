@@ -9,6 +9,7 @@ pub mod nio;
 pub mod registry;
 pub mod security;
 pub mod text;
+pub mod time;
 pub mod util;
 pub mod xml;
 
@@ -102,6 +103,12 @@ fn text_body<'b>(vm: &mut Vm, identity: &'b NativeIdentity<'b>, args: &'b [u32],
     (text::invoke(call)).unwrap_or_else(|| Err(UNIMPLEMENTED.to_string()))
 }
 
+fn time_body<'b>(vm: &mut Vm, identity: &'b NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
+    let mut call_owned = NativeCall::with_state(vm, identity, args, state);
+    let call = &mut call_owned;
+    (time::invoke(call)).unwrap_or_else(|| Err(UNIMPLEMENTED.to_string()))
+}
+
 fn math_body<'b>(vm: &mut Vm, identity: &'b NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
     let mut call_owned = NativeCall::with_state(vm, identity, args, state);
     let call = &mut call_owned;
@@ -138,8 +145,10 @@ fn package_body(clean_class: &str) -> NativeBodyFn {
             Some(b'i') if rest.starts_with("io/") => io_body,
             Some(b'n') if rest.starts_with("nio/") => nio_body,
             Some(b's') if rest.starts_with("security/") => security_body,
+            Some(b's') if clean_class == "java/sql/Date" => time_body,
             Some(b'n') if rest.starts_with("net/") => net_body,
             Some(b't') if rest.starts_with("text/") => text_body,
+            Some(b't') if rest.starts_with("time/") => time_body,
             Some(b'm') if rest.starts_with("math/") => math_body,
             _ => unimplemented_body,
         };

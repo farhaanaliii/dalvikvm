@@ -76,6 +76,16 @@ deep where those programs needed it and thin elsewhere:
   `Iterable.forEach` interleaves iterator and consumer calls like
   the JDK, including self-returning cursor iterators.
 - `java.math`: BigInteger, BigDecimal, MathContext.
+- `java.time`: LocalDate, LocalTime, LocalDateTime, ZonedDateTime,
+  OffsetDateTime, Instant, Duration, Period, ZoneId and ZoneOffset
+  (UTC, fixed offsets, and named IANA zones through the tz database,
+  including DST gap and overlap resolution), Year, YearMonth,
+  MonthDay, DayOfWeek, Month, ChronoUnit and ChronoField,
+  TemporalAdjusters, ISO WeekFields, and DateTimeFormatter patterns
+  plus ISO parsing with STRICT, SMART, and LENIENT resolution.
+  `java.sql.Date` valueOf and toLocalDate are covered. Clock,
+  OffsetTime, zone rules transitions, and non-English formatter
+  locales are not implemented.
 - `java.text`: date, number, message, and choice formatting.
 - `java.io` and `java.nio`: files, streams, readers and writers,
   buffers with correct byte order on views, charset encode/decode,

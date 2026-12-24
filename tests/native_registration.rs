@@ -124,7 +124,7 @@ fn package_prefix_boundaries() {
 
 #[test]
 fn native_class_table_matches_registration() {
-    for class in ["java/lang/Object", "java/util/HashMap", "java/io/File", "java/nio/ByteBuffer", "java/security/Provider", "java/net/URL", "java/math/BigDecimal", "javax/crypto/Cipher", "android/util/Log", "sun/net/www/protocol/http/HttpURLConnection"] {
+    for class in ["java/lang/Object", "java/util/HashMap", "java/io/File", "java/nio/ByteBuffer", "java/security/Provider", "java/net/URL", "java/math/BigDecimal", "java/time/LocalDate", "java/sql/Date", "javax/crypto/Cipher", "android/util/Log", "sun/net/www/protocol/http/HttpURLConnection"] {
         assert!(is_native_class(class), "{}", class);
         assert_ne!(body_id(class), body_id("com/example/Main"), "{}", class);
     }
@@ -135,7 +135,7 @@ fn native_class_table_matches_registration() {
     // Known gap, pinned honestly: these prefixes count as native
     // classes but resolve to the unimplemented body, so any native
     // added under them is unreachable until registration grows.
-    for class in ["java/sql/DriverManager", "java/time/LocalDate", "sun/misc/Unsafe", "com/sun/management/OperatingSystemMXBean"] {
+    for class in ["java/sql/DriverManager", "sun/misc/Unsafe", "com/sun/management/OperatingSystemMXBean"] {
         assert!(is_native_class(class), "{}", class);
         assert_eq!(body_id(class), body_id("com/example/Main"), "{} is native but unregistered", class);
     }

@@ -642,3 +642,8 @@ fn file_not_found_behavior() {
 fn hash_set_dedupe_behavior() {
     check("HashSetDedupeBehavior");
 }
+
+#[test]
+fn dates_behavior() {
+    check("DatesBehavior");
+}

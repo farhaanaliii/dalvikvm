@@ -2143,7 +2143,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                         Some(ctx.ok_val(id as u64))
                     }
 
-                    Err(e) => Some(Err(e)),
+                    Err(_) => Some(Err(format!("java.text.ParseException: Unparseable date: \"{}\"", text))),
                 };
             }
             if rcv_class.contains("DecimalFormat") || class == "java/text/NumberFormat" || class == "java/text/DecimalFormat" {

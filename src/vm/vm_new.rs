@@ -145,6 +145,11 @@ impl Vm {
             ("Ljava/security/cert/PKIXRevocationChecker$Option;", &["ONLY_END_ENTITY", "PREFER_CRLS", "NO_FALLBACK", "SOFT_FAIL"]),
             ("Ljava/lang/Thread$State;", &["NEW", "RUNNABLE", "BLOCKED", "WAITING", "TIMED_WAITING", "TERMINATED"]),
             ("Ljava/util/concurrent/TimeUnit;", &["NANOSECONDS", "MICROSECONDS", "MILLISECONDS", "SECONDS", "MINUTES", "HOURS", "DAYS"]),
+            ("Ljava/time/DayOfWeek;", &["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"]),
+            ("Ljava/time/Month;", &["JANUARY", "FEBRUARY", "MARCH", "APRIL", "MAY", "JUNE", "JULY", "AUGUST", "SEPTEMBER", "OCTOBER", "NOVEMBER", "DECEMBER"]),
+            ("Ljava/time/temporal/ChronoUnit;", &["NANOS", "MICROS", "MILLIS", "SECONDS", "MINUTES", "HOURS", "HALF_DAYS", "DAYS", "WEEKS", "MONTHS", "YEARS", "DECADES", "CENTURIES", "MILLENNIA", "ERAS", "FOREVER"]),
+            ("Ljava/time/temporal/ChronoField;", &["NANO_OF_SECOND", "NANO_OF_DAY", "MICRO_OF_SECOND", "MICRO_OF_DAY", "MILLI_OF_SECOND", "MILLI_OF_DAY", "SECOND_OF_MINUTE", "SECOND_OF_DAY", "MINUTE_OF_HOUR", "MINUTE_OF_DAY", "HOUR_OF_AMPM", "CLOCK_HOUR_OF_AMPM", "HOUR_OF_DAY", "CLOCK_HOUR_OF_DAY", "AMPM_OF_DAY", "DAY_OF_WEEK", "ALIGNED_DAY_OF_WEEK_IN_MONTH", "ALIGNED_DAY_OF_WEEK_IN_YEAR", "DAY_OF_MONTH", "DAY_OF_YEAR", "EPOCH_DAY", "ALIGNED_WEEK_OF_MONTH", "ALIGNED_WEEK_OF_YEAR", "MONTH_OF_YEAR", "PROLEPTIC_MONTH", "YEAR_OF_ERA", "YEAR", "ERA", "INSTANT_SECONDS", "OFFSET_SECONDS"]),
+            ("Ljava/time/format/ResolverStyle;", &["STRICT", "SMART", "LENIENT"]),
             ("Ljava/util/logging/Level;", &["OFF", "SEVERE", "WARNING", "INFO", "CONFIG", "FINE", "FINER", "FINEST", "ALL"]),
             ("Ljavax/lang/model/SourceVersion;", &["RELEASE_0", "RELEASE_1", "RELEASE_2", "RELEASE_3", "RELEASE_4", "RELEASE_5", "RELEASE_6", "RELEASE_7", "RELEASE_8", "RELEASE_9", "RELEASE_10", "RELEASE_11", "RELEASE_12", "RELEASE_13", "RELEASE_14", "RELEASE_15", "RELEASE_16", "RELEASE_17"]),
         ];
@@ -259,6 +264,68 @@ impl Vm {
                 fields: fields.into(),
             });
             set_static("Ljava/util/Locale;", field, id as u64);
+        }
+
+        // java.time constants. Field names match the time natives:
+        // date and time components, epoch seconds low/high, offset
+        // seconds, formatter kind and resolver ordinal.
+        {
+            let date = |y: i32, m: u32, d: u32| vec![("year", y as u32), ("month", m), ("day", d)];
+            let time = |h: u32, mi: u32, sec: u32, nano: u32| vec![("hour", h), ("minute", mi), ("second", sec), ("nano", nano)];
+            let mut max_dt = date(999999999, 12, 31);
+            max_dt.extend(time(23, 59, 59, 999999999));
+            let mut min_dt = date(-999999999, 1, 1);
+            min_dt.extend(time(0, 0, 0, 0));
+            let secs = |sec: i64, nano: u32| vec![("seconds_low", sec as u32), ("seconds_high", (sec >> 32) as u32), ("nano", nano)];
+            let constants: Vec<(&str, &str, Vec<(&str, u32)>)> = vec![
+                ("Ljava/time/LocalDate;", "MAX", date(999999999, 12, 31)),
+                ("Ljava/time/LocalDate;", "MIN", date(-999999999, 1, 1)),
+                ("Ljava/time/LocalDate;", "EPOCH", date(1970, 1, 1)),
+                ("Ljava/time/LocalTime;", "MAX", time(23, 59, 59, 999999999)),
+                ("Ljava/time/LocalTime;", "MIN", time(0, 0, 0, 0)),
+                ("Ljava/time/LocalTime;", "MIDNIGHT", time(0, 0, 0, 0)),
+                ("Ljava/time/LocalTime;", "NOON", time(12, 0, 0, 0)),
+                ("Ljava/time/LocalDateTime;", "MAX", max_dt),
+                ("Ljava/time/LocalDateTime;", "MIN", min_dt),
+                ("Ljava/time/Instant;", "MAX", secs(31556889864403199, 999999999)),
+                ("Ljava/time/Instant;", "MIN", secs(-31557014167219200, 0)),
+                ("Ljava/time/Instant;", "EPOCH", secs(0, 0)),
+                ("Ljava/time/Duration;", "ZERO", secs(0, 0)),
+                ("Ljava/time/Period;", "ZERO", vec![("years", 0), ("months", 0), ("days", 0)]),
+                ("Ljava/time/temporal/WeekFields;", "ISO", vec![("first_dow", 1), ("min_days", 4)]),
+                ("Ljava/time/temporal/WeekFields;", "SUNDAY_START", vec![("first_dow", 7), ("min_days", 1)]),
+            ];
+            for (class, field, fields) in constants {
+                let mut map = crate::hash::InternalMap::default();
+                for (name, value) in fields {
+                    map.insert(name.to_string(), value);
+                }
+
+                let id = heap.alloc(DalvikObject::Instance { class_name: crate::vm::intern_class_name(class), fields: map.into() });
+                set_static(class, field, id as u64);
+            }
+
+            for (field, offset) in [("UTC", 0i32), ("MIN", -64800), ("MAX", 64800)] {
+                let mut map = crate::hash::InternalMap::default();
+                map.insert("offset".to_string(), offset as u32);
+                map.insert("zone_id".to_string(), heap.alloc_string(if offset == 0 { "Z" } else if offset < 0 { "-18:00" } else { "+18:00" }));
+                let id = heap.alloc(DalvikObject::Instance { class_name: crate::vm::intern_class_name("Ljava/time/ZoneOffset;"), fields: map.into() });
+                set_static("Ljava/time/ZoneOffset;", field, id as u64);
+            }
+
+            // Formatter kinds match the time natives; ISO formatters
+            // resolve STRICT like the JDK, pattern formatters SMART.
+            for (field, kind) in [("ISO_LOCAL_DATE", 1u32), ("ISO_LOCAL_TIME", 2), ("ISO_LOCAL_DATE_TIME", 3), ("ISO_INSTANT", 4), ("ISO_OFFSET_DATE_TIME", 5), ("ISO_ZONED_DATE_TIME", 6), ("ISO_DATE", 7), ("ISO_TIME", 8), ("ISO_DATE_TIME", 9), ("BASIC_ISO_DATE", 10), ("ISO_ORDINAL_DATE", 11), ("ISO_WEEK_DATE", 12), ("RFC_1123_DATE_TIME", 13)] {
+                let mut map = crate::hash::InternalMap::default();
+                map.insert(FIELD_PATTERN.to_string(), heap.alloc_string(""));
+                map.insert("resolver".to_string(), 0);
+                map.insert("kind".to_string(), kind);
+                let id = heap.alloc(DalvikObject::Instance { class_name: crate::vm::intern_class_name("Ljava/time/format/DateTimeFormatter;"), fields: map.into() });
+                set_static("Ljava/time/format/DateTimeFormatter;", field, id as u64);
+            }
+
+            set_static("Ljava/time/Year;", "MAX_VALUE", 999999999);
+            set_static("Ljava/time/Year;", "MIN_VALUE", (-999999999i32) as u32 as u64);
         }
 
         for (class, field, name) in [

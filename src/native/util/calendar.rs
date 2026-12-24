@@ -139,7 +139,7 @@ pub(super) fn cal_store_millis(vm: &mut Vm, id: u32, ms: i64) {
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(id) {
         fields.insert(crate::vm::FIELD_TIME_LOW.to_string(), ms as u32);
         fields.insert(crate::vm::FIELD_TIME_HIGH.to_string(), (ms >> 32) as u32);
-        let stale: Vec<&'static str> = fields.keys().filter(|k| k.starts_with("field_")).collect();
+        let stale: Vec<&'static str> = fields.keys().filter(|k| k.starts_with("field_") || k.starts_with("raw_")).collect();
 
         for k in stale {
             fields.remove(k);
@@ -192,6 +192,84 @@ pub(crate) fn iana_offsets_at(id: &str, ms: i64) -> Option<(i32, i32)> {
     iana_offsets_for(tz, ms)
 }
 
+// Offset in seconds for a zone id at an epoch second. Fixed ids
+// (UTC, GMT, Z, GMT+05:00) resolve without the tz database; named
+// ids go through chrono-tz, the same source Calendar DST uses.
+pub(crate) fn zone_offset_seconds(id: &str, epoch_sec: i64) -> Option<i32> {
+    match id {
+        "UTC" | "UT" | "GMT" | "Z" | "Etc/UTC" | "Etc/GMT" | "Greenwich" => return Some(0),
+        _ => {}
+    }
+
+    for prefix in ["UTC", "GMT", "UT"] {
+        if let Some(rest) = id.strip_prefix(prefix) && (rest.starts_with('+') || rest.starts_with('-')) {
+            return parse_offset_seconds(rest);
+        }
+    }
+
+    if id.starts_with('+') || id.starts_with('-') {
+        return parse_offset_seconds(id);
+    }
+
+    let ms = epoch_sec.checked_mul(1000)?;
+    let (raw, dst) = iana_offsets_at(id, ms)?;
+    Some((raw + dst) / 1000)
+}
+
+pub(crate) fn parse_offset_seconds(text: &str) -> Option<i32> {
+    let (sign, rest) = if let Some(r) = text.strip_prefix('+') {
+        (1i32, r)
+    } else if let Some(r) = text.strip_prefix('-') {
+        (-1i32, r)
+    } else {
+        return None;
+    };
+    let parts: Vec<&str> = rest.split(':').collect();
+    let (h, m, sec) = match parts.len() {
+        1 if rest.len() <= 2 => (rest.parse::<i32>().ok()?, 0, 0),
+        1 if rest.len() == 4 => (rest[..2].parse::<i32>().ok()?, rest[2..].parse::<i32>().ok()?, 0),
+        1 if rest.len() == 6 => (rest[..2].parse::<i32>().ok()?, rest[2..4].parse::<i32>().ok()?, rest[4..].parse::<i32>().ok()?),
+        2 => (parts[0].parse::<i32>().ok()?, parts[1].parse::<i32>().ok()?, 0),
+        3 => (parts[0].parse::<i32>().ok()?, parts[1].parse::<i32>().ok()?, parts[2].parse::<i32>().ok()?),
+        _ => return None,
+    };
+
+    if !(0..=18).contains(&h) || !(0..=59).contains(&m) || !(0..=59).contains(&sec) {
+        return None;
+    }
+
+    let total = sign * (h * 3600 + m * 60 + sec);
+    if total.abs() > 18 * 3600 { None } else { Some(total) }
+}
+
+// Resolve a local date-time (as epoch seconds ignoring offset) in a
+// zone to (epoch second, offset seconds). Overlap picks the earlier
+// offset for java.time and the later (standard) offset for Calendar
+// when prefer_earlier is false. A gap shifts the local time forward
+// by the gap length, matching both JDK families.
+pub(crate) fn zone_local_to_epoch(id: &str, local_sec: i64, prefer_earlier: bool) -> Option<(i64, i32)> {
+    let mut offsets: Vec<i32> = Vec::new();
+    for sample in [local_sec - 172800, local_sec, local_sec + 172800] {
+        if let Some(off) = zone_offset_seconds(id, sample) && !offsets.contains(&off) {
+            offsets.push(off);
+        }
+    }
+
+    let mut valid: Vec<i32> = offsets.iter().copied().filter(|off| zone_offset_seconds(id, local_sec - *off as i64) == Some(*off)).collect();
+    valid.sort_unstable();
+    if let Some(off) = if prefer_earlier { valid.last() } else { valid.first() } {
+        return Some((local_sec - *off as i64, *off));
+    }
+
+    let before = zone_offset_seconds(id, local_sec - 86400)?;
+    let after = zone_offset_seconds(id, local_sec + 86400)?;
+    if after <= before {
+        return None;
+    }
+
+    Some((local_sec + (after - before) as i64 - after as i64, after))
+}
+
 pub(super) fn iana_offsets_for(tz: chrono_tz::Tz, ms: i64) -> Option<(i32, i32)> {
     use chrono::TimeZone as _;
     use chrono_tz::OffsetComponents as _;
@@ -234,15 +312,45 @@ pub(super) fn cal_effective_offset(vm: &Vm, id: u32, ms: i64) -> (i64, i64, i64)
 }
 
 pub(super) fn cal_parts_to_ms(vm: &Vm, id: u32, parts: &CalParts, base_off: i64) -> i64 {
-    let mut ms = cal_ms_from_parts(parts, base_off);
-    if cal_tz_id(vm, id).is_some() {
-        let (total, _, _) = cal_effective_offset(vm, id, ms);
-        if total != base_off {
-            ms = cal_ms_from_parts(parts, total);
+    if let Some(zid) = cal_tz_id(vm, id) {
+        let local_ms = cal_ms_from_parts(parts, 0);
+        let local_sec = local_ms.div_euclid(1000);
+        if let Some((epoch_sec, _)) = zone_local_to_epoch(&zid, local_sec, false) {
+            return epoch_sec * 1000 + local_ms.rem_euclid(1000);
         }
     }
 
-    ms
+    cal_ms_from_parts(parts, base_off)
+}
+
+pub(super) fn cal_strict_error(vm: &Vm, id: u32) -> Option<String> {
+    let fields = match vm.heap.get(id) {
+        Some(DalvikObject::Instance { fields, .. }) => fields,
+        _ => return None,
+    };
+    if fields.get("lenient").copied().unwrap_or(1) != 2 || fields.get("raw_present").copied().unwrap_or(0) == 0 {
+        return None;
+    }
+
+    let get = |name: &str| fields.get(name).copied().unwrap_or(0) as i32;
+    let (year, month, day) = (get("raw_year"), get("raw_month"), get("raw_day"));
+    let bad = if !(0..=11).contains(&month) {
+        Some("MONTH")
+    } else if day < 1 || day as u32 > month_len(year, month as u32) {
+        Some("DAY_OF_MONTH")
+    } else if !(0..=23).contains(&get("raw_hour")) {
+        Some("HOUR_OF_DAY")
+    } else if !(0..=59).contains(&get("raw_minute")) {
+        Some("MINUTE")
+    } else if !(0..=59).contains(&get("raw_second")) {
+        Some("SECOND")
+    } else if !(0..=999).contains(&get("raw_millis")) {
+        Some("MILLISECOND")
+    } else {
+        None
+    };
+
+    bad.map(|field| format!("java.lang.IllegalArgumentException: {}", field))
 }
 
 #[cold]
@@ -270,6 +378,9 @@ pub(super) fn calendar_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Resul
 
         ("java/util/Date", "getTime") | ("java/util/Calendar", "getTimeInMillis") | ("java/util/GregorianCalendar", "getTimeInMillis") => {
             let this_id = ctx.this();
+            if clean != "java/util/Date" && let Some(e) = cal_strict_error(ctx.vm, this_id) {
+                return Some(Err(e));
+            }
             let ms = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
                     let low = fields.get(crate::vm::FIELD_TIME_LOW).copied().unwrap_or(0) as u64;
@@ -477,7 +588,11 @@ pub(super) fn calendar_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Resul
         }
 
         ("java/util/TimeZone", "getTimeZone") => {
-            let id_str = ctx.string_arg(0);
+            let id_str = if ctx.sig_is(&["(Ljava/time/ZoneId;)Ljava/util/TimeZone;"]) {
+                crate::native::time::read_zone_id_string(ctx.vm, ctx.arg(0))
+            } else {
+                ctx.string_arg(0)
+            };
             let (offset, out_id) = tz_parse(&id_str);
             let sid = ctx.vm.heap.alloc_string(&out_id);
             let mut fields = crate::hash::InternalMap::default();
@@ -624,6 +739,9 @@ pub(super) fn calendar_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Resul
 
         ("java/util/Calendar", crate::vm::METHOD_GET) | ("java/util/GregorianCalendar", crate::vm::METHOD_GET) => {
             let this_id = ctx.this();
+            if let Some(e) = cal_strict_error(ctx.vm, this_id) {
+                return Some(Err(e));
+            }
             let field = ctx.arg(1);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id)
                 && let Some(&val) = fields.get(&format!("field_{}", field)) {
@@ -662,48 +780,78 @@ pub(super) fn calendar_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Resul
             let (off, _, _) = cal_effective_offset(ctx.vm, this_id, cal_get_millis(ctx.vm, this_id));
             let ms = cal_get_millis(ctx.vm, this_id);
             let p = cal_parts(ms, off);
-            let (mut year, mut month, mut day, mut hour, mut min, mut sec, mut millis) = (p.year, p.month, p.day, p.hour, p.min, p.sec, p.millis);
+            let (mut year, mut month, mut day, mut hour, mut min, mut sec, mut millis) =
+                (p.year as i64, p.month as i64, p.day as i64, p.hour as i64, p.min as i64, p.sec as i64, p.millis as i64);
 
             if ctx.args.len() == 3 {
                 let field = ctx.arg(1);
-                let value = ctx.arg(2) as i32;
+                let value = ctx.arg(2) as i32 as i64;
                 match field {
                     1 => year = value,
-                    2 => month = value as u32,
-                    5 => day = value as u32,
-
+                    2 => month = value,
+                    5 => day = value,
                     6 => {
-                        let days = days_from_civil(year, 0, 1) + (value as i64 - 1);
+                        let days = days_from_civil(year as i32, 0, 1) + (value - 1);
                         let (y2, m2, d2) = civil_from_days(days);
-                        year = y2;
-                        month = m2;
-                        day = d2;
+                        year = y2 as i64;
+                        month = m2 as i64;
+                        day = d2 as i64;
                     }
-                    9 => hour = (hour % 12) + (value as u32) * 12,
-                    10 => hour = (hour / 12) * 12 + (value as u32) % 12,
-                    11 => hour = value as u32,
-                    12 => min = value as u32,
-                    13 => sec = value as u32,
-                    14 => millis = value as u32,
+                    9 => hour = (hour % 12) + value * 12,
+                    10 => hour = (hour / 12) * 12 + value.rem_euclid(12),
+                    11 => hour = value,
+                    12 => min = value,
+                    13 => sec = value,
+                    14 => millis = value,
                     _ => {}
                 }
             } else if ctx.args.len() >= 4 {
-                year = ctx.arg(1) as i32;
-                month = ctx.arg(2);
-                day = ctx.arg(3);
+                year = ctx.arg(1) as i32 as i64;
+                month = ctx.arg(2) as i32 as i64;
+                day = ctx.arg(3) as i32 as i64;
 
                 if ctx.args.len() >= 6 {
-                    hour = ctx.arg(4);
-                    min = ctx.arg(5);
+                    hour = ctx.arg(4) as i32 as i64;
+                    min = ctx.arg(5) as i32 as i64;
                 }
 
                 if ctx.args.len() >= 7 {
-                    sec = ctx.arg(6);
+                    sec = ctx.arg(6) as i32 as i64;
                 }
             }
 
-            let new_ms = cal_parts_to_ms(ctx.vm, this_id, &CalParts::from_ymd_hms(year, month, day, hour, min, sec, millis), off);
+            // Raw values stay for strict (non-lenient) validation on
+            // the next read; the stored instant is the lenient
+            // normalization, cascading time overflow into the date
+            // and date overflow through the civil calendar.
+            let raw = (year, month, day, hour, min, sec, millis);
+            sec += millis.div_euclid(1000);
+            millis = millis.rem_euclid(1000);
+            min += sec.div_euclid(60);
+            sec = sec.rem_euclid(60);
+            hour += min.div_euclid(60);
+            min = min.rem_euclid(60);
+            day += hour.div_euclid(24);
+            hour = hour.rem_euclid(24);
+            let total_months = year * 12 + month;
+            let norm_year = total_months.div_euclid(12);
+            let norm_month = total_months.rem_euclid(12);
+            let days = days_from_civil(norm_year as i32, norm_month as u32, 1) + (day - 1);
+            let (fy, fm, fd) = civil_from_days(days);
+            let parts = CalParts::from_ymd_hms(fy, fm, fd, hour as u32, min as u32, sec as u32, millis as u32);
+            let new_ms = cal_parts_to_ms(ctx.vm, this_id, &parts, off);
             cal_store_millis(ctx.vm, this_id, new_ms);
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("raw_present".to_string(), 1);
+                fields.insert("raw_year".to_string(), raw.0 as i32 as u32);
+                fields.insert("raw_month".to_string(), raw.1 as i32 as u32);
+                fields.insert("raw_day".to_string(), raw.2 as i32 as u32);
+                fields.insert("raw_hour".to_string(), raw.3 as i32 as u32);
+                fields.insert("raw_minute".to_string(), raw.4 as i32 as u32);
+                fields.insert("raw_second".to_string(), raw.5 as i32 as u32);
+                fields.insert("raw_millis".to_string(), raw.6 as i32 as u32);
+            }
+
             Some(ctx.ok_void())
         }
 
@@ -865,6 +1013,105 @@ pub(super) fn calendar_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Resul
             };
 
             Some(ctx.ok_val(val as u64))
+        }
+
+        ("java/util/Date", "toInstant") | ("java/util/Calendar", "toInstant") | ("java/util/GregorianCalendar", "toInstant") => {
+            let ms = cal_get_millis(ctx.vm, ctx.this());
+            let id = crate::native::time::alloc_instant(ctx.vm, ms.div_euclid(1000), (ms.rem_euclid(1000) * 1000000) as u32);
+            Some(ctx.ok_val(id as u64))
+        }
+
+        ("java/util/Date", "from") => {
+            let (sec, nano) = crate::native::time::read_instant(ctx.vm, ctx.arg(0));
+            let ms = sec * 1000 + (nano / 1000000) as i64;
+            let mut fields = crate::hash::InternalMap::default();
+            fields.insert(crate::vm::FIELD_TIME_LOW.to_string(), ms as u32);
+            fields.insert(crate::vm::FIELD_TIME_HIGH.to_string(), (ms >> 32) as u32);
+            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: crate::vm::intern_class_name("Ljava/util/Date;"),
+                fields: fields.into(),
+            });
+            Some(ctx.ok_val(id as u64))
+        }
+
+        ("java/util/Calendar", "setLenient") | ("java/util/GregorianCalendar", "setLenient") => {
+            let this_id = ctx.this();
+            set_field(ctx.vm, this_id, "lenient", if ctx.arg(1) != 0 { 1 } else { 2 });
+            Some(ctx.ok_void())
+        }
+
+        ("java/util/Calendar", "isLenient") | ("java/util/GregorianCalendar", "isLenient") => {
+            let stored = field_u32(ctx.vm, ctx.this(), "lenient");
+            Some(ctx.ok_bool(stored != 2))
+        }
+
+        ("java/util/Calendar", "getTimeZone") | ("java/util/GregorianCalendar", "getTimeZone") => {
+            let this_id = ctx.this();
+            let zid = cal_tz_id(ctx.vm, this_id).unwrap_or_else(|| "GMT".to_string());
+            let (offset, out_id) = tz_parse(&zid);
+            let sid = ctx.vm.heap.alloc_string(&out_id);
+            let mut fields = crate::hash::InternalMap::default();
+            fields.insert(crate::vm::FIELD_TZ_ID.to_string(), sid);
+            fields.insert(crate::vm::FIELD_RAW_OFFSET.to_string(), offset as u32);
+            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: crate::vm::intern_class_name("Ljava/util/TimeZone;"),
+                fields: fields.into(),
+            });
+            Some(ctx.ok_val(id as u64))
+        }
+
+        ("java/util/GregorianCalendar", "toZonedDateTime") => {
+            let this_id = ctx.this();
+            let ms = cal_get_millis(ctx.vm, this_id);
+            let (off, _, _) = cal_effective_offset(ctx.vm, this_id, ms);
+            let p = cal_parts(ms, off);
+            let zid = cal_tz_id(ctx.vm, this_id).unwrap_or_else(|| "GMT".to_string());
+            let id = crate::native::time::alloc_zoned(ctx.vm, (p.year, p.month + 1, p.day), (p.hour, p.min, p.sec, p.millis * 1000000), (off / 1000) as i32, &zid);
+            Some(ctx.ok_val(id as u64))
+        }
+
+        ("java/util/GregorianCalendar", "from") => {
+            let (ms, zid, offset) = crate::native::time::read_zoned_ms_zone(ctx.vm, ctx.arg(0));
+            let sid = ctx.vm.heap.alloc_string(&zid);
+            let mut fields = crate::hash::InternalMap::default();
+            fields.insert(crate::vm::FIELD_TIME_LOW.to_string(), ms as u32);
+            fields.insert(crate::vm::FIELD_TIME_HIGH.to_string(), (ms >> 32) as u32);
+            fields.insert("tz_offset".to_string(), (offset * 1000) as u32);
+            fields.insert(crate::vm::FIELD_TZ_ID.to_string(), sid);
+            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: crate::vm::intern_class_name("Ljava/util/GregorianCalendar;"),
+                fields: fields.into(),
+            });
+            Some(ctx.ok_val(id as u64))
+        }
+
+        ("java/util/TimeZone", "useDaylightTime") | ("java/util/TimeZone", "observesDaylightTime") => {
+            let this_id = ctx.this();
+            let uses = cal_tz_id(ctx.vm, this_id).is_some_and(|zid| {
+                (0..12).any(|m| iana_offsets_at(&zid, days_from_civil(2024, m, 15) * 86400000).is_some_and(|(_, dst)| dst != 0))
+            });
+            Some(ctx.ok_bool(uses))
+        }
+
+        ("java/util/TimeZone", "inDaylightTime") => {
+            let this_id = ctx.this();
+            let ms = cal_get_millis(ctx.vm, ctx.arg(1));
+            let in_dst = cal_tz_id(ctx.vm, this_id).is_some_and(|zid| iana_offsets_at(&zid, ms).is_some_and(|(_, dst)| dst != 0));
+            Some(ctx.ok_bool(in_dst))
+        }
+
+        ("java/util/TimeZone", "getDSTSavings") => {
+            let this_id = ctx.this();
+            let savings = cal_tz_id(ctx.vm, this_id)
+                .map(|zid| (0..12).filter_map(|m| iana_offsets_at(&zid, days_from_civil(2024, m, 15) * 86400000)).map(|(_, dst)| dst).max().unwrap_or(0))
+                .unwrap_or(0);
+            Some(ctx.ok_val(savings as u32 as u64))
+        }
+
+        ("java/util/TimeZone", "toZoneId") => {
+            let zid = cal_tz_id(ctx.vm, ctx.this()).unwrap_or_else(|| "GMT".to_string());
+            let id = crate::native::time::alloc_zone_id(ctx.vm, &zid);
+            Some(ctx.ok_val(id as u64))
         }
 
         _ => None,

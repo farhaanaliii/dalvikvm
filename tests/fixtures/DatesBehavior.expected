@@ -1,0 +1,83 @@
+leap=2024-02-29
+leapPlusYear=2025-02-28
+leapPlus4=2028-02-29
+monthEnd=2023-02-28
+monthEnd2=2024-02-29
+dow=THURSDAY
+doy=60
+epochDay=19782
+fromEpoch=1970-01-01
+fromEpochNeg=1969-12-31
+parse=2024-02-29
+parseBadDay EX java.time.format.DateTimeParseException:Text '2023-02-29' could not be parsed: Invalid date 'February 29' as '2023' is not a leap year
+parseBadFmt EX java.time.format.DateTimeParseException:Text '29/02/2024' could not be parsed at index 0
+ofBad EX java.time.DateTimeException:Invalid value for MonthOfYear (valid values 1 - 12): 13
+ofBadDay EX java.time.DateTimeException:Invalid date 'APRIL 31'
+until=60
+period=P1Y1M1D
+periodParse=P1Y2M3D
+periodNeg=P10M3D
+timePlus=00:00:03
+timeNano=01:02:03.123456789
+timeParse=12:30:45.123
+timeBad EX java.time.DateTimeException:Invalid value for HourOfDay (valid values 0 - 23): 24
+timeParseBad EX java.time.format.DateTimeParseException:Text '25:00' could not be parsed: Invalid value for HourOfDay (valid values 0 - 23): 25
+duration=PT2H30M
+durNeg=PT-1H-30M
+durParts=25/1
+durBad EX java.time.format.DateTimeParseException:Text cannot be parsed to a Duration
+dstGap=2024-03-10T03:30-04:00[America/New_York]
+dstGapOffset=-04:00
+dstOverlap=2024-11-03T01:30-04:00[America/New_York]
+dstOverlapEarlier=-04:00
+dstOverlapLater=-05:00
+karachiOffset=+05:00
+londonWinter=Z
+londonSummer=+01:00
+zoneBad EX java.time.zone.ZoneRulesException:Unknown time-zone ID: Mars/Olympus
+offsetParse=+05:30
+offsetTotal=-14400
+offsetBad EX java.time.DateTimeException:Zone offset hours not in valid range: value 19 is not in the range -18 to 18
+instant=2023-11-14T22:13:20.123456789Z
+instantMilli=1700000000123
+instantParse=2024-01-01T00:00:00Z
+instantBad EX java.time.format.DateTimeParseException:Text '2024-01-01' could not be parsed at index 10
+instantPlus=2023-11-15T22:13:20.123456789Z
+instantZone=2023-11-15T03:13:20.123456789
+instantOverflow EX java.time.DateTimeException:Instant exceeds minimum or maximum instant
+ldtParse=2024-02-29T23:59:58
+odtParse=2024-02-29T12:00+05:00
+odtOffsetChange=2024-02-29T07:00Z
+fmt=2024-03-10 02:30
+fmtParse=2024-03-10T02:30
+fmtMonth=29 Feb 2024
+fmtMonthParse=2024-02-29
+fmtStrict EX java.time.format.DateTimeParseException:Text '2023-02-29' could not be parsed: Invalid date 'February 29' as '2023' is not a leap year
+fmtSmart=2023-02-28
+yearMonth=29
+yearLeap=true/false
+monthDay=false
+trunc=2024-03-10T02:00
+adjuster=2024-02-29
+adjusterNext=2024-03-04
+weekFields=9
+dateTime=1700000000000
+dateInstant=2023-11-14T22:13:20Z
+dateBefore=true
+calFields=2023-11-14 22:13
+calAddMonth=1702592000000
+calDstGap=1710055800000/3
+calLenient=2024-2-1
+calStrict EX java.lang.IllegalArgumentException:DAY_OF_MONTH
+tzOffset=18000000
+tzDst=true
+tzBadId=GMT
+sdfFmt=2023-11-14 22:13:20
+sdfParse=1709208000000
+sdfParseBad EX java.text.ParseException:Unparseable date: "not a date"
+sqlDate=2024-02-29
+x=2023-03-01
+overflowPlus=+999999999-12-31
+overflowBad EX java.time.DateTimeException:Invalid value for Year (valid values -999999999 - 999999999): 1000000000
+compare=-1
+hashEq=true
