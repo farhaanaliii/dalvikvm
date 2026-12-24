@@ -56,18 +56,111 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(Ok(None))
         }
 
-        ("java/security/interfaces/RSAPrivateKey", "getAlgorithm") => {
+        ("java/security/interfaces/RSAPrivateKey", "getAlgorithm")
+        | ("java/security/PrivateKey", "getAlgorithm") => {
             let id = ctx.vm.heap.alloc_string("RSA");
             Some(Ok(Some(id as u64)))
         }
 
-        ("java/security/interfaces/RSAPrivateKey", "getFormat") => {
+        ("java/security/interfaces/RSAPrivateKey", "getFormat")
+        | ("java/security/PrivateKey", "getFormat") => {
             let id = ctx.vm.heap.alloc_string("PKCS#8");
             Some(Ok(Some(id as u64)))
         }
 
-        ("java/security/interfaces/RSAPrivateKey", "getEncoded") => {
+        ("java/security/interfaces/RSAPrivateKey", "getEncoded")
+        | ("java/security/PrivateKey", "getEncoded") => {
             Some(Ok(Some(field_u32(ctx.vm, ctx.this(), "keyBytes") as u64)))
+        }
+
+        ("java/security/KeyPairGenerator", "getInstance") => {
+            let algo = ctx.vm.heap.get_string(ctx.arg(0)).unwrap_or("").to_string();
+            if !algo.eq_ignore_ascii_case("RSA") {
+                return Some(Err(no_such_algorithm(&algo)));
+            }
+
+            let algo_id = ctx.vm.heap.alloc_string("RSA");
+            let mut fields = crate::hash::InternalMap::default();
+            fields.insert("algorithm".to_string(), algo_id);
+            fields.insert("keysize".to_string(), 0);
+            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: crate::vm::intern_class_name("Ljava/security/KeyPairGenerator;"),
+                fields: fields.into(),
+            });
+            Some(Ok(Some(id as u64)))
+        }
+
+        ("java/security/KeyPairGenerator", "getAlgorithm") => {
+            Some(Ok(Some(field_u32(ctx.vm, ctx.this(), "algorithm") as u64)))
+        }
+
+        ("java/security/KeyPairGenerator", "initialize") => {
+            if !ctx.sig.unwrap_or("").starts_with("(I") {
+                return Some(Err("java.security.InvalidAlgorithmParameterException: unsupported parameters".to_string()));
+            }
+            let keysize = ctx.arg_i32(1);
+            if !(512..=16384).contains(&keysize) {
+                return Some(Err("java.security.InvalidParameterException: Invalid key sizes".to_string()));
+            }
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(ctx.this()) {
+                fields.insert("keysize".to_string(), keysize as u32);
+            }
+            Some(Ok(None))
+        }
+
+        ("java/security/KeyPairGenerator", "generateKeyPair")
+        | ("java/security/KeyPairGenerator", "genKeyPair") => {
+            let keysize = field_u32(ctx.vm, ctx.this(), "keysize");
+            let bits = if keysize == 0 { 2048 } else { keysize as usize };
+            let (public_der, private_der) = match crate::crypto::generate_rsa_keypair(bits) {
+                Ok(pair) => pair,
+                Err(e) => return Some(Err(e)),
+            };
+
+            let public_arr = alloc_byte_array(ctx.vm, &public_der);
+            let mut public_fields = crate::hash::InternalMap::default();
+            public_fields.insert(crate::vm::FIELD_ENCODED.to_string(), public_arr);
+            public_fields.insert("keyBytes".to_string(), public_arr);
+            let public_id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: crate::vm::intern_class_name("Ljava/security/interfaces/RSAPublicKey;"),
+                fields: public_fields.into(),
+            });
+
+            let private_arr = alloc_byte_array(ctx.vm, &private_der);
+            let mut private_fields = crate::hash::InternalMap::default();
+            private_fields.insert("keyBytes".to_string(), private_arr);
+            private_fields.insert(crate::vm::FIELD_ENCODED.to_string(), private_arr);
+            let private_id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: crate::vm::intern_class_name("Ljava/security/interfaces/RSAPrivateKey;"),
+                fields: private_fields.into(),
+            });
+
+            let mut pair_fields = crate::hash::InternalMap::default();
+            pair_fields.insert("publicKey".to_string(), public_id);
+            pair_fields.insert("privateKey".to_string(), private_id);
+            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: crate::vm::intern_class_name("Ljava/security/KeyPair;"),
+                fields: pair_fields.into(),
+            });
+            Some(Ok(Some(id as u64)))
+        }
+
+        ("java/security/KeyPair", "<init>") => {
+            let this_id = ctx.this();
+            let (public_id, private_id) = (ctx.arg(1), ctx.arg(2));
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("publicKey".to_string(), public_id);
+                fields.insert("privateKey".to_string(), private_id);
+            }
+            Some(Ok(None))
+        }
+
+        ("java/security/KeyPair", "getPublic") => {
+            Some(Ok(Some(field_u32(ctx.vm, ctx.this(), "publicKey") as u64)))
+        }
+
+        ("java/security/KeyPair", "getPrivate") => {
+            Some(Ok(Some(field_u32(ctx.vm, ctx.this(), "privateKey") as u64)))
         }
 
         ("java/security/KeyFactory", "generatePrivate") => {
@@ -79,8 +172,20 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 _ => 0,
             };
 
+            // Malformed key material is an InvalidKeySpecException,
+            // never a key object that fails later at first use. The
+            // stored form is the canonical PKCS#8 re-encoding, so
+            // getEncoded round-trips like the JDK.
+            let der = read_byte_array(ctx.vm, key_bytes_id);
+            let canonical = match crate::crypto::canonical_rsa_private_der(&der) {
+                Some(canonical) => canonical,
+                None => return Some(Err("java.security.spec.InvalidKeySpecException: invalid PKCS#8 RSA private key".to_string())),
+            };
+            let canonical_id = alloc_byte_array(ctx.vm, &canonical);
+
             let mut fields = crate::hash::InternalMap::default();
-            fields.insert("keyBytes".to_string(), key_bytes_id);
+            fields.insert("keyBytes".to_string(), canonical_id);
+            fields.insert(crate::vm::FIELD_ENCODED.to_string(), canonical_id);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/security/interfaces/RSAPrivateKey;"),
                 fields: fields.into(),
@@ -101,8 +206,16 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 _ => 0,
             };
 
+            let der = read_byte_array(ctx.vm, key_bytes_id);
+            let canonical = match crate::crypto::canonical_rsa_public_der(&der) {
+                Some(canonical) => canonical,
+                None => return Some(Err("java.security.spec.InvalidKeySpecException: invalid X.509 RSA public key".to_string())),
+            };
+            let canonical_id = alloc_byte_array(ctx.vm, &canonical);
+
             let mut fields = crate::hash::InternalMap::default();
-            fields.insert(crate::vm::FIELD_ENCODED.to_string(), key_bytes_id);
+            fields.insert(crate::vm::FIELD_ENCODED.to_string(), canonical_id);
+            fields.insert("keyBytes".to_string(), canonical_id);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/security/interfaces/RSAPublicKey;"),
                 fields: fields.into(),
@@ -431,6 +544,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
 
         ("java/security/cert/Certificate", "getEncoded")
         | ("javax/security/auth/x500/X500Principal", "getEncoded")
+        | ("java/security/interfaces/RSAPublicKey", "getEncoded")
         | ("java/security/PublicKey", "getEncoded") => {
             Some(Ok(Some(field_u32(ctx.vm, ctx.this(), crate::vm::FIELD_ENCODED) as u64)))
         }
@@ -655,12 +769,14 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(field_u32(ctx.vm, ctx.this(), crate::vm::FIELD_NAME) as u64)))
         }
 
-        ("java/security/PublicKey", "getAlgorithm") => {
+        ("java/security/interfaces/RSAPublicKey", "getAlgorithm")
+        | ("java/security/PublicKey", "getAlgorithm") => {
             let s = ctx.vm.heap.alloc_string("RSA");
             Some(Ok(Some(s as u64)))
         }
 
-        ("java/security/PublicKey", "getFormat") => {
+        ("java/security/interfaces/RSAPublicKey", "getFormat")
+        | ("java/security/PublicKey", "getFormat") => {
             let s = ctx.vm.heap.alloc_string("X.509");
             Some(Ok(Some(s as u64)))
         }
@@ -1239,6 +1355,24 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             };
 
             let key_bytes = extract_key_bytes(&ctx.vm.heap, key_id);
+            if trans.algorithm == "RSA" {
+                if param_id != 0 {
+                    return Some(Err("java.security.InvalidAlgorithmParameterException: RSA takes no parameters".to_string()));
+                }
+                if crate::crypto::rsa_key_size(&key_bytes).is_none() {
+                    return Some(Err("java.security.InvalidKeyException: failed to parse RSA key".to_string()));
+                }
+                let buf_id = field_u32(ctx.vm, this_id, "buffer");
+                write_byte_array(ctx.vm, buf_id, &[]);
+                let chain_id = alloc_byte_array(ctx.vm, &[]);
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                    fields.insert("opmode".to_string(), opmode);
+                    fields.insert(crate::vm::FIELD_KEY.to_string(), key_id);
+                    fields.insert("iv".to_string(), 0);
+                    fields.insert("chain".to_string(), chain_id);
+                }
+                return Some(Ok(None));
+            }
             if !matches!(key_bytes.len(), 16 | 24 | 32) {
                 return Some(Err("java.security.InvalidKeyException: Invalid AES key length".to_string()));
             }
@@ -1300,6 +1434,26 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             };
             let key_id = field_u32(ctx.vm, this_id, crate::vm::FIELD_KEY);
             let key_bytes = extract_key_bytes(&ctx.vm.heap, key_id);
+            if trans.algorithm == "RSA" {
+                // RSA is one block: update buffers and emits nothing,
+                // doFinal does the operation. Held bytes cap at one
+                // past the modulus size, enough for doFinal to raise
+                // the exact IllegalBlockSize error without letting a
+                // guest grow host memory through update alone.
+                let args = unpack_cipher_args(ctx, false);
+                if let Err(e) = check_cipher_output(ctx.vm, &args.output, 0) {
+                    return Some(Err(e));
+                }
+                let buf_id = field_u32(ctx.vm, this_id, "buffer");
+                let mut held = read_byte_array(ctx.vm, buf_id);
+                held.extend_from_slice(&args.input);
+                if let Some(size) = crate::crypto::rsa_key_size(&key_bytes) {
+                    held.truncate(size + 1);
+                }
+                write_byte_array(ctx.vm, buf_id, &held);
+                commit_byte_buffer_input(ctx.vm, &args);
+                return Some(Ok(Some(write_cipher_output(ctx.vm, &args.output, &[]))));
+            }
             let cipher = match AesCipher::new(&key_bytes) {
                 Ok(cipher) => cipher,
                 Err(e) => return Some(Err(e)),
@@ -1352,6 +1506,32 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             };
             let key_id = field_u32(ctx.vm, this_id, crate::vm::FIELD_KEY);
             let key_bytes = extract_key_bytes(&ctx.vm.heap, key_id);
+            if trans.algorithm == "RSA" {
+                let args = unpack_cipher_args(ctx, true);
+                let buf_id = field_u32(ctx.vm, this_id, "buffer");
+                let mut combined = read_byte_array(ctx.vm, buf_id);
+                combined.extend_from_slice(&args.input);
+                let result = if opmode == 1 {
+                    crate::crypto::rsa_pkcs1_encrypt(&key_bytes, &combined)
+                } else {
+                    crate::crypto::rsa_pkcs1_decrypt(&key_bytes, &combined)
+                };
+                let out = match result {
+                    Ok(out) => out,
+                    Err(e) => {
+                        if e.starts_with("javax.crypto.BadPaddingException") {
+                            cipher_reset_state(ctx.vm, this_id);
+                        }
+                        return Some(Err(e));
+                    }
+                };
+                if let Err(e) = check_cipher_output(ctx.vm, &args.output, out.len()) {
+                    return Some(Err(e));
+                }
+                cipher_reset_state(ctx.vm, this_id);
+                commit_byte_buffer_input(ctx.vm, &args);
+                return Some(Ok(Some(write_cipher_output(ctx.vm, &args.output, &out))));
+            }
             let cipher = match AesCipher::new(&key_bytes) {
                 Ok(cipher) => cipher,
                 Err(e) => return Some(Err(e)),
@@ -1419,7 +1599,12 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(copy_id as u64)))
         }
 
-        ("javax/crypto/Cipher", "getBlockSize") => Some(Ok(Some(16))),
+        ("javax/crypto/Cipher", "getBlockSize") => {
+            // RSA reports 0 in the JDK, AES reports its block size.
+            let trans_str = instance_string_field(ctx.vm, ctx.this(), "transformation");
+            let is_rsa = trans_str.split('/').next().is_some_and(|a| a.eq_ignore_ascii_case("RSA"));
+            Some(Ok(Some(if is_rsa { 0 } else { 16 })))
+        }
         ("javax/crypto/Cipher", "getAlgorithm") => {
             let this_id = ctx.this();
             let trans_id = field_u32(ctx.vm, this_id, "transformation");
@@ -1446,7 +1631,11 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             let buf_id = field_u32(ctx.vm, this_id, "buffer");
             let total = input_len as usize + read_byte_array(ctx.vm, buf_id).len();
             let padded = !trans.padding.eq_ignore_ascii_case("NoPadding");
-            let out_size = if opmode == 1 && padded {
+            let out_size = if trans.algorithm == "RSA" {
+                let key_id = field_u32(ctx.vm, this_id, crate::vm::FIELD_KEY);
+                let key_bytes = extract_key_bytes(&ctx.vm.heap, key_id);
+                crate::crypto::rsa_key_size(&key_bytes).unwrap_or(0)
+            } else if opmode == 1 && padded {
                 (total / 16 + 1) * 16
             } else {
                 total
@@ -2914,6 +3103,7 @@ fn mac_fresh_state(algo: &str, key: &[u8]) -> Result<Vec<u8>, String> {
 }
 
 struct Transformation {
+    algorithm: String,
     mode: String,
     padding: String,
 }
@@ -2924,25 +3114,35 @@ fn validate_cipher_transformation(t: &str) -> Result<Transformation, String> {
         return Err(no_such_algorithm(t));
     }
 
-    let algorithm = parts[0];
-    if !algorithm.eq_ignore_ascii_case("AES") {
+    let algorithm = parts[0].to_ascii_uppercase();
+    if algorithm != "AES" && algorithm != "RSA" {
         return Err(no_such_algorithm(t));
     }
 
     let mode = parts.get(1).copied().unwrap_or("ECB").to_ascii_uppercase();
-    if mode != "ECB" && mode != "CBC" {
+    let mode_ok = if algorithm == "RSA" {
+        mode == "ECB"
+    } else {
+        mode == "ECB" || mode == "CBC"
+    };
+    if !mode_ok {
         return Err(no_such_algorithm(t));
     }
 
-    let padding = parts.get(2).copied().unwrap_or("PKCS5Padding").to_string();
-    if !padding.eq_ignore_ascii_case("PKCS5Padding")
-        && !padding.eq_ignore_ascii_case("PKCS7Padding")
-        && !padding.eq_ignore_ascii_case("NoPadding")
-    {
+    let default_padding = if algorithm == "RSA" { "PKCS1Padding" } else { "PKCS5Padding" };
+    let padding = parts.get(2).copied().unwrap_or(default_padding).to_string();
+    let padding_ok = if algorithm == "RSA" {
+        padding.eq_ignore_ascii_case("PKCS1Padding")
+    } else {
+        padding.eq_ignore_ascii_case("PKCS5Padding")
+            || padding.eq_ignore_ascii_case("PKCS7Padding")
+            || padding.eq_ignore_ascii_case("NoPadding")
+    };
+    if !padding_ok {
         return Err(format!("javax.crypto.NoSuchPaddingException: {padding}"));
     }
 
-    Ok(Transformation { mode, padding })
+    Ok(Transformation { algorithm, mode, padding })
 }
 
 fn extract_key_bytes(heap: &crate::vm::Heap, key_id: u32) -> Vec<u8> {

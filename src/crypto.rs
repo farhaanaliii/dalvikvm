@@ -1,6 +1,6 @@
 use base64::prelude::*;
 use rsa::pkcs1::{DecodeRsaPrivateKey, DecodeRsaPublicKey};
-use rsa::pkcs8::{DecodePrivateKey, DecodePublicKey};
+use rsa::pkcs8::{DecodePrivateKey, DecodePublicKey, EncodePrivateKey, EncodePublicKey};
 use rsa::pkcs1v15::{SigningKey, VerifyingKey};
 use rsa::signature::hazmat::{PrehashSigner, PrehashVerifier};
 use rsa::signature::{SignatureEncoding, Verifier};
@@ -45,6 +45,115 @@ pub fn os_random_bytes(n: usize) -> Result<Vec<u8>, String> {
     }
 
     Ok(out)
+}
+
+// The rsa crate takes its randomness from a CryptoRngCore; the one
+// OS source above is that randomness, so key generation and PKCS#1
+// v1.5 encryption padding draw from the same place SecureRandom
+// does. Callers probe os_random_bytes first so an unavailable OS
+// RNG is a Java exception, never a panic inside fill_bytes.
+struct OsRng;
+
+impl rsa::rand_core::RngCore for OsRng {
+    fn next_u32(&mut self) -> u32 {
+        let mut bytes = [0u8; 4];
+        self.fill_bytes(&mut bytes);
+        u32::from_le_bytes(bytes)
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        let mut bytes = [0u8; 8];
+        self.fill_bytes(&mut bytes);
+        u64::from_le_bytes(bytes)
+    }
+
+    fn fill_bytes(&mut self, dest: &mut [u8]) {
+        let bytes = os_random_bytes(dest.len()).expect("OS RNG probed by caller");
+        dest.copy_from_slice(&bytes);
+    }
+
+    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), rsa::rand_core::Error> {
+        let bytes = os_random_bytes(dest.len())
+            .map_err(|e| rsa::rand_core::Error::new(std::io::Error::other(e)))?;
+        dest.copy_from_slice(&bytes);
+        Ok(())
+    }
+}
+
+impl rsa::rand_core::CryptoRng for OsRng {}
+
+// Returns (X.509 SubjectPublicKeyInfo, PKCS#8) encodings, the two
+// forms Java exposes through getEncoded.
+pub fn generate_rsa_keypair(bits: usize) -> Result<(Vec<u8>, Vec<u8>), String> {
+    os_random_bytes(1)?;
+    let private = RsaPrivateKey::new(&mut OsRng, bits)
+        .map_err(|e| format!("java.security.ProviderException: RSA key generation failed: {e}"))?;
+    let public_der = RsaPublicKey::from(&private).to_public_key_der()
+        .map_err(|e| format!("java.security.ProviderException: RSA public key encoding failed: {e}"))?
+        .as_bytes().to_vec();
+    let private_der = private.to_pkcs8_der()
+        .map_err(|e| format!("java.security.ProviderException: RSA private key encoding failed: {e}"))?
+        .as_bytes().to_vec();
+    Ok((public_der, private_der))
+}
+
+// Canonical re-encoding of an X.509 RSA public key, or None when the
+// bytes are not one. KeyFactory stores the canonical form so
+// getEncoded round-trips byte for byte like the JDK.
+pub fn canonical_rsa_public_der(der: &[u8]) -> Option<Vec<u8>> {
+    let key = RsaPublicKey::from_public_key_der(der).ok()?;
+    key.to_public_key_der().ok().map(|doc| doc.as_bytes().to_vec())
+}
+
+pub fn canonical_rsa_private_der(der: &[u8]) -> Option<Vec<u8>> {
+    let key = RsaPrivateKey::from_pkcs8_der(der).ok()?;
+    key.to_pkcs8_der().ok().map(|doc| doc.as_bytes().to_vec())
+}
+
+// Modulus size in bytes for either key encoding Java hands a Cipher
+// (X.509 or PKCS#1 public, PKCS#8 or PKCS#1 private), or None when
+// the bytes parse as neither.
+pub fn rsa_key_size(key_der: &[u8]) -> Option<usize> {
+    if let Ok(key) = RsaPublicKey::from_public_key_der(key_der).or_else(|_| RsaPublicKey::from_pkcs1_der(key_der)) {
+        return Some(key.size());
+    }
+    RsaPrivateKey::from_pkcs8_der(key_der).or_else(|_| RsaPrivateKey::from_pkcs1_der(key_der))
+        .ok().map(|key| key.size())
+}
+
+pub fn rsa_pkcs1_encrypt(key_der: &[u8], data: &[u8]) -> Result<Vec<u8>, String> {
+    os_random_bytes(1)?;
+    // Java accepts a private key for encryption and uses its public
+    // half; a public key parses directly.
+    let key = RsaPublicKey::from_public_key_der(key_der)
+        .or_else(|_| RsaPublicKey::from_pkcs1_der(key_der))
+        .or_else(|_| RsaPrivateKey::from_pkcs8_der(key_der).map(|private| RsaPublicKey::from(&private)))
+        .or_else(|_| RsaPrivateKey::from_pkcs1_der(key_der).map(|private| RsaPublicKey::from(&private)))
+        .map_err(|_| "java.security.InvalidKeyException: failed to parse RSA key".to_string())?;
+    if data.len() > key.size().saturating_sub(11) {
+        return Err(format!("javax.crypto.IllegalBlockSizeException: Data must not be longer than {} bytes", key.size() - 11));
+    }
+    key.encrypt(&mut OsRng, rsa::Pkcs1v15Encrypt, data)
+        .map_err(|e| format!("javax.crypto.IllegalBlockSizeException: {e}"))
+}
+
+pub fn rsa_pkcs1_decrypt(key_der: &[u8], data: &[u8]) -> Result<Vec<u8>, String> {
+    let key = match RsaPrivateKey::from_pkcs8_der(key_der).or_else(|_| RsaPrivateKey::from_pkcs1_der(key_der)) {
+        Ok(key) => key,
+        Err(_) => {
+            // A public key in decrypt mode initializes in Java and
+            // fails at doFinal as a padding error, not at init.
+            if rsa_key_size(key_der).is_some() {
+                return Err("javax.crypto.BadPaddingException: Padding error in verification".to_string());
+            }
+            return Err("java.security.InvalidKeyException: failed to parse RSA key".to_string());
+        }
+    };
+    if data.len() > key.size() {
+        return Err(format!("javax.crypto.IllegalBlockSizeException: Data must not be longer than {} bytes", key.size()));
+    }
+    key.decrypt(rsa::Pkcs1v15Encrypt, data)
+        .map_err(|_| "javax.crypto.BadPaddingException: Padding error in decryption".to_string())
 }
 
 fn rsa_signature_alg(alg: &str) -> Result<&'static str, String> {

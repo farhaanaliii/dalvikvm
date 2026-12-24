@@ -86,7 +86,10 @@ deep where those programs needed it and thin elsewhere:
 - `java.util.regex`: Pattern and Matcher, with the limits below.
 - `java.security` and `javax.crypto`: message digests (MD5, SHA-1,
   SHA-224/256/384/512), HMAC, AES in ECB/CBC with PKCS5 or no padding,
-  RSA PKCS#1 v1.5 signing and verification, PBKDF2, X.509 parsing,
+  RSA key pair generation, RSA/ECB/PKCS1Padding encryption and
+  decryption, X.509 and PKCS#8 key encoding round-trips through
+  KeyFactory with malformed material rejected, RSA PKCS#1 v1.5
+  signing and verification, PBKDF2, X.509 parsing,
   SecureRandom, Base64. MessageDigest, Mac, Signature and Cipher all
   stream: update calls process input into bounded state instead of
   buffering the whole message. `java.util.Base64` is covered under
@@ -153,7 +156,9 @@ Plenty of methods have never been exercised by a real program yet.
   finite automaton, so patterns using them fail visibly instead of
   matching wrong.
 - Crypto algorithm coverage is narrow and fails visibly outside it:
-  Cipher is AES ECB/CBC only (no DES, ChaCha20, GCM or CTR), Mac is
+  Cipher is AES ECB/CBC and RSA/ECB/PKCS1Padding only (no DES,
+  ChaCha20, GCM, CTR or RSA OAEP/NoPadding), KeyPairGenerator is RSA
+  only, Mac is
   HMAC only, Signature is RSA PKCS#1 v1.5 only (no ECDSA or PSS).
   KeyGenerator still generates real OS-random keys for DES, DESede,
   ARCFOUR, ChaCha20 and Blowfish with correct lengths and DES parity,

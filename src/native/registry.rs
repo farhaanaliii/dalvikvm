@@ -608,6 +608,7 @@ static NATIVE_CLASSES: &[NativeClass] = &[
     NativeClass { name: "java/io/Writer", parents: &["java/lang/Object", "java/io/Closeable"], hash: registry_hash("java/io/Writer") },
     NativeClass { name: "java/net/InetSocketAddress", parents: &["java/net/SocketAddress"], hash: registry_hash("java/net/InetSocketAddress") },
     NativeClass { name: "java/security/interfaces/RSAPublicKey", parents: &["java/security/PublicKey", "java/security/interfaces/RSAKey"], hash: registry_hash("java/security/interfaces/RSAPublicKey") },
+    NativeClass { name: "java/security/KeyPairGenerator", parents: &["java/lang/Object"], hash: registry_hash("java/security/KeyPairGenerator") },
     NativeClass { name: "java/util/MissingResourceException", parents: &["java/lang/RuntimeException"], hash: registry_hash("java/util/MissingResourceException") },
     NativeClass { name: "java/util/stream/Collectors$ToSet", parents: &["java/lang/Object", "java/util/stream/Collector"], hash: registry_hash("java/util/stream/Collectors$ToSet") },
     NativeClass { name: "org/xml/sax/XMLReader", parents: &[], hash: registry_hash("org/xml/sax/XMLReader") },
