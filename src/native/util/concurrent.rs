@@ -799,9 +799,59 @@ fn atomic_invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             atomic_store(ctx, wide, new_val);
             Some(ctx.ok_val(pack(if ctx.method.starts_with("getAnd") { old_val } else { new_val })))
         }
+        "compareAndExchange" | "weakCompareAndExchange" | "compareAndExchangeAcquire" | "compareAndExchangeRelease" => {
+            let expect = input(ctx, 1);
+            let update = input(ctx, if wide { 3 } else { 2 });
+            let old_val = atomic_value(ctx, wide);
+            if is_instance && old_val == expect {
+                atomic_store(ctx, wide, update);
+            }
+            Some(ctx.ok_val(pack(old_val)))
+        }
+        "getAndUpdate" | "updateAndGet" | "getAndAccumulate" | "accumulateAndGet" => {
+            let accumulate = matches!(ctx.method, "getAndAccumulate" | "accumulateAndGet");
+            let func_at = if accumulate { if wide { 3 } else { 2 } } else { 1 };
+            let func_id = ctx.arg(func_at);
+            if func_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let old_val = atomic_value(ctx, wide);
+            let apply = if wide { "applyAsLong" } else { "applyAsInt" };
+            let mut call_args = vec![old_val as u32];
+            if wide {
+                call_args.push((old_val >> 32) as u32);
+            }
+            if accumulate {
+                let x = input(ctx, 1);
+                call_args.push(x as u32);
+                if wide {
+                    call_args.push((x >> 32) as u32);
+                }
+            }
+            let result = match invoke_instance_method(ctx.vm, func_id, apply, &call_args) {
+                Ok(value) => normalize(value),
+                Err(e) => return Some(Err(e)),
+            };
+            atomic_store(ctx, wide, result);
+            Some(ctx.ok_val(pack(if ctx.method.starts_with("getAnd") { old_val } else { result })))
+        }
+        "floatValue" => {
+            let val = if wide { atomic_value(ctx, true) as i64 as f32 } else { atomic_value(ctx, false) as u32 as i32 as f32 };
+            Some(ctx.ok_val(val.to_bits() as u64))
+        }
+        "doubleValue" => {
+            let val = if wide { atomic_value(ctx, true) as i64 as f64 } else { atomic_value(ctx, false) as u32 as i32 as f64 };
+            Some(ctx.ok_val(val.to_bits()))
+        }
         crate::vm::METHOD_TO_STRING => {
-            let val = atomic_value(ctx, wide) as u32 as i32;
-            Some(ctx.ok_string(&val.to_string()))
+            let text = if boolean {
+                (atomic_value(ctx, false) != 0).to_string()
+            } else if wide {
+                (atomic_value(ctx, true) as i64).to_string()
+            } else {
+                (atomic_value(ctx, false) as u32 as i32).to_string()
+            };
+            Some(ctx.ok_string(&text))
         }
         _ => None,
     }
@@ -2136,6 +2186,14 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         | ("java/util/concurrent/atomic/AtomicInteger", "incrementAndGet")
         | ("java/util/concurrent/atomic/AtomicInteger", "decrementAndGet")
         | ("java/util/concurrent/atomic/AtomicInteger", "addAndGet")
+        | ("java/util/concurrent/atomic/AtomicInteger", "compareAndExchange")
+        | ("java/util/concurrent/atomic/AtomicInteger", "weakCompareAndExchange")
+        | ("java/util/concurrent/atomic/AtomicInteger", "getAndUpdate")
+        | ("java/util/concurrent/atomic/AtomicInteger", "updateAndGet")
+        | ("java/util/concurrent/atomic/AtomicInteger", "getAndAccumulate")
+        | ("java/util/concurrent/atomic/AtomicInteger", "accumulateAndGet")
+        | ("java/util/concurrent/atomic/AtomicInteger", "floatValue")
+        | ("java/util/concurrent/atomic/AtomicInteger", "doubleValue")
         | ("java/util/concurrent/atomic/AtomicInteger", crate::vm::METHOD_TO_STRING)
         | ("java/util/concurrent/atomic/AtomicBoolean", "<init>")
         | ("java/util/concurrent/atomic/AtomicBoolean", crate::vm::METHOD_GET)
@@ -2144,6 +2202,9 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         | ("java/util/concurrent/atomic/AtomicBoolean", "getAndSet")
         | ("java/util/concurrent/atomic/AtomicBoolean", "compareAndSet")
         | ("java/util/concurrent/atomic/AtomicBoolean", "weakCompareAndSet")
+        | ("java/util/concurrent/atomic/AtomicBoolean", "compareAndExchange")
+        | ("java/util/concurrent/atomic/AtomicBoolean", "weakCompareAndExchange")
+        | ("java/util/concurrent/atomic/AtomicBoolean", crate::vm::METHOD_TO_STRING)
         | ("java/util/concurrent/atomic/AtomicLong", "<init>")
         | ("java/util/concurrent/atomic/AtomicLong", crate::vm::METHOD_GET)
         | ("java/util/concurrent/atomic/AtomicLong", "longValue")
@@ -2157,7 +2218,17 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         | ("java/util/concurrent/atomic/AtomicLong", "getAndAdd")
         | ("java/util/concurrent/atomic/AtomicLong", "incrementAndGet")
         | ("java/util/concurrent/atomic/AtomicLong", "decrementAndGet")
-        | ("java/util/concurrent/atomic/AtomicLong", "addAndGet") => atomic_invoke(ctx),
+        | ("java/util/concurrent/atomic/AtomicLong", "addAndGet")
+        | ("java/util/concurrent/atomic/AtomicLong", "compareAndExchange")
+        | ("java/util/concurrent/atomic/AtomicLong", "weakCompareAndExchange")
+        | ("java/util/concurrent/atomic/AtomicLong", "getAndUpdate")
+        | ("java/util/concurrent/atomic/AtomicLong", "updateAndGet")
+        | ("java/util/concurrent/atomic/AtomicLong", "getAndAccumulate")
+        | ("java/util/concurrent/atomic/AtomicLong", "accumulateAndGet")
+        | ("java/util/concurrent/atomic/AtomicLong", "intValue")
+        | ("java/util/concurrent/atomic/AtomicLong", "floatValue")
+        | ("java/util/concurrent/atomic/AtomicLong", "doubleValue")
+        | ("java/util/concurrent/atomic/AtomicLong", crate::vm::METHOD_TO_STRING) => atomic_invoke(ctx),
 
         // AtomicReference
         ("java/util/concurrent/atomic/AtomicReference", "<init>") => {
@@ -2195,6 +2266,160 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         ("java/util/concurrent/atomic/AtomicReference", "compareAndSet")
         | ("java/util/concurrent/atomic/AtomicReference", "weakCompareAndSet") => {
             Some(atomic_reference_compare_and_set(&mut *ctx.vm, ctx.identity, ctx.args, ctx.state))
+        }
+
+
+        ("java/util/concurrent/atomic/AtomicReference", "compareAndExchange")
+        | ("java/util/concurrent/atomic/AtomicReference", "weakCompareAndExchange")
+        | ("java/util/concurrent/atomic/AtomicReference", "getAndUpdate")
+        | ("java/util/concurrent/atomic/AtomicReference", "updateAndGet")
+        | ("java/util/concurrent/atomic/AtomicReference", "getAndAccumulate")
+        | ("java/util/concurrent/atomic/AtomicReference", "accumulateAndGet") => {
+            let this_id = ctx.this();
+            let old_val = field_u32(ctx.vm, this_id, crate::vm::FIELD_VALUE);
+            let new_val = match ctx.method {
+                "compareAndExchange" | "weakCompareAndExchange" => {
+                    if old_val == ctx.arg(1) { ctx.arg(2) } else { old_val }
+                }
+                "getAndUpdate" | "updateAndGet" => {
+                    let func_id = ctx.arg(1);
+                    if func_id == 0 {
+                        return Some(Err("java.lang.NullPointerException".to_string()));
+                    }
+                    match invoke_instance_method(ctx.vm, func_id, "apply", &[old_val]) {
+                        Ok(value) => value as u32,
+                        Err(e) => return Some(Err(e)),
+                    }
+                }
+                _ => {
+                    let func_id = ctx.arg(2);
+                    if func_id == 0 {
+                        return Some(Err("java.lang.NullPointerException".to_string()));
+                    }
+                    match invoke_instance_method(ctx.vm, func_id, "apply", &[old_val, ctx.arg(1)]) {
+                        Ok(value) => value as u32,
+                        Err(e) => return Some(Err(e)),
+                    }
+                }
+            };
+            set_field(ctx.vm, this_id, crate::vm::FIELD_VALUE, new_val);
+            Some(Ok(Some(if ctx.method.starts_with("getAnd") || ctx.method.contains("Exchange") { old_val } else { new_val } as u64)))
+        }
+
+        // LongAdder and LongAccumulator keep one wide value in the
+        // AtomicLong field shape. Striping is a contention
+        // optimisation with no observable difference under the
+        // interpreter lock, so the sum is the value.
+        ("java/util/concurrent/atomic/LongAdder", "<init>")
+        | ("java/util/concurrent/atomic/LongAdder", "add")
+        | ("java/util/concurrent/atomic/LongAdder", "increment")
+        | ("java/util/concurrent/atomic/LongAdder", "decrement")
+        | ("java/util/concurrent/atomic/LongAdder", "sum")
+        | ("java/util/concurrent/atomic/LongAdder", "sumThenReset")
+        | ("java/util/concurrent/atomic/LongAdder", "reset")
+        | ("java/util/concurrent/atomic/LongAdder", "longValue")
+        | ("java/util/concurrent/atomic/LongAdder", "intValue")
+        | ("java/util/concurrent/atomic/LongAdder", "floatValue")
+        | ("java/util/concurrent/atomic/LongAdder", "doubleValue")
+        | ("java/util/concurrent/atomic/LongAdder", crate::vm::METHOD_TO_STRING) => {
+            let this_id = ctx.this();
+            let current = field_u32(ctx.vm, this_id, crate::vm::FIELD_VALUE) as u64
+                | ((field_u32(ctx.vm, this_id, "value_hi") as u64) << 32);
+            let store = |ctx: &mut NativeCall, value: u64| {
+                set_field(ctx.vm, this_id, crate::vm::FIELD_VALUE, value as u32);
+                set_field(ctx.vm, this_id, "value_hi", (value >> 32) as u32);
+            };
+            match ctx.method {
+                "<init>" => {
+                    store(ctx, 0);
+                    Some(Ok(None))
+                }
+                "add" => {
+                    store(ctx, current.wrapping_add(ctx.arg_u64(1)));
+                    Some(Ok(None))
+                }
+                "increment" => {
+                    store(ctx, current.wrapping_add(1));
+                    Some(Ok(None))
+                }
+                "decrement" => {
+                    store(ctx, current.wrapping_sub(1));
+                    Some(Ok(None))
+                }
+                "reset" => {
+                    store(ctx, 0);
+                    Some(Ok(None))
+                }
+                "sumThenReset" => {
+                    store(ctx, 0);
+                    Some(Ok(Some(current)))
+                }
+                "intValue" => Some(Ok(Some(current as u32 as i32 as i64 as u64))),
+                "floatValue" => Some(ctx.ok_val((current as i64 as f32).to_bits() as u64)),
+                "doubleValue" => Some(ctx.ok_val((current as i64 as f64).to_bits())),
+                crate::vm::METHOD_TO_STRING => Some(ctx.ok_string(&(current as i64).to_string())),
+                _ => Some(Ok(Some(current))),
+            }
+        }
+
+        ("java/util/concurrent/atomic/LongAccumulator", "<init>")
+        | ("java/util/concurrent/atomic/LongAccumulator", "accumulate")
+        | ("java/util/concurrent/atomic/LongAccumulator", crate::vm::METHOD_GET)
+        | ("java/util/concurrent/atomic/LongAccumulator", "reset")
+        | ("java/util/concurrent/atomic/LongAccumulator", "getThenReset")
+        | ("java/util/concurrent/atomic/LongAccumulator", "longValue")
+        | ("java/util/concurrent/atomic/LongAccumulator", "intValue")
+        | ("java/util/concurrent/atomic/LongAccumulator", "floatValue")
+        | ("java/util/concurrent/atomic/LongAccumulator", "doubleValue")
+        | ("java/util/concurrent/atomic/LongAccumulator", crate::vm::METHOD_TO_STRING) => {
+            let this_id = ctx.this();
+            let current = field_u32(ctx.vm, this_id, crate::vm::FIELD_VALUE) as u64
+                | ((field_u32(ctx.vm, this_id, "value_hi") as u64) << 32);
+            let identity = field_u32(ctx.vm, this_id, "_acc_identity") as u64
+                | ((field_u32(ctx.vm, this_id, "_acc_identity_hi") as u64) << 32);
+            let store = |ctx: &mut NativeCall, value: u64| {
+                set_field(ctx.vm, this_id, crate::vm::FIELD_VALUE, value as u32);
+                set_field(ctx.vm, this_id, "value_hi", (value >> 32) as u32);
+            };
+            match ctx.method {
+                "<init>" => {
+                    let func_id = ctx.arg(1);
+                    if func_id == 0 {
+                        return Some(Err("java.lang.NullPointerException".to_string()));
+                    }
+                    let initial = ctx.arg_u64(2);
+                    set_field(ctx.vm, this_id, "_acc_func", func_id);
+                    set_field(ctx.vm, this_id, "_acc_identity", initial as u32);
+                    set_field(ctx.vm, this_id, "_acc_identity_hi", (initial >> 32) as u32);
+                    store(ctx, initial);
+                    Some(Ok(None))
+                }
+                "accumulate" => {
+                    let func_id = field_u32(ctx.vm, this_id, "_acc_func");
+                    let x = ctx.arg_u64(1);
+                    let args = [current as u32, (current >> 32) as u32, x as u32, (x >> 32) as u32];
+                    match invoke_instance_method(ctx.vm, func_id, "applyAsLong", &args) {
+                        Ok(value) => {
+                            store(ctx, value);
+                            Some(Ok(None))
+                        }
+                        Err(e) => Some(Err(e)),
+                    }
+                }
+                "reset" => {
+                    store(ctx, identity);
+                    Some(Ok(None))
+                }
+                "getThenReset" => {
+                    store(ctx, identity);
+                    Some(Ok(Some(current)))
+                }
+                "intValue" => Some(Ok(Some(current as u32 as i32 as i64 as u64))),
+                "floatValue" => Some(ctx.ok_val((current as i64 as f32).to_bits() as u64)),
+                "doubleValue" => Some(ctx.ok_val((current as i64 as f64).to_bits())),
+                crate::vm::METHOD_TO_STRING => Some(ctx.ok_string(&(current as i64).to_string())),
+                _ => Some(Ok(Some(current))),
+            }
         }
 
         ("java/util/concurrent/Executors", "newWorkStealingPool")
