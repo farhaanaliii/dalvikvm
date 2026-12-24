@@ -484,7 +484,7 @@ fn parse_iso_date_time(text: &str, style: u32) -> Result<(Date, Time, usize), St
 }
 
 fn check_instant_range(sec: i64, nano: u32) -> Result<(i64, u32), String> {
-    if sec < INSTANT_MIN_SEC || sec > INSTANT_MAX_SEC {
+    if !(INSTANT_MIN_SEC..=INSTANT_MAX_SEC).contains(&sec) {
         return Err(dte("Instant exceeds minimum or maximum instant".to_string()));
     }
 
@@ -611,7 +611,7 @@ fn parse_scaled(text: &str) -> Option<i128> {
 }
 
 fn parse_duration(text: &str) -> Result<(i64, u32), String> {
-    let fail = || format!("java.time.format.DateTimeParseException: Text cannot be parsed to a Duration");
+    let fail = || "java.time.format.DateTimeParseException: Text cannot be parsed to a Duration".to_string();
     let (negate, body) = if let Some(r) = text.strip_prefix('-') {
         (true, r)
     } else if let Some(r) = text.strip_prefix('+') {
@@ -904,7 +904,7 @@ fn format_pattern(pattern: &str, date: Option<Date>, time: Option<Time>, offset:
                     'H' => out.push_str(&pad(time.map(|t| t.0).unwrap_or(0), count)),
                     'h' => {
                         let h = time.map(|t| t.0).unwrap_or(0);
-                        out.push_str(&pad(if h % 12 == 0 { 12 } else { h % 12 }, count));
+                        out.push_str(&pad(if h.is_multiple_of(12) { 12 } else { h % 12 }, count));
                     }
                     'K' => out.push_str(&pad(time.map(|t| t.0 % 12).unwrap_or(0), count)),
                     'k' => {
@@ -1754,7 +1754,7 @@ pub fn invoke(ctx: &mut NativeCall) -> NativeResult {
                 Err(e) => err_result(e),
             }
         }
-        _ => return invoke_date_time(ctx, &class, method, this),
+        _ => invoke_date_time(ctx, &class, method, this),
     }
 }
 
@@ -2072,7 +2072,7 @@ fn invoke_date_time(ctx: &mut NativeCall, class: &str, method: &str, this: u32) 
             }
             "plus" | "minus" => {
                 let sign = if method == "minus" { -1 } else { 1 };
-                if ctx.sig.as_deref().is_some_and(|sig| sig.starts_with("(JLjava/time/temporal/TemporalUnit;)")) {
+                if ctx.sig.is_some_and(|sig| sig.starts_with("(JLjava/time/temporal/TemporalUnit;)")) {
                     let unit = unit_name(ctx.vm, ctx.arg(3));
                     let amount = ctx.arg_u64(1) as i64 * sign;
                     if let Some(step) = unit_nanos(&unit) {
@@ -2277,7 +2277,7 @@ fn invoke_instant(ctx: &mut NativeCall, class: &str, method: &str, this: u32) ->
         }
         ("java/time/Instant", "plus") | ("java/time/Instant", "minus") => {
             let sign = if method == "minus" { -1i128 } else { 1 };
-            let nanos = if ctx.sig.as_deref().is_some_and(|sig| sig.starts_with("(JLjava/time/temporal/TemporalUnit;)")) {
+            let nanos = if ctx.sig.is_some_and(|sig| sig.starts_with("(JLjava/time/temporal/TemporalUnit;)")) {
                 let unit = unit_name(ctx.vm, ctx.arg(3));
                 match unit_nanos(&unit) {
                     Some(step) => ctx.arg_u64(1) as i64 as i128 * step * sign,
@@ -2414,7 +2414,7 @@ fn invoke_instant(ctx: &mut NativeCall, class: &str, method: &str, this: u32) ->
         ("java/time/Duration", "plus") | ("java/time/Duration", "minus") => {
             let (sec, nano) = read_duration(ctx.vm, this);
             let total = sec as i128 * 1000000000 + nano as i128;
-            let delta = if ctx.sig.as_deref().is_some_and(|sig| sig.starts_with("(JLjava/time/temporal/TemporalUnit;)")) {
+            let delta = if ctx.sig.is_some_and(|sig| sig.starts_with("(JLjava/time/temporal/TemporalUnit;)")) {
                 let unit = unit_name(ctx.vm, ctx.arg(3));
                 match unit_nanos(&unit) {
                     Some(step) => ctx.arg_u64(1) as i64 as i128 * step,
@@ -2658,7 +2658,7 @@ fn invoke_instant(ctx: &mut NativeCall, class: &str, method: &str, this: u32) ->
         ("java/time/ZoneOffset", "getTotalSeconds") => ok_int(f(ctx.vm, this, "offset")),
         ("java/time/zone/ZoneRules", "getOffset") => {
             let zone = read_zone_id_string(ctx.vm, this);
-            let offset = if ctx.sig.as_deref().is_some_and(|sig| sig.contains("Instant")) {
+            let offset = if ctx.sig.is_some_and(|sig| sig.contains("Instant")) {
                 let (sec, _) = read_instant(ctx.vm, ctx.arg(1));
                 zone_offset_seconds(&zone, sec).unwrap_or(0)
             } else {
@@ -2672,7 +2672,7 @@ fn invoke_instant(ctx: &mut NativeCall, class: &str, method: &str, this: u32) ->
             let zone = read_zone_id_string(ctx.vm, this);
             ok_bool(parse_offset_seconds(&zone).is_some() || zone == "Z" || matches!(zone.as_str(), "UTC" | "GMT" | "UT"))
         }
-        _ => return invoke_rest(ctx, class, method, this),
+        _ => invoke_rest(ctx, class, method, this),
     }
 }
 
@@ -3292,7 +3292,7 @@ fn invoke_common(ctx: &mut NativeCall, class: &str, method: &str, this: u32) -> 
         "isSupported" => {
             let supported = if class_of(ctx.vm, ctx.arg(1)) == "java/time/temporal/WeekFields$ComputedDayOfField" {
                 temporal_parts(ctx.vm, this).0.is_some()
-            } else if ctx.sig.as_deref().is_some_and(|sig| sig.contains("TemporalUnit")) {
+            } else if ctx.sig.is_some_and(|sig| sig.contains("TemporalUnit")) {
                 let unit = unit_name(ctx.vm, ctx.arg(1));
                 match class {
                     "java/time/LocalDate" => matches!(unit.as_str(), "DAYS" | "WEEKS" | "MONTHS" | "YEARS" | "DECADES" | "CENTURIES" | "MILLENNIA" | "ERAS"),

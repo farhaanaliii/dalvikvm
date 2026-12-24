@@ -217,13 +217,10 @@ pub(crate) fn zone_offset_seconds(id: &str, epoch_sec: i64) -> Option<i32> {
 }
 
 pub(crate) fn parse_offset_seconds(text: &str) -> Option<i32> {
-    let (sign, rest) = if let Some(r) = text.strip_prefix('+') {
-        (1i32, r)
-    } else if let Some(r) = text.strip_prefix('-') {
-        (-1i32, r)
-    } else {
-        return None;
-    };
+    let (sign, rest) = text
+        .strip_prefix('+')
+        .map(|r| (1i32, r))
+        .or_else(|| text.strip_prefix('-').map(|r| (-1i32, r)))?;
     let parts: Vec<&str> = rest.split(':').collect();
     let (h, m, sec) = match parts.len() {
         1 if rest.len() <= 2 => (rest.parse::<i32>().ok()?, 0, 0),

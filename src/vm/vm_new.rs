@@ -277,7 +277,8 @@ impl Vm {
             let mut min_dt = date(-999999999, 1, 1);
             min_dt.extend(time(0, 0, 0, 0));
             let secs = |sec: i64, nano: u32| vec![("seconds_low", sec as u32), ("seconds_high", (sec >> 32) as u32), ("nano", nano)];
-            let constants: Vec<(&str, &str, Vec<(&str, u32)>)> = vec![
+            type EnumConstants = Vec<(&'static str, &'static str, Vec<(&'static str, u32)>)>;
+            let constants: EnumConstants = vec![
                 ("Ljava/time/LocalDate;", "MAX", date(999999999, 12, 31)),
                 ("Ljava/time/LocalDate;", "MIN", date(-999999999, 1, 1)),
                 ("Ljava/time/LocalDate;", "EPOCH", date(1970, 1, 1)),
