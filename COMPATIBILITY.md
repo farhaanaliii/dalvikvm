@@ -67,7 +67,8 @@ deep where those programs needed it and thin elsewhere:
   sets and maps, views and wrappers, `Collections.newSetFromMap`,
   empty and singleton collections), Arrays, Collections, Objects,
   Properties, Random, UUID, BitSet, Calendar and TimeZone, streams,
-  spliterators and Optionals, Base64 (including MIME encoding), and zip entries.
+  spliterators and Optionals, Base64 (including MIME encoding), HexFormat
+  (lower/upper case formatHex and parseHex), and zip entries.
   `Iterable.forEach` interleaves iterator and consumer calls like
   the JDK, including self-returning cursor iterators.
 - `java.math`: BigInteger, BigDecimal, MathContext.

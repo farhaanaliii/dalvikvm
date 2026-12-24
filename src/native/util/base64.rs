@@ -89,8 +89,96 @@ fn decode_with_flags(ctx: &NativeCall, data: &[u8]) -> Result<Vec<u8>, String> {
     result.map_err(|e| format!("java.lang.IllegalArgumentException: {}", e))
 }
 
+fn make_hex_format(ctx: &mut NativeCall, upper: u32) -> u32 {
+    let mut fields = crate::hash::InternalMap::default();
+    fields.insert("upper".to_string(), upper);
+    ctx.vm.heap.alloc(DalvikObject::Instance {
+        class_name: crate::vm::intern_class_name("Ljava/util/HexFormat;"),
+        fields: fields.into(),
+    })
+}
+
 pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
     match (ctx.class, ctx.method) {
+        ("java/util/HexFormat", "of") => {
+            let id = make_hex_format(ctx, 0);
+            Some(Ok(Some(id as u64)))
+        }
+
+        ("java/util/HexFormat", "withUpperCase") => {
+            let id = make_hex_format(ctx, 1);
+            Some(Ok(Some(id as u64)))
+        }
+
+        ("java/util/HexFormat", "withLowerCase") => {
+            let id = make_hex_format(ctx, 0);
+            Some(Ok(Some(id as u64)))
+        }
+
+        ("java/util/HexFormat", "isUpperCase") => {
+            Some(Ok(Some(field_u32(ctx.vm, ctx.this(), "upper") as u64)))
+        }
+
+        ("java/util/HexFormat", "formatHex") => {
+            let arr_id = ctx.arg(1);
+            let bytes = match ctx.vm.heap.get(arr_id) {
+                Some(DalvikObject::Array { data: ArrayData::Byte(bytes), .. }) => to_u8_vec(bytes),
+                _ => return Some(Err("java.lang.NullPointerException".to_string())),
+            };
+            let (from, to) = if ctx.args.len() >= 4 {
+                (ctx.arg_i32(2), ctx.arg_i32(3))
+            } else {
+                (0, bytes.len() as i32)
+            };
+            if from < 0 || to < from || to as usize > bytes.len() {
+                return Some(Err(format!("java.lang.IndexOutOfBoundsException: Range [{from}, {to}) out of bounds for length {}", bytes.len())));
+            }
+
+            let digits: &[u8; 16] = if field_u32(ctx.vm, ctx.this(), "upper") != 0 {
+                b"0123456789ABCDEF"
+            } else {
+                b"0123456789abcdef"
+            };
+            let mut out = String::with_capacity((to - from) as usize * 2);
+            for &byte in &bytes[from as usize..to as usize] {
+                out.push(digits[(byte >> 4) as usize] as char);
+                out.push(digits[(byte & 0x0f) as usize] as char);
+            }
+
+            let id = ctx.vm.heap.alloc_string(&out);
+            Some(Ok(Some(id as u64)))
+        }
+
+        ("java/util/HexFormat", "parseHex") => {
+            let text = match ctx.vm.heap.get_string(ctx.arg(1)) {
+                Some(text) => text.to_string(),
+                None => return Some(Err("java.lang.NullPointerException".to_string())),
+            };
+            let chars: Vec<char> = text.chars().collect();
+            if chars.len() % 2 != 0 {
+                return Some(Err(format!("java.lang.IllegalArgumentException: string length not even: {}", chars.len())));
+            }
+
+            let mut out = Vec::with_capacity(chars.len() / 2);
+            for pair in chars.as_chunks::<2>().0 {
+                let mut byte = 0u8;
+                for &ch in pair {
+                    let digit = match ch.to_digit(16) {
+                        Some(digit) => digit as u8,
+                        None => return Some(Err(format!("java.lang.NumberFormatException: not a hexadecimal digit: \"{ch}\" = {}", ch as u32))),
+                    };
+                    byte = (byte << 4) | digit;
+                }
+                out.push(byte as i8);
+            }
+
+            let id = ctx.vm.heap.alloc(DalvikObject::Array {
+                element_type: crate::vm::intern_class_name("B"),
+                data: ArrayData::Byte(out),
+            });
+            Some(Ok(Some(id as u64)))
+        }
+
         ("java/util/Base64", "getEncoder") => {
             let id = make_codec(ctx, "Ljava/util/Base64$Encoder;", 0, 1, 0);
             Some(Ok(Some(id as u64)))

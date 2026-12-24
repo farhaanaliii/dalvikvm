@@ -222,6 +222,7 @@ static NATIVE_CLASSES: &[NativeClass] = &[
     NativeClass { name: "org/xml/sax/ext/EntityResolver2", parents: &["org/xml/sax/EntityResolver"], hash: registry_hash("org/xml/sax/ext/EntityResolver2") },
     NativeClass { name: "java/lang/reflect/Member", parents: &[], hash: registry_hash("java/lang/reflect/Member") },
     NativeClass { name: "java/util/regex/MatchResult", parents: &[], hash: registry_hash("java/util/regex/MatchResult") },
+    NativeClass { name: "java/util/HexFormat", parents: &["java/lang/Object"], hash: registry_hash("java/util/HexFormat") },
     NativeClass { name: "java/security/Key", parents: &["java/io/Serializable"], hash: registry_hash("java/security/Key") },
     NativeClass { name: "java/util/function/Predicate$And", parents: &["java/lang/Object", "java/util/function/Predicate"], hash: registry_hash("java/util/function/Predicate$And") },
     NativeClass { name: "java/net/Proxy", parents: &["java/lang/Object"], hash: registry_hash("java/net/Proxy") },
