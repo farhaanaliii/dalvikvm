@@ -1294,22 +1294,109 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(Ok(None))
         }
 
+        // SynchronousQueue handoff: one slot plus a waiting-taker
+        // count. offer hands off only to a waiting taker, put
+        // waits until its element is taken, take and timed poll
+        // register as takers while they wait. Pool workers are
+        // not guest takers, so an offer to a pool queue with no
+        // guest taker still returns false.
         ("java/util/concurrent/SynchronousQueue", "offer")
-        | ("java/util/concurrent/SynchronousQueue", crate::vm::METHOD_ADD) => {
-            if ctx.arg(1) == 0 {
+        | ("java/util/concurrent/SynchronousQueue", crate::vm::METHOD_ADD)
+        | ("java/util/concurrent/SynchronousQueue", crate::vm::METHOD_PUT) => {
+            let this_id = ctx.this();
+            let elem = ctx.arg(1);
+            if elem == 0 {
                 return Some(Err("java.lang.NullPointerException".to_string()));
             }
-            // No waiting taker is modeled outside a pool handoff, so
-            // a direct offer cannot hand off.
-            if ctx.method == "offer" {
-                Some(ctx.ok_bool(false))
+            let timed = ctx.method == "offer" && ctx.sig.is_some_and(|sig| sig.contains("TimeUnit"));
+            let deadline = if timed {
+                match timed_deadline(ctx, 2) {
+                    Ok(deadline) => deadline,
+                    Err(e) => return Some(Err(e)),
+                }
             } else {
-                Some(Err("java.lang.IllegalStateException: Queue full".to_string()))
+                None
+            };
+            if ctx.method != crate::vm::METHOD_PUT {
+                loop {
+                    let slot = field_u32(ctx.vm, this_id, "_sq_elem");
+                    let takers = field_u32(ctx.vm, this_id, "_sq_takers");
+                    if slot == 0 && takers > 0 {
+                        set_field(ctx.vm, this_id, "_sq_elem", elem);
+                        return Some(ctx.ok_bool(true));
+                    }
+                    if !timed {
+                        if ctx.method == "offer" {
+                            return Some(ctx.ok_bool(false));
+                        }
+                        return Some(Err("java.lang.IllegalStateException: Queue full".to_string()));
+                    }
+                    match poll_wait(ctx, deadline) {
+                        Ok(true) => {}
+                        Ok(false) => return Some(ctx.ok_bool(false)),
+                        Err(e) => return Some(Err(e)),
+                    }
+                }
             }
+            loop {
+                if field_u32(ctx.vm, this_id, "_sq_elem") == 0 {
+                    set_field(ctx.vm, this_id, "_sq_elem", elem);
+                    break;
+                }
+                if let Err(e) = poll_wait(ctx, None) {
+                    return Some(Err(e));
+                }
+            }
+            while field_u32(ctx.vm, this_id, "_sq_elem") == elem {
+                if let Err(e) = poll_wait(ctx, None) {
+                    return Some(Err(e));
+                }
+            }
+            Some(Ok(None))
         }
 
         ("java/util/concurrent/SynchronousQueue", "poll")
-        | ("java/util/concurrent/SynchronousQueue", "peek") => Some(Ok(Some(0))),
+        | ("java/util/concurrent/SynchronousQueue", "take") => {
+            let this_id = ctx.this();
+            let timed = ctx.method == "poll" && ctx.sig.is_some_and(|sig| sig.contains("TimeUnit"));
+            let deadline = if timed {
+                match timed_deadline(ctx, 1) {
+                    Ok(deadline) => deadline,
+                    Err(e) => return Some(Err(e)),
+                }
+            } else {
+                None
+            };
+            if ctx.method == "poll" && !timed {
+                let slot = field_u32(ctx.vm, this_id, "_sq_elem");
+                if slot != 0 {
+                    set_field(ctx.vm, this_id, "_sq_elem", 0);
+                }
+                return Some(Ok(Some(slot as u64)));
+            }
+            let takers = field_u32(ctx.vm, this_id, "_sq_takers");
+            set_field(ctx.vm, this_id, "_sq_takers", takers + 1);
+            let outcome = loop {
+                let slot = field_u32(ctx.vm, this_id, "_sq_elem");
+                if slot != 0 {
+                    set_field(ctx.vm, this_id, "_sq_elem", 0);
+                    break Ok(slot);
+                }
+                match poll_wait(ctx, deadline) {
+                    Ok(true) => {}
+                    Ok(false) => break Ok(0),
+                    Err(e) => break Err(e),
+                }
+            };
+            let takers = field_u32(ctx.vm, this_id, "_sq_takers");
+            set_field(ctx.vm, this_id, "_sq_takers", takers.saturating_sub(1));
+            match outcome {
+                Ok(slot) => Some(Ok(Some(slot as u64))),
+                Err(e) => Some(Err(e)),
+            }
+        }
+
+        ("java/util/concurrent/SynchronousQueue", "peek") => Some(Ok(Some(0))),
 
         ("java/util/concurrent/SynchronousQueue", crate::vm::METHOD_SIZE)
         | ("java/util/concurrent/SynchronousQueue", "remainingCapacity")
@@ -1319,7 +1406,8 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
 
         ("java/util/concurrent/SynchronousQueue", crate::vm::METHOD_CLEAR) => Some(Ok(None)),
 
-        ("java/util/concurrent/SynchronousQueue", crate::vm::METHOD_REMOVE) => Some(ctx.ok_bool(false)),
+        ("java/util/concurrent/SynchronousQueue", crate::vm::METHOD_REMOVE)
+        | ("java/util/concurrent/SynchronousQueue", "contains") => Some(ctx.ok_bool(false)),
 
         ("java/util/concurrent/ArrayBlockingQueue", "offer")
         | ("java/util/concurrent/LinkedBlockingQueue", "offer")
@@ -1335,19 +1423,47 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             if elem == 0 {
                 return Some(Err("java.lang.NullPointerException".to_string()));
             }
+            if ctx.method == "offer" && ctx.sig.is_some_and(|sig| sig.contains("TimeUnit"))
+                && let Err(e) = timed_deadline(ctx, 2) {
+                return Some(Err(e));
+            }
 
             let capacity = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_CAPACITY).copied().unwrap_or(0) as usize,
                 _ => 0,
             };
 
-            let size = ctx.vm.heap.coll(this_id).map(|coll| coll.elems.len()).unwrap_or(0);
+            let mut size = ctx.vm.heap.coll(this_id).map(|coll| coll.elems.len()).unwrap_or(0);
             if size >= capacity {
-                return match ctx.method {
-                    "offer" => Some(ctx.ok_bool(false)),
-                    crate::vm::METHOD_ADD => Some(Err("java.lang.IllegalStateException: Queue full".to_string())),
-                    _ => Some(Err("java.lang.InterruptedException".to_string())),
+                if ctx.method == crate::vm::METHOD_ADD {
+                    return Some(Err("java.lang.IllegalStateException: Queue full".to_string()));
+                }
+                // put waits for space; timed offer waits until its
+                // deadline and then returns false; plain offer
+                // returns false at once.
+                let timed = ctx.method == "offer" && ctx.sig.is_some_and(|sig| sig.contains("TimeUnit"));
+                if ctx.method == "offer" && !timed {
+                    return Some(ctx.ok_bool(false));
+                }
+                let deadline = if timed {
+                    match timed_deadline(ctx, 2) {
+                        Ok(deadline) => deadline,
+                        Err(e) => return Some(Err(e)),
+                    }
+                } else {
+                    None
                 };
+                loop {
+                    size = ctx.vm.heap.coll(this_id).map(|coll| coll.elems.len()).unwrap_or(0);
+                    if size < capacity {
+                        break;
+                    }
+                    match poll_wait(ctx, deadline) {
+                        Ok(true) => {}
+                        Ok(false) => return Some(ctx.ok_bool(false)),
+                        Err(e) => return Some(Err(e)),
+                    }
+                }
             }
 
             if let Some(coll) = ctx.vm.heap.ensure_coll(this_id, CollKind::List) { coll.bump_version_append(); coll.elems.push(elem); }
@@ -1377,6 +1493,10 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         | ("java/util/concurrent/LinkedBlockingQueue", "element")
         | ("java/util/concurrent/ScheduledThreadPoolExecutor$DelayedWorkQueue", "element") => {
             let this_id = ctx.this();
+            if ctx.method == "poll" && ctx.sig.is_some_and(|sig| sig.contains("TimeUnit"))
+                && let Err(e) = timed_deadline(ctx, 1) {
+                return Some(Err(e));
+            }
             // remove(Object) removes that element wherever it sits,
             // including from a pool queue it mirrors.
             if ctx.method == crate::vm::METHOD_REMOVE && ctx.args.len() > 1 {
@@ -1400,13 +1520,37 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 return Some(ctx.ok_bool(removed));
             }
 
-            let head = ctx.vm.heap.coll(this_id).and_then(|coll| coll.elems.first().copied()).unwrap_or(0);
+            let mut head = ctx.vm.heap.coll(this_id).and_then(|coll| coll.elems.first().copied()).unwrap_or(0);
             if head == 0 {
-                return match ctx.method {
-                    "poll" | "peek" => Some(Ok(Some(0))),
-                    "take" => Some(Err("java.lang.InterruptedException".to_string())),
-                    _ => Some(Err("java.util.NoSuchElementException".to_string())),
+                // take waits for an element; timed poll waits
+                // until its deadline and then returns null; plain
+                // poll and peek return null at once.
+                let timed = ctx.method == "poll" && ctx.sig.is_some_and(|sig| sig.contains("TimeUnit"));
+                if ctx.method != "take" && !timed {
+                    return match ctx.method {
+                        "poll" | "peek" => Some(Ok(Some(0))),
+                        _ => Some(Err("java.util.NoSuchElementException".to_string())),
+                    };
+                }
+                let deadline = if timed {
+                    match timed_deadline(ctx, 1) {
+                        Ok(deadline) => deadline,
+                        Err(e) => return Some(Err(e)),
+                    }
+                } else {
+                    None
                 };
+                loop {
+                    head = ctx.vm.heap.coll(this_id).and_then(|coll| coll.elems.first().copied()).unwrap_or(0);
+                    if head != 0 {
+                        break;
+                    }
+                    match poll_wait(ctx, deadline) {
+                        Ok(true) => {}
+                        Ok(false) => return Some(Ok(Some(0))),
+                        Err(e) => return Some(Err(e)),
+                    }
+                }
             }
 
             if matches!(ctx.method, "poll" | "take" | crate::vm::METHOD_REMOVE) {
@@ -1469,6 +1613,19 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(Ok(None))
         }
 
+        ("java/util/concurrent/ArrayBlockingQueue", "contains")
+        | ("java/util/concurrent/LinkedBlockingQueue", "contains")
+        | ("java/util/concurrent/ArrayBlockingQueue", crate::vm::METHOD_ITERATOR)
+        | ("java/util/concurrent/LinkedBlockingQueue", crate::vm::METHOD_ITERATOR) => {
+            let this_id = ctx.this();
+            if ctx.method == crate::vm::METHOD_ITERATOR {
+                return Some(Ok(Some(super::snapshot_iterator(ctx.vm, this_id, 0))));
+            }
+            let elem = ctx.arg(1);
+            let found = elem != 0 && queue_elems(ctx, this_id).iter().any(|&id| super::super::common::objects_equal(ctx.vm, id, elem));
+            Some(ctx.ok_bool(found))
+        }
+
         ("java/util/concurrent/ArrayBlockingQueue", "drainTo")
         | ("java/util/concurrent/LinkedBlockingQueue", "drainTo")
         | ("java/util/concurrent/ScheduledThreadPoolExecutor$DelayedWorkQueue", "drainTo") => {
@@ -1496,6 +1653,472 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 }
             }
             Some(Ok(Some(drained.len() as u64)))
+        }
+
+
+        // PriorityBlockingQueue: unbounded, elements kept sorted
+        // so the head is always the least. Guest threads are
+        // serialised by the interpreter lock; take waits by
+        // polling with the lock released.
+        ("java/util/concurrent/PriorityBlockingQueue", "<init>") => {
+            let this_id = ctx.this();
+            queue_store(ctx, this_id, &[]);
+            set_field(ctx.vm, this_id, crate::vm::FIELD_CAPACITY, i32::MAX as u32);
+            let mut comp_id = 0;
+            let mut coll_id = 0;
+            if ctx.sig.is_some_and(|sig| sig.contains("Comparator")) {
+                comp_id = ctx.arg(ctx.args.len() - 1);
+            }
+            if ctx.sig.is_some_and(|sig| sig.contains("Collection") || sig.contains("PriorityQueue") || sig.contains("SortedSet")) {
+                coll_id = ctx.arg(1);
+                if coll_id == 0 {
+                    return Some(Err("java.lang.NullPointerException".to_string()));
+                }
+                let inherited = field_u32(ctx.vm, coll_id, crate::vm::FIELD_COMPARATOR);
+                if comp_id == 0 {
+                    comp_id = inherited;
+                }
+            }
+            if ctx.sig.is_some_and(|sig| sig.starts_with("(I")) && ctx.arg_i32(1) < 1 {
+                return Some(Err("java.lang.IllegalArgumentException".to_string()));
+            }
+            if comp_id != 0 {
+                set_field(ctx.vm, this_id, crate::vm::FIELD_COMPARATOR, comp_id);
+            }
+            if coll_id != 0 {
+                let elems = super::get_collection_items(ctx.vm, coll_id);
+                for elem in elems {
+                    if elem == 0 {
+                        return Some(Err("java.lang.NullPointerException".to_string()));
+                    }
+                    queue_push(ctx, this_id, elem);
+                }
+                if let Err(e) = super::sort_list(ctx.vm, this_id, comp_id) {
+                    return Some(Err(e));
+                }
+            }
+            Some(Ok(None))
+        }
+
+        ("java/util/concurrent/PriorityBlockingQueue", "offer")
+        | ("java/util/concurrent/PriorityBlockingQueue", crate::vm::METHOD_ADD)
+        | ("java/util/concurrent/PriorityBlockingQueue", crate::vm::METHOD_PUT) => {
+            let this_id = ctx.this();
+            let elem = ctx.arg(1);
+            if elem == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            if ctx.method == "offer" && ctx.sig.is_some_and(|sig| sig.contains("TimeUnit"))
+                && let Err(e) = timed_deadline(ctx, 2) {
+                return Some(Err(e));
+            }
+            queue_push(ctx, this_id, elem);
+            let comp_id = field_u32(ctx.vm, this_id, crate::vm::FIELD_COMPARATOR);
+            if let Err(e) = super::sort_list(ctx.vm, this_id, comp_id) {
+                return Some(Err(e));
+            }
+            if ctx.method == crate::vm::METHOD_PUT {
+                Some(Ok(None))
+            } else {
+                Some(ctx.ok_bool(true))
+            }
+        }
+
+        ("java/util/concurrent/PriorityBlockingQueue", "poll")
+        | ("java/util/concurrent/PriorityBlockingQueue", "take")
+        | ("java/util/concurrent/PriorityBlockingQueue", "peek")
+        | ("java/util/concurrent/PriorityBlockingQueue", "element")
+        | ("java/util/concurrent/PriorityBlockingQueue", crate::vm::METHOD_REMOVE) => {
+            let this_id = ctx.this();
+            if ctx.method == crate::vm::METHOD_REMOVE && ctx.args.len() > 1 {
+                let elem = ctx.arg(1);
+                let mut elems = queue_elems(ctx, this_id);
+                let removed = match elems.iter().position(|&id| super::super::common::objects_equal(ctx.vm, id, elem)) {
+                    Some(pos) => {
+                        elems.remove(pos);
+                        queue_store(ctx, this_id, &elems);
+                        true
+                    }
+                    None => false,
+                };
+                return Some(ctx.ok_bool(removed));
+            }
+            let timed = ctx.method == "poll" && ctx.sig.is_some_and(|sig| sig.contains("TimeUnit"));
+            let deadline = if timed {
+                match timed_deadline(ctx, 1) {
+                    Ok(deadline) => deadline,
+                    Err(e) => return Some(Err(e)),
+                }
+            } else {
+                None
+            };
+            loop {
+                let head = queue_elems(ctx, this_id).first().copied().unwrap_or(0);
+                if head != 0 {
+                    if matches!(ctx.method, "poll" | "take" | crate::vm::METHOD_REMOVE) {
+                        queue_pop_head(ctx, this_id);
+                    }
+                    return Some(Ok(Some(head as u64)));
+                }
+                if ctx.method != "take" && !timed {
+                    return match ctx.method {
+                        "poll" | "peek" => Some(Ok(Some(0))),
+                        _ => Some(Err("java.util.NoSuchElementException".to_string())),
+                    };
+                }
+                match poll_wait(ctx, deadline) {
+                    Ok(true) => {}
+                    Ok(false) => return Some(Ok(Some(0))),
+                    Err(e) => return Some(Err(e)),
+                }
+            }
+        }
+
+        ("java/util/concurrent/PriorityBlockingQueue", crate::vm::METHOD_SIZE)
+        | ("java/util/concurrent/PriorityBlockingQueue", crate::vm::METHOD_IS_EMPTY)
+        | ("java/util/concurrent/PriorityBlockingQueue", "remainingCapacity")
+        | ("java/util/concurrent/PriorityBlockingQueue", crate::vm::METHOD_CLEAR)
+        | ("java/util/concurrent/PriorityBlockingQueue", "contains")
+        | ("java/util/concurrent/PriorityBlockingQueue", crate::vm::METHOD_ITERATOR)
+        | ("java/util/concurrent/PriorityBlockingQueue", "comparator")
+        | ("java/util/concurrent/PriorityBlockingQueue", "drainTo") => {
+            let this_id = ctx.this();
+            match ctx.method {
+                crate::vm::METHOD_SIZE => Some(Ok(Some(queue_elems(ctx, this_id).len() as u64))),
+                crate::vm::METHOD_IS_EMPTY => Some(ctx.ok_bool(queue_elems(ctx, this_id).is_empty())),
+                "remainingCapacity" => Some(Ok(Some(i32::MAX as u64))),
+                crate::vm::METHOD_CLEAR => {
+                    queue_store(ctx, this_id, &[]);
+                    Some(Ok(None))
+                }
+                "contains" => {
+                    let elem = ctx.arg(1);
+                    let found = elem != 0 && queue_elems(ctx, this_id).iter().any(|&id| super::super::common::objects_equal(ctx.vm, id, elem));
+                    Some(ctx.ok_bool(found))
+                }
+                crate::vm::METHOD_ITERATOR => Some(Ok(Some(super::snapshot_iterator(ctx.vm, this_id, 0)))),
+                "comparator" => Some(Ok(Some(field_u32(ctx.vm, this_id, crate::vm::FIELD_COMPARATOR) as u64))),
+                _ => {
+                    let target_id = ctx.arg(1);
+                    if target_id == 0 {
+                        return Some(Err("java.lang.NullPointerException".to_string()));
+                    }
+                    if target_id == this_id {
+                        return Some(Err("java.lang.IllegalArgumentException".to_string()));
+                    }
+                    let max = if ctx.args.len() > 2 { ctx.arg_i32(2).max(0) as usize } else { usize::MAX };
+                    let elems = queue_elems(ctx, this_id);
+                    let drained: Vec<u32> = elems.iter().take(max).copied().collect();
+                    queue_store(ctx, this_id, &elems[drained.len().min(elems.len())..]);
+                    for elem in &drained {
+                        queue_push(ctx, target_id, *elem);
+                    }
+                    Some(Ok(Some(drained.len() as u64)))
+                }
+            }
+        }
+
+        // DelayQueue: head is the element with the least remaining
+        // delay; poll returns it only once expired, peek returns
+        // it regardless, take waits for expiry.
+        ("java/util/concurrent/DelayQueue", "<init>") => {
+            let this_id = ctx.this();
+            queue_store(ctx, this_id, &[]);
+            set_field(ctx.vm, this_id, crate::vm::FIELD_CAPACITY, i32::MAX as u32);
+            if ctx.args.len() > 1 {
+                let coll_id = ctx.arg(1);
+                if coll_id == 0 {
+                    return Some(Err("java.lang.NullPointerException".to_string()));
+                }
+                for elem in super::get_collection_items(ctx.vm, coll_id) {
+                    if elem == 0 {
+                        return Some(Err("java.lang.NullPointerException".to_string()));
+                    }
+                    queue_push(ctx, this_id, elem);
+                }
+                if let Err(e) = sort_delay_queue(ctx, this_id) {
+                    return Some(Err(e));
+                }
+            }
+            Some(Ok(None))
+        }
+
+        ("java/util/concurrent/DelayQueue", "offer")
+        | ("java/util/concurrent/DelayQueue", crate::vm::METHOD_ADD)
+        | ("java/util/concurrent/DelayQueue", crate::vm::METHOD_PUT) => {
+            let this_id = ctx.this();
+            let elem = ctx.arg(1);
+            if elem == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            if ctx.method == "offer" && ctx.sig.is_some_and(|sig| sig.contains("TimeUnit"))
+                && let Err(e) = timed_deadline(ctx, 2) {
+                return Some(Err(e));
+            }
+            if let Err(e) = delayed_remaining_nanos(ctx, elem) {
+                return Some(Err(e));
+            }
+            queue_push(ctx, this_id, elem);
+            if let Err(e) = sort_delay_queue(ctx, this_id) {
+                return Some(Err(e));
+            }
+            if ctx.method == crate::vm::METHOD_PUT {
+                Some(Ok(None))
+            } else {
+                Some(ctx.ok_bool(true))
+            }
+        }
+
+        ("java/util/concurrent/DelayQueue", "poll")
+        | ("java/util/concurrent/DelayQueue", "take")
+        | ("java/util/concurrent/DelayQueue", "peek")
+        | ("java/util/concurrent/DelayQueue", "element")
+        | ("java/util/concurrent/DelayQueue", crate::vm::METHOD_REMOVE) => {
+            let this_id = ctx.this();
+            if ctx.method == crate::vm::METHOD_REMOVE && ctx.args.len() > 1 {
+                let elem = ctx.arg(1);
+                let mut elems = queue_elems(ctx, this_id);
+                let removed = match elems.iter().position(|&id| super::super::common::objects_equal(ctx.vm, id, elem)) {
+                    Some(pos) => {
+                        elems.remove(pos);
+                        queue_store(ctx, this_id, &elems);
+                        true
+                    }
+                    None => false,
+                };
+                return Some(ctx.ok_bool(removed));
+            }
+            let timed = ctx.method == "poll" && ctx.sig.is_some_and(|sig| sig.contains("TimeUnit"));
+            let deadline = if timed {
+                match timed_deadline(ctx, 1) {
+                    Ok(deadline) => deadline,
+                    Err(e) => return Some(Err(e)),
+                }
+            } else {
+                None
+            };
+            loop {
+                if let Err(e) = sort_delay_queue(ctx, this_id) {
+                    return Some(Err(e));
+                }
+                let head = queue_elems(ctx, this_id).first().copied().unwrap_or(0);
+                if head == 0 {
+                    if ctx.method != "take" && !timed {
+                        return match ctx.method {
+                            "poll" | "peek" => Some(Ok(Some(0))),
+                            _ => Some(Err("java.util.NoSuchElementException".to_string())),
+                        };
+                    }
+                } else if matches!(ctx.method, "peek" | "element") {
+                    return Some(Ok(Some(head as u64)));
+                } else {
+                    match delayed_remaining_nanos(ctx, head) {
+                        Ok(remaining) if remaining <= 0 => {
+                            queue_pop_head(ctx, this_id);
+                            return Some(Ok(Some(head as u64)));
+                        }
+                        Ok(_) if ctx.method == "poll" && !timed => return Some(Ok(Some(0))),
+                        Ok(_) => {}
+                        Err(e) => return Some(Err(e)),
+                    }
+                }
+                match poll_wait(ctx, deadline) {
+                    Ok(true) => {}
+                    Ok(false) => return Some(Ok(Some(0))),
+                    Err(e) => return Some(Err(e)),
+                }
+            }
+        }
+
+        ("java/util/concurrent/DelayQueue", crate::vm::METHOD_SIZE)
+        | ("java/util/concurrent/DelayQueue", crate::vm::METHOD_IS_EMPTY)
+        | ("java/util/concurrent/DelayQueue", "remainingCapacity")
+        | ("java/util/concurrent/DelayQueue", crate::vm::METHOD_CLEAR)
+        | ("java/util/concurrent/DelayQueue", "contains")
+        | ("java/util/concurrent/DelayQueue", crate::vm::METHOD_ITERATOR)
+        | ("java/util/concurrent/DelayQueue", "drainTo") => {
+            let this_id = ctx.this();
+            match ctx.method {
+                crate::vm::METHOD_SIZE => Some(Ok(Some(queue_elems(ctx, this_id).len() as u64))),
+                crate::vm::METHOD_IS_EMPTY => Some(ctx.ok_bool(queue_elems(ctx, this_id).is_empty())),
+                "remainingCapacity" => Some(Ok(Some(i32::MAX as u64))),
+                crate::vm::METHOD_CLEAR => {
+                    queue_store(ctx, this_id, &[]);
+                    Some(Ok(None))
+                }
+                "contains" => {
+                    let elem = ctx.arg(1);
+                    Some(ctx.ok_bool(elem != 0 && queue_elems(ctx, this_id).iter().any(|&id| super::super::common::objects_equal(ctx.vm, id, elem))))
+                }
+                crate::vm::METHOD_ITERATOR => Some(Ok(Some(super::snapshot_iterator(ctx.vm, this_id, 0)))),
+                _ => {
+                    let target_id = ctx.arg(1);
+                    if target_id == 0 {
+                        return Some(Err("java.lang.NullPointerException".to_string()));
+                    }
+                    if target_id == this_id {
+                        return Some(Err("java.lang.IllegalArgumentException".to_string()));
+                    }
+                    let max = if ctx.args.len() > 2 { ctx.arg_i32(2).max(0) as usize } else { usize::MAX };
+                    if let Err(e) = sort_delay_queue(ctx, this_id) {
+                        return Some(Err(e));
+                    }
+                    let mut drained = Vec::new();
+                    while drained.len() < max {
+                        let head = queue_elems(ctx, this_id).first().copied().unwrap_or(0);
+                        if head == 0 {
+                            break;
+                        }
+                        match delayed_remaining_nanos(ctx, head) {
+                            Ok(remaining) if remaining <= 0 => {
+                                queue_pop_head(ctx, this_id);
+                                drained.push(head);
+                            }
+                            Ok(_) => break,
+                            Err(e) => return Some(Err(e)),
+                        }
+                    }
+                    for elem in &drained {
+                        queue_push(ctx, target_id, *elem);
+                    }
+                    Some(Ok(Some(drained.len() as u64)))
+                }
+            }
+        }
+
+        // CopyOnWriteArrayList: list state on the receiver, and a
+        // snapshot iterator, so an iterator never sees a later add
+        // and its remove is unsupported. List and Collection
+        // identities reach the same state through the util arms.
+        ("java/util/concurrent/CopyOnWriteArrayList", "<init>") => {
+            let this_id = ctx.this();
+            queue_store(ctx, this_id, &[]);
+            if ctx.args.len() > 1 {
+                let source_id = ctx.arg(1);
+                if source_id == 0 {
+                    return Some(Err("java.lang.NullPointerException".to_string()));
+                }
+                let elems = super::get_collection_items(ctx.vm, source_id);
+                queue_store(ctx, this_id, &elems);
+            }
+            Some(Ok(None))
+        }
+
+        ("java/util/concurrent/CopyOnWriteArrayList", crate::vm::METHOD_ADD)
+        | ("java/util/concurrent/CopyOnWriteArrayList", "addIfAbsent")
+        | ("java/util/concurrent/CopyOnWriteArrayList", "addAll")
+        | ("java/util/concurrent/CopyOnWriteArrayList", "addAllAbsent") => {
+            let this_id = ctx.this();
+            let mut elems = queue_elems(ctx, this_id);
+            if ctx.method == "addAll" || ctx.method == "addAllAbsent" {
+                let (index, coll_id) = if ctx.args.len() > 2 { (ctx.arg_i32(1), ctx.arg(2)) } else { (elems.len() as i32, ctx.arg(1)) };
+                if coll_id == 0 {
+                    return Some(Err("java.lang.NullPointerException".to_string()));
+                }
+                if index < 0 || index as usize > elems.len() {
+                    return Some(Err("java.lang.IndexOutOfBoundsException".to_string()));
+                }
+                let incoming = super::get_collection_items(ctx.vm, coll_id);
+                let mut added = 0usize;
+                for (offset, elem) in incoming.into_iter().enumerate() {
+                    if ctx.method == "addAllAbsent" && elems.iter().any(|&id| super::super::common::objects_equal(ctx.vm, id, elem)) {
+                        continue;
+                    }
+                    elems.insert(index as usize + added + if ctx.method == "addAll" { offset - added } else { 0 }, elem);
+                    added += 1;
+                }
+                queue_store(ctx, this_id, &elems);
+                if ctx.method == "addAllAbsent" {
+                    return Some(Ok(Some(added as u64)));
+                }
+                return Some(ctx.ok_bool(added > 0));
+            }
+            if ctx.args.len() > 2 {
+                let index = ctx.arg_i32(1);
+                if index < 0 || index as usize > elems.len() {
+                    return Some(Err("java.lang.IndexOutOfBoundsException".to_string()));
+                }
+                elems.insert(index as usize, ctx.arg(2));
+                queue_store(ctx, this_id, &elems);
+                return Some(Ok(None));
+            }
+            let elem = ctx.arg(1);
+            if ctx.method == "addIfAbsent" && elems.iter().any(|&id| super::super::common::objects_equal(ctx.vm, id, elem)) {
+                return Some(ctx.ok_bool(false));
+            }
+            elems.push(elem);
+            queue_store(ctx, this_id, &elems);
+            Some(ctx.ok_bool(true))
+        }
+
+        ("java/util/concurrent/CopyOnWriteArrayList", crate::vm::METHOD_GET)
+        | ("java/util/concurrent/CopyOnWriteArrayList", "set")
+        | ("java/util/concurrent/CopyOnWriteArrayList", crate::vm::METHOD_REMOVE)
+        | ("java/util/concurrent/CopyOnWriteArrayList", crate::vm::METHOD_SIZE)
+        | ("java/util/concurrent/CopyOnWriteArrayList", crate::vm::METHOD_IS_EMPTY)
+        | ("java/util/concurrent/CopyOnWriteArrayList", "contains")
+        | ("java/util/concurrent/CopyOnWriteArrayList", "indexOf")
+        | ("java/util/concurrent/CopyOnWriteArrayList", "lastIndexOf")
+        | ("java/util/concurrent/CopyOnWriteArrayList", crate::vm::METHOD_CLEAR)
+        | ("java/util/concurrent/CopyOnWriteArrayList", crate::vm::METHOD_ITERATOR)
+        | ("java/util/concurrent/CopyOnWriteArrayList", "listIterator") => {
+            let this_id = ctx.this();
+            let mut elems = queue_elems(ctx, this_id);
+            match ctx.method {
+                crate::vm::METHOD_SIZE => Some(Ok(Some(elems.len() as u64))),
+                crate::vm::METHOD_IS_EMPTY => Some(ctx.ok_bool(elems.is_empty())),
+                crate::vm::METHOD_CLEAR => {
+                    queue_store(ctx, this_id, &[]);
+                    Some(Ok(None))
+                }
+                crate::vm::METHOD_ITERATOR | "listIterator" => {
+                    let start = if ctx.args.len() > 1 { ctx.arg(1) } else { 0 };
+                    if start as usize > elems.len() {
+                        return Some(Err("java.lang.IndexOutOfBoundsException".to_string()));
+                    }
+                    Some(Ok(Some(super::snapshot_iterator(ctx.vm, this_id, start))))
+                }
+                "contains" | "indexOf" | "lastIndexOf" => {
+                    let elem = ctx.arg(1);
+                    let from = if ctx.args.len() > 2 { ctx.arg_i32(2) } else if ctx.method == "lastIndexOf" { elems.len() as i32 - 1 } else { 0 };
+                    let found = if ctx.method == "lastIndexOf" {
+                        (0..=from.min(elems.len() as i32 - 1)).rev().find(|&i| i >= 0 && super::super::common::objects_equal(ctx.vm, elems[i as usize], elem))
+                    } else {
+                        (from.max(0)..elems.len() as i32).find(|&i| super::super::common::objects_equal(ctx.vm, elems[i as usize], elem))
+                    };
+                    if ctx.method == "contains" {
+                        Some(ctx.ok_bool(found.is_some()))
+                    } else {
+                        Some(Ok(Some(found.unwrap_or(-1) as u32 as u64)))
+                    }
+                }
+                crate::vm::METHOD_REMOVE if ctx.sig.is_some_and(|sig| sig.contains("Object")) => {
+                    let elem = ctx.arg(1);
+                    match elems.iter().position(|&id| super::super::common::objects_equal(ctx.vm, id, elem)) {
+                        Some(pos) => {
+                            elems.remove(pos);
+                            queue_store(ctx, this_id, &elems);
+                            Some(ctx.ok_bool(true))
+                        }
+                        None => Some(ctx.ok_bool(false)),
+                    }
+                }
+                _ => {
+                    let index = ctx.arg_i32(1);
+                    if index < 0 || index as usize >= elems.len() {
+                        return Some(Err(format!("java.lang.IndexOutOfBoundsException: Index {} out of bounds for length {}", index, elems.len())));
+                    }
+                    let old = elems[index as usize];
+                    if ctx.method == "set" {
+                        elems[index as usize] = ctx.arg(2);
+                        queue_store(ctx, this_id, &elems);
+                    } else if ctx.method == crate::vm::METHOD_REMOVE {
+                        elems.remove(index as usize);
+                        queue_store(ctx, this_id, &elems);
+                    }
+                    Some(Ok(Some(old as u64)))
+                }
+            }
         }
 
         ("java/util/concurrent/atomic/AtomicInteger", "<init>")
@@ -3027,31 +3650,9 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
 
         ("java/util/concurrent/CountDownLatch", "await") => {
             let this_id = ctx.this();
-            let deadline = if ctx.sig.is_some_and(|s| s.contains("TimeUnit")) {
-                let timeout = ctx.arg_u64(1) as i64;
-                let unit_id = ctx.arg(3);
-                let ordinal = match ctx.vm.heap.get(unit_id) {
-                    Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_ORDINAL).copied().unwrap_or(2),
-                    _ => 2,
-                };
-
-                let nanos_per_unit: u64 = match ordinal {
-                    0 => 1,
-                    1 => 1_000,
-                    2 => 1_000_000,
-                    3 => 1_000_000_000,
-                    4 => 60_000_000_000,
-                    5 => 3_600_000_000_000,
-                    _ => 86_400_000_000_000,
-                };
-
-                if timeout <= 0 {
-                    Some(std::time::Instant::now())
-                } else {
-                    Some(std::time::Instant::now() + std::time::Duration::from_nanos((timeout as u64).saturating_mul(nanos_per_unit)))
-                }
-            } else {
-                None
+            let deadline = match timed_deadline(ctx, 1) {
+                Ok(deadline) => deadline,
+                Err(e) => return Some(Err(e)),
             };
 
             loop {

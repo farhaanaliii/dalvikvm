@@ -1143,6 +1143,57 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
     }
 
     match (clean, ctx.method) {
+        ("java/util/concurrent/ConcurrentLinkedQueue", "<init>") => {
+            let this_id = ctx.this();
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.set_coll_len(0_usize);
+            }
+            if ctx.args.len() > 1 {
+                let coll_id = ctx.arg(1);
+                if coll_id == 0 {
+                    return Some(Err("java.lang.NullPointerException".to_string()));
+                }
+                for elem in get_collection_items(ctx.vm, coll_id) {
+                    if elem == 0 {
+                        return Some(Err("java.lang.NullPointerException".to_string()));
+                    }
+                    if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                        let size = fields.coll_len();
+                        fields.set_elem(size, elem);
+                        fields.set_coll_len(size + 1);
+                    }
+                }
+            }
+            Some(Ok(None))
+        }
+
+        ("java/util/concurrent/ConcurrentLinkedQueue", "contains")
+        | ("java/util/concurrent/ConcurrentLinkedQueue", crate::vm::METHOD_CLEAR) => {
+            let this_id = ctx.this();
+            if ctx.method == crate::vm::METHOD_CLEAR {
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                    fields.set_coll_len(0_usize);
+                }
+                return Some(Ok(None));
+            }
+            let elem = ctx.arg(1);
+            let found = elem != 0 && ctx.vm.heap.coll_elems(this_id).unwrap_or_default().iter().any(|&id| objects_equal(ctx.vm, id, elem));
+            Some(ctx.ok_bool(found))
+        }
+
+        ("java/util/concurrent/ConcurrentLinkedQueue", "peek")
+        | ("java/util/concurrent/ConcurrentLinkedQueue", "element") => {
+            let this_id = ctx.this();
+            let head = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) if fields.coll_len() > 0 => fields.elem_ref(0).copied().unwrap_or(0),
+                _ => 0,
+            };
+            if head == 0 && ctx.method == "element" {
+                return Some(Err("java.util.NoSuchElementException".to_string()));
+            }
+            Some(Ok(Some(head as u64)))
+        }
+
         ("java/util/concurrent/ConcurrentLinkedQueue", "poll") => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
@@ -2577,7 +2628,7 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
             if is_map_view_no_add(ctx.vm, this_id) {
                 return Some(Err("java.lang.UnsupportedOperationException".to_string()));
             }
-            if item_id == 0 && matches!(ctx.class_name(), "java/util/TreeSet" | "java/util/concurrent/ConcurrentSkipListSet" | "java/util/EnumSet") {
+            if item_id == 0 && matches!(ctx.class_name(), "java/util/TreeSet" | "java/util/concurrent/ConcurrentSkipListSet" | "java/util/EnumSet" | "java/util/concurrent/ConcurrentLinkedQueue") {
                 return Some(Err("java.lang.NullPointerException".to_string()));
             }
 
@@ -4065,6 +4116,12 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
         | ("java/util/concurrent/ConcurrentLinkedQueue", crate::vm::METHOD_ITERATOR) => {
             let this_id = ctx.this();
             let start_cursor = if ctx.args.len() > 1 { ctx.arg(1) } else { 0 };
+            if receiver_is(ctx.vm, this_id, "java/util/concurrent/CopyOnWriteArrayList") {
+                if start_cursor as usize > ctx.vm.heap.coll_len(this_id).unwrap_or(0) {
+                    return Some(Err("java.lang.IndexOutOfBoundsException".to_string()));
+                }
+                return Some(Ok(Some(snapshot_iterator(ctx.vm, this_id, start_cursor))));
+            }
             if !collection_is_backed(ctx.vm, this_id) && !has_dex_method(ctx.vm, this_id, crate::vm::METHOD_ITERATOR) {
                 let size = match invoke_instance_method(ctx.vm, this_id, crate::vm::METHOD_SIZE, &[]) {
                     Ok(v) => v as u32,
@@ -6869,11 +6926,45 @@ pub(crate) fn iterator_next_index<'b>(vm: &mut crate::vm::Vm, _identity: &'b cra
 
 }
 
+// Snapshot iterator for copy-on-write and weakly consistent
+// queue receivers: elements are copied at creation, later
+// mutation of the backing collection is not visible, and
+// iterator mutation is unsupported.
+pub(crate) fn snapshot_iterator(vm: &mut Vm, this_id: u32, start_cursor: u32) -> u64 {
+    let items = vm.heap.coll_elems(this_id).unwrap_or_default();
+    let mut snap_fields = crate::vm::InstanceFields::default();
+    snap_fields.set_coll_len(items.len());
+    for (i, item) in items.into_iter().enumerate() {
+        snap_fields.set_elem(i, item);
+    }
+    let snap_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: crate::vm::intern_class_name("Ljava/util/ArrayList;"),
+        fields: snap_fields,
+    });
+    vm.heap.alloc_with_class_id(DalvikObject::Instance {
+        class_name: crate::vm::iterator_class_name(),
+        fields: InstanceFields::iterator(snap_id, start_cursor, 0, true),
+    }, crate::vm::iterator_class_id()) as u64
+}
+
+pub(crate) fn receiver_is(vm: &Vm, this_id: u32, class: &str) -> bool {
+    match vm.heap.get(this_id) {
+        Some(DalvikObject::Instance { class_name, .. }) => clean_class_name(class_name) == class,
+        _ => false,
+    }
+}
+
 pub(crate) fn collection_iterator<'b>(vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let raw_id = args.first().copied().unwrap_or(0);
     sync_collection_receiver(vm, raw_id);
     let this_id = resolve_view_id(vm, raw_id);
     let start_cursor = if args.len() > 1 { args[1] } else { 0 };
+    if receiver_is(vm, this_id, "java/util/concurrent/CopyOnWriteArrayList") {
+        if start_cursor as usize > vm.heap.coll_len(this_id).unwrap_or(0) {
+            return Err("java.lang.IndexOutOfBoundsException".to_string());
+        }
+        return Ok(Some(snapshot_iterator(vm, this_id, start_cursor)));
+    }
 
     let backed = vm.heap.coll_is_backed(this_id) || matches!(vm.heap.get(this_id), Some(DalvikObject::Array { .. }));
 
