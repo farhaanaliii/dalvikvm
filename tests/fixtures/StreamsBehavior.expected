@@ -53,4 +53,34 @@ opt-nullable: true
 flatmap: [a, b, c]
 mapping: [amy, cy]
 mapping-set: 2
+takewhile: [1, 2]
+dropwhile: [3, 1]
+group-count: {0=2, 1=5}
+partition: {false=[3, 1], true=[5, 8]}
+tomap: {a=1, b=2}
+tomap-dup: IllegalStateException
+summarizing: 16
+teeing: 3/16
+filtering: 2
+minby: 3
+iterate: [1, 2, 4, 8, 16]
+iterate-pred: [1, 2, 4, 8, 16]
+generate: [1, 2, 3]
+ofnullable: 0/1
+short-circuit: true/2
+lazy-before: 0
+lazy-after-count: 0
+reuse: IllegalStateException
+opt-or: 7
+opt-stream: 1/0
+opt-ifpresentorelse: 2
+opt-get-empty: NoSuchElementException
+comparing: [a2, a10, b2]
+unmodifiable: 2
+parallel-order: [5, 3, 8]
+int-stats: 2.0
+maptoobj: [v0, v1, v2]
+chars: 294
+builder: [1, 2]
+builder-after-build: IllegalStateException
 done

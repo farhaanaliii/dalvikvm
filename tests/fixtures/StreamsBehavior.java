@@ -70,6 +70,69 @@ public class StreamsBehavior {
         System.out.println("flatmap: " + Stream.of("a b", "c", "").flatMap(s -> s.isEmpty() ? null : Stream.of(s.split(" "))).collect(Collectors.toList()));
         System.out.println("mapping: " + people.stream().collect(Collectors.groupingBy(p -> p.age >= 30 ? "senior" : "junior", Collectors.mapping(p -> p.name, Collectors.toList()))).get("senior"));
         System.out.println("mapping-set: " + Stream.of("aa", "b", "cc").collect(Collectors.mapping(String::length, Collectors.toSet())).size());
+        System.out.println("takewhile: " + Stream.of(1, 2, 3, 1).takeWhile(x -> x < 3).collect(Collectors.toList()));
+        System.out.println("dropwhile: " + Stream.of(1, 2, 3, 1).dropWhile(x -> x < 3).collect(Collectors.toList()));
+        System.out.println("group-count: " + Stream.of(5, 3, 8, 3, 9, 1, 8).collect(Collectors.groupingBy(x -> x % 2, TreeMap::new, Collectors.counting())));
+        System.out.println("partition: " + Stream.of(5, 3, 8, 1).collect(Collectors.partitioningBy(x -> x > 4)));
+        System.out.println("tomap: " + Stream.of("a=1", "b=2").collect(Collectors.toMap(v -> v.split("=")[0], v -> v.split("=")[1], (x, y) -> x, TreeMap::new)));
+        try {
+            Stream.of("a=1", "a=2").collect(Collectors.toMap(v -> v.split("=")[0], v -> v));
+            System.out.println("tomap-dup: none");
+        } catch (IllegalStateException e) {
+            System.out.println("tomap-dup: " + e.getClass().getSimpleName());
+        }
+        System.out.println("summarizing: " + Stream.of(5, 3, 8).collect(Collectors.summarizingInt(Integer::intValue)).getSum());
+        System.out.println("teeing: " + Stream.of(5, 3, 8).collect(Collectors.teeing(Collectors.counting(), Collectors.summingInt(Integer::intValue), (c, sum) -> c + "/" + sum)));
+        System.out.println("filtering: " + Stream.of(5, 3, 8).collect(Collectors.filtering(x -> x > 3, Collectors.counting())));
+        System.out.println("minby: " + Stream.of(5, 3, 8).collect(Collectors.minBy(Integer::compareTo)).orElse(-1));
+        System.out.println("iterate: " + Stream.iterate(1, x -> x * 2).limit(5).collect(Collectors.toList()));
+        System.out.println("iterate-pred: " + Stream.iterate(1, x -> x < 20, x -> x * 2).collect(Collectors.toList()));
+        int[] counter = {0};
+        System.out.println("generate: " + Stream.generate(() -> ++counter[0]).limit(3).collect(Collectors.toList()));
+        System.out.println("ofnullable: " + Stream.ofNullable(null).count() + "/" + Stream.ofNullable("x").count());
+        counter[0] = 0;
+        boolean matched = Stream.of(1, 2, 3, 4).peek(x -> counter[0]++).anyMatch(x -> x == 2);
+        System.out.println("short-circuit: " + matched + "/" + counter[0]);
+        counter[0] = 0;
+        Stream<String> lazy = words.stream().peek(x -> counter[0]++);
+        System.out.println("lazy-before: " + counter[0]);
+        lazy.count();
+        System.out.println("lazy-after-count: " + counter[0]);
+        try {
+            Stream<Integer> reused = Stream.of(1);
+            reused.count();
+            reused.count();
+            System.out.println("reuse: none");
+        } catch (IllegalStateException e) {
+            System.out.println("reuse: " + e.getClass().getSimpleName());
+        }
+        System.out.println("opt-or: " + Optional.<Integer>empty().or(() -> Optional.of(7)).orElse(-1));
+        System.out.println("opt-stream: " + Optional.of(3).stream().count() + "/" + Optional.empty().stream().count());
+        int[] box = {0};
+        Optional.<Integer>empty().ifPresentOrElse(v -> box[0] = 1, () -> box[0] = 2);
+        System.out.println("opt-ifpresentorelse: " + box[0]);
+        try {
+            Optional.empty().get();
+            System.out.println("opt-get-empty: none");
+        } catch (java.util.NoSuchElementException e) {
+            System.out.println("opt-get-empty: " + e.getClass().getSimpleName());
+        }
+        System.out.println("comparing: " + Stream.of("b2", "a10", "a2").sorted(Comparator.comparing((String v) -> v.charAt(0)).thenComparingInt(v -> Integer.parseInt(v.substring(1)))).collect(Collectors.toList()));
+        System.out.println("unmodifiable: " + Stream.of(1, 2).collect(Collectors.toUnmodifiableList()).size());
+        System.out.println("parallel-order: " + Arrays.asList(5, 3, 8).parallelStream().collect(Collectors.toList()));
+        System.out.println("int-stats: " + IntStream.of(1, 2, 3).summaryStatistics().getAverage());
+        System.out.println("maptoobj: " + IntStream.range(0, 3).mapToObj(i -> "v" + i).collect(Collectors.toList()));
+        System.out.println("chars: " + "abc".chars().sum());
+        System.out.println("builder: " + Stream.<Integer>builder().add(1).add(2).build().collect(Collectors.toList()));
+        try {
+            Stream.Builder<Integer> builder = Stream.builder();
+            builder.add(1);
+            builder.build();
+            builder.add(2);
+            System.out.println("builder-after-build: none");
+        } catch (IllegalStateException e) {
+            System.out.println("builder-after-build: " + e.getClass().getSimpleName());
+        }
         System.out.println("done");
     }
 

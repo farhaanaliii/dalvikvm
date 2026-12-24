@@ -66,9 +66,13 @@ deep where those programs needed it and thin elsewhere:
 - `java.util`: collections (lists, maps, sets, queues, navigable
   sets and maps, views and wrappers, `Collections.newSetFromMap`,
   empty and singleton collections), Arrays, Collections, Objects,
-  Properties, Random, UUID, BitSet, Calendar and TimeZone, streams,
-  spliterators and Optionals, Base64 (including MIME encoding), HexFormat
+  Properties, Random, UUID, BitSet, Calendar and TimeZone, streams
+  (lazy object and primitive pipelines with short-circuit terminals,
+  the operated-upon rule, and the Collectors family), spliterators
+  and Optionals, Base64 (including MIME encoding), HexFormat
   (lower/upper case formatHex and parseHex), and zip entries.
+  Parallel streams run sequentially under the GIL and keep encounter
+  order where the JDK guarantees it.
   `Iterable.forEach` interleaves iterator and consumer calls like
   the JDK, including self-returning cursor iterators.
 - `java.math`: BigInteger, BigDecimal, MathContext.
