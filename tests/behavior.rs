@@ -224,6 +224,11 @@ fn files_nio_behavior() {
 }
 
 #[test]
+fn nio_behavior() {
+    check("NioBehavior");
+}
+
+#[test]
 fn concurrency_behavior() {
     check("ConcurrencyBehavior");
 }
