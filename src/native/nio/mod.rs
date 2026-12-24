@@ -273,6 +273,7 @@ struct BufState {
     direct: u32,
     readonly: u32,
     short_backed: u32,
+    mark: u32,
 }
 
 impl BufState {
@@ -285,7 +286,7 @@ fn buf_state(vm: &crate::vm::Vm, id: u32) -> Option<BufState> {
     match vm.heap.get(id) {
         Some(DalvikObject::Instance { fields, .. }) => {
             if let Some(slots) = fields.buffer_state() {
-                return Some(BufState { arr: slots[0], offset: slots[1], position: slots[2], limit: slots[3], capacity: slots[4], le: slots[5], direct: slots[6], readonly: slots[7], short_backed: slots[8] });
+                return Some(BufState { arr: slots[0], offset: slots[1], position: slots[2], limit: slots[3], capacity: slots[4], le: slots[5], direct: slots[6], readonly: slots[7], short_backed: slots[8], mark: slots[9] });
             }
 
             Some(BufState {
@@ -298,6 +299,7 @@ fn buf_state(vm: &crate::vm::Vm, id: u32) -> Option<BufState> {
                 direct: fields.get(crate::vm::FIELD_DIRECT).copied().unwrap_or(0),
                 readonly: fields.get(crate::vm::FIELD_READONLY).copied().unwrap_or(0),
                 short_backed: fields.get(crate::vm::FIELD_SHORT_BACKED).copied().unwrap_or(0),
+                mark: fields.get(crate::vm::FIELD_MARK).copied().unwrap_or(0),
             })
         }
         _ => None,
@@ -307,7 +309,7 @@ fn buf_state(vm: &crate::vm::Vm, id: u32) -> Option<BufState> {
 fn alloc_buffer(vm: &mut crate::vm::Vm, class_name: &str, state: BufState) -> u32 {
     vm.heap.alloc(DalvikObject::Instance {
         class_name: crate::vm::intern_class_name(class_name),
-        fields: crate::vm::InstanceFields::buffer([state.arr, state.offset, state.position, state.limit, state.capacity, state.le, state.direct, state.readonly, state.short_backed]),
+        fields: crate::vm::InstanceFields::buffer([state.arr, state.offset, state.position, state.limit, state.capacity, state.le, state.direct, state.readonly, state.short_backed, state.mark]),
     })
 }
 
@@ -373,6 +375,8 @@ fn alloc_char_buffer(vm: &mut crate::vm::Vm, hb: u32, offset: u32, position: u32
     fields.insert(crate::vm::FIELD_POSITION.to_string(), position);
     fields.insert(crate::vm::FIELD_LIMIT.to_string(), limit);
     fields.insert(crate::vm::FIELD_CAPACITY.to_string(), capacity);
+    fields.insert(crate::vm::FIELD_MARK.to_string(), 0);
+    fields.insert(crate::vm::FIELD_READONLY.to_string(), 0);
     vm.heap.alloc(DalvikObject::Instance {
         class_name: crate::vm::intern_class_name("Ljava/nio/CharBuffer;"),
         fields: fields.into(),
@@ -687,15 +691,7 @@ fn typed_buffer_elem_size(class: &str) -> usize {
 fn read_typed_elem(ctx: &NativeCall, state: BufState, index: u32) -> u64 {
     // Element size follows the receiver class through capacity in
     // elements against the byte backing length.
-    let elem = if state.capacity > 0 {
-        match ctx.vm.heap.get(state.arr) {
-            Some(DalvikObject::Array { data: ArrayData::Byte(b), .. })
-                if b.len() >= state.capacity as usize * 8 => { 8 }
-            _ => 4,
-        }
-    } else {
-        4
-    };
+    let elem = if matches!(state.short_backed, 5 | 7) { 8 } else { 4 };
     match ctx.vm.heap.get(state.arr) {
         Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => {
             let start = (state.offset as usize) + index as usize * elem;
@@ -715,11 +711,7 @@ fn read_typed_elem(ctx: &NativeCall, state: BufState, index: u32) -> u64 {
 }
 
 fn write_typed_elem(vm: &mut crate::vm::Vm, state: BufState, index: u32, value: u64) {
-    let elem = match vm.heap.get(state.arr) {
-        Some(DalvikObject::Array { data: ArrayData::Byte(b), .. })
-            if state.capacity > 0 && b.len() >= state.capacity as usize * 8 => { 8 }
-        _ => 4,
-    };
+    let elem = if matches!(state.short_backed, 5 | 7) { 8 } else { 4 };
     if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = vm.heap.get_mut(state.arr) {
         let start = (state.offset as usize) + index as usize * elem;
         for i in 0..elem {
@@ -788,6 +780,41 @@ fn alloc_typed_array(vm: &mut crate::vm::Vm, class: &str, values: &[u64]) -> u32
     })
 }
 
+fn remaining_bytes(ctx: &NativeCall, state: BufState) -> Vec<i8> {
+    match ctx.vm.heap.get(state.arr) {
+        Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => {
+            let start = ((state.offset + state.position) as usize).min(b.len());
+            let end = ((state.offset + state.limit) as usize).min(b.len());
+            b[start..end.max(start)].to_vec()
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn remaining_shorts(ctx: &NativeCall, state: BufState) -> Vec<i16> {
+    read_shorts(ctx, state, state.position, state.remaining() as usize)
+}
+
+fn remaining_chars(ctx: &NativeCall, id: u32) -> Option<Vec<u16>> {
+    let (hb, offset, pos, lim, _) = char_buffer_state(ctx.vm, id)?;
+    match ctx.vm.heap.get(hb) {
+        Some(DalvikObject::Array { data: ArrayData::Char(chars), .. }) => {
+            let start = ((offset + pos) as usize).min(chars.len());
+            let end = ((offset + lim) as usize).min(chars.len());
+            Some(chars[start..end.max(start)].to_vec())
+        }
+        _ => None,
+    }
+}
+
+fn buffer_hash<T: Copy>(values: &[T], elem: impl Fn(T) -> i32) -> i32 {
+    let mut hash: i32 = 1;
+    for &value in values.iter().rev() {
+        hash = hash.wrapping_mul(31).wrapping_add(elem(value));
+    }
+    hash
+}
+
 pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
     match (ctx.class, ctx.method) {
         ("java/nio/ByteBuffer", "allocate") | ("java/nio/ByteBuffer", "allocateDirect") => {
@@ -806,7 +833,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 data: ArrayData::Byte(vec![0i8; cap as usize]),
             });
 
-            let state = BufState { arr: arr_id, offset: 0, position: 0, limit: cap, capacity: cap, le: 0, direct: if ctx.method == "allocateDirect" { 1 } else { 0 }, readonly: 0, short_backed: 0 };
+            let state = BufState { arr: arr_id, offset: 0, position: 0, limit: cap, capacity: cap, le: 0, direct: if ctx.method == "allocateDirect" { 1 } else { 0 }, readonly: 0, short_backed: 0, mark: 0 };
             let id = alloc_buffer(ctx.vm, "Ljava/nio/ByteBuffer;", state);
 
             Some(Ok(Some(id as u64)))
@@ -835,7 +862,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 (0, len as u32)
             };
 
-            let state = BufState { arr: arr_id, offset: 0, position: offset, limit: offset + length, capacity: len as u32, le: 0, direct: 0, readonly: 0, short_backed: 0 };
+            let state = BufState { arr: arr_id, offset: 0, position: offset, limit: offset + length, capacity: len as u32, le: 0, direct: 0, readonly: 0, short_backed: 0, mark: 0 };
             let id = alloc_buffer(ctx.vm, "Ljava/nio/ByteBuffer;", state);
 
             Some(Ok(Some(id as u64)))
@@ -843,8 +870,11 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
 
         ("java/nio/ByteBuffer", crate::vm::METHOD_GET)
         | ("java/nio/ByteBuffer", "getShort")
+        | ("java/nio/ByteBuffer", "getChar")
         | ("java/nio/ByteBuffer", "getInt")
-        | ("java/nio/ByteBuffer", "getLong") => {
+        | ("java/nio/ByteBuffer", "getFloat")
+        | ("java/nio/ByteBuffer", "getLong")
+        | ("java/nio/ByteBuffer", "getDouble") => {
             let this_id = ctx.this();
             let state = match buf_state(ctx.vm, this_id) {
                 Some(state) => state,
@@ -883,9 +913,9 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             }
 
             let width: u32 = match ctx.method {
-                "getShort" => 2,
-                "getInt" => 4,
-                "getLong" => 8,
+                "getShort" | "getChar" => 2,
+                "getInt" | "getFloat" => 4,
+                "getLong" | "getDouble" => 8,
                 _ => 1,
             };
 
@@ -920,6 +950,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
 
             let ret = match width {
                 1 => (raw as i8) as i32 as u64,
+                2 if ctx.method == "getChar" => raw as u16 as u64,
                 2 => (raw as i16) as i32 as u64,
                 4 => raw as u32 as u64,
                 _ => raw,
@@ -951,7 +982,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 (0, len as u32)
             };
 
-            let state = BufState { arr: arr_id, offset: 0, position: offset, limit: offset + length, capacity: len as u32, le: 0, direct: 0, readonly: 0, short_backed: 1 };
+            let state = BufState { arr: arr_id, offset: 0, position: offset, limit: offset + length, capacity: len as u32, le: 0, direct: 0, readonly: 0, short_backed: 1, mark: 0 };
             let id = alloc_buffer(ctx.vm, "Ljava/nio/ShortBuffer;", state);
 
             Some(Ok(Some(id as u64)))
@@ -973,7 +1004,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 data: ArrayData::Short(vec![0i16; cap as usize]),
             });
 
-            let state = BufState { arr: arr_id, offset: 0, position: 0, limit: cap, capacity: cap, le: 0, direct: 0, readonly: 0, short_backed: 1 };
+            let state = BufState { arr: arr_id, offset: 0, position: 0, limit: cap, capacity: cap, le: 0, direct: 0, readonly: 0, short_backed: 1, mark: 0 };
             let id = alloc_buffer(ctx.vm, "Ljava/nio/ShortBuffer;", state);
 
             Some(Ok(Some(id as u64)))
@@ -996,7 +1027,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 element_type: crate::vm::intern_class_name("B"),
                 data: ArrayData::Byte(vec![0i8; cap as usize * elem]),
             });
-            let state = BufState { arr: arr_id, offset: 0, position: 0, limit: cap, capacity: cap, le: 0, direct: 0, readonly: 0, short_backed: 0 };
+            let state = BufState { arr: arr_id, offset: 0, position: 0, limit: cap, capacity: cap, le: 0, direct: 0, readonly: 0, short_backed: if elem == 8 { 5 } else { 4 }, mark: 0 };
             let class = format!("L{};", ctx.class);
             let id = alloc_buffer(ctx.vm, &class, state);
             Some(Ok(Some(id as u64)))
@@ -1027,7 +1058,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 element_type: crate::vm::intern_class_name("B"),
                 data: ArrayData::Byte(vec![0i8; len * elem]),
             });
-            let state = BufState { arr: byte_arr, offset: 0, position: offset, limit: offset + length, capacity: len as u32, le: 0, direct: 0, readonly: 0, short_backed: 0 };
+            let state = BufState { arr: byte_arr, offset: 0, position: offset, limit: offset + length, capacity: len as u32, le: 0, direct: 0, readonly: 0, short_backed: if elem == 8 { 5 } else { 4 }, mark: 0 };
             for (index, value) in values.iter().enumerate() {
                 write_typed_elem(ctx.vm, state, index as u32, *value);
             }
@@ -1175,11 +1206,11 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 Some(state) => state,
                 None => return Some(Err(npe())),
             };
-            if state.direct == 1 {
-                return Some(Err("java.lang.UnsupportedOperationException".to_string()));
-            }
             if state.readonly == 1 {
                 return Some(Err(readonly_err()));
+            }
+            if state.direct == 1 || matches!(state.short_backed, 6 | 7) {
+                return Some(Err("java.lang.UnsupportedOperationException".to_string()));
             }
             let values: Vec<u64> = (0..state.capacity).map(|i| read_typed_elem(ctx, state, i)).collect();
             let id = alloc_typed_array(ctx.vm, ctx.class, &values);
@@ -1191,7 +1222,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         | ("java/nio/FloatBuffer", "hasArray")
         | ("java/nio/DoubleBuffer", "hasArray") => {
             let state = buf_state(ctx.vm, ctx.this());
-            let has = state.map(|s| s.direct == 0 && s.readonly == 0).unwrap_or(false);
+            let has = state.map(|s| s.direct == 0 && s.readonly == 0 && matches!(s.short_backed, 4 | 5)).unwrap_or(false);
             Some(Ok(Some(if has { 1 } else { 0 })))
         }
 
@@ -1199,6 +1230,16 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         | ("java/nio/LongBuffer", "arrayOffset")
         | ("java/nio/FloatBuffer", "arrayOffset")
         | ("java/nio/DoubleBuffer", "arrayOffset") => {
+            let state = match buf_state(ctx.vm, ctx.this()) {
+                Some(state) => state,
+                None => return Some(Err(npe())),
+            };
+            if state.readonly == 1 {
+                return Some(Err(readonly_err()));
+            }
+            if state.direct == 1 || matches!(state.short_backed, 6 | 7) {
+                return Some(Err("java.lang.UnsupportedOperationException".to_string()));
+            }
             Some(Ok(Some(0)))
         }
 
@@ -1206,7 +1247,8 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         | ("java/nio/LongBuffer", "isDirect")
         | ("java/nio/FloatBuffer", "isDirect")
         | ("java/nio/DoubleBuffer", "isDirect") => {
-            Some(Ok(Some(0)))
+            let state = buf_state(ctx.vm, ctx.this());
+            Some(Ok(Some(state.map(|s| s.direct as u64).unwrap_or(0))))
         }
 
         ("java/nio/IntBuffer", "isReadOnly")
@@ -1217,16 +1259,27 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(state.map(|s| s.readonly as u64).unwrap_or(0))))
         }
 
-        ("java/nio/ByteBuffer", "asShortBuffer") => {
+        ("java/nio/ByteBuffer", "asShortBuffer")
+        | ("java/nio/ByteBuffer", "asIntBuffer")
+        | ("java/nio/ByteBuffer", "asLongBuffer")
+        | ("java/nio/ByteBuffer", "asFloatBuffer")
+        | ("java/nio/ByteBuffer", "asDoubleBuffer") => {
             let this_id = ctx.this();
             let state = match buf_state(ctx.vm, this_id) {
                 Some(state) => state,
                 None => return Some(Ok(Some(0))),
             };
 
-            let short_cap = state.remaining() / 2;
-            let view = BufState { arr: state.arr, offset: state.offset + state.position, position: 0, limit: short_cap, capacity: short_cap, le: state.le, direct: state.direct, readonly: state.readonly, short_backed: 0 };
-            let id = alloc_buffer(ctx.vm, "Ljava/nio/ShortBuffer;", view);
+            let (elem, backing, class_name): (u32, u32, &str) = match ctx.method {
+                "asShortBuffer" => (2, 0, "Ljava/nio/ShortBuffer;"),
+                "asIntBuffer" => (4, 6, "Ljava/nio/IntBuffer;"),
+                "asLongBuffer" => (8, 7, "Ljava/nio/LongBuffer;"),
+                "asFloatBuffer" => (4, 6, "Ljava/nio/FloatBuffer;"),
+                _ => (8, 7, "Ljava/nio/DoubleBuffer;"),
+            };
+            let view_cap = state.remaining() / elem;
+            let view = BufState { arr: state.arr, offset: state.offset + state.position, position: 0, limit: view_cap, capacity: view_cap, le: state.le, direct: state.direct, readonly: state.readonly, short_backed: backing, mark: 0 };
+            let id = alloc_buffer(ctx.vm, class_name, view);
 
             Some(Ok(Some(id as u64)))
         }
@@ -1366,7 +1419,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(this_id as u64)))
         }
 
-        ("java/nio/ByteBuffer" | "java/nio/ShortBuffer", "order") => {
+        ("java/nio/ByteBuffer" | "java/nio/ShortBuffer" | "java/nio/IntBuffer" | "java/nio/LongBuffer" | "java/nio/FloatBuffer" | "java/nio/DoubleBuffer", "order") => {
             let this_id = ctx.this();
             if ctx.shorty == "LL" || (ctx.shorty.is_empty() && ctx.args.len() > 1) {
                 let order_id = ctx.arg(1);
@@ -1444,7 +1497,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             }
         }
 
-        ("java/nio/Buffer" | "java/nio/ByteBuffer" | "java/nio/ShortBuffer" | "java/nio/IntBuffer" | "java/nio/CharBuffer", "position") => {
+        ("java/nio/Buffer" | "java/nio/ByteBuffer" | "java/nio/ShortBuffer" | "java/nio/IntBuffer" | "java/nio/LongBuffer" | "java/nio/FloatBuffer" | "java/nio/DoubleBuffer" | "java/nio/CharBuffer", "position") => {
             let this_id = ctx.this();
             if ctx.shorty.starts_with("LI") || ctx.shorty == "VI" {
                 let pos = ctx.arg(1) as i32;
@@ -1456,6 +1509,9 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                     fields.insert(crate::vm::FIELD_POSITION.to_string(), pos as u32);
                     fields.insert("position".to_string(), pos as u32);
+                    if fields.get(crate::vm::FIELD_MARK).copied().unwrap_or(0) > pos as u32 + 1 {
+                        fields.insert(crate::vm::FIELD_MARK.to_string(), 0);
+                    }
                 }
 
                 Some(Ok(Some(this_id as u64)))
@@ -1464,7 +1520,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             }
         }
 
-        ("java/nio/Buffer" | "java/nio/ByteBuffer" | "java/nio/ShortBuffer" | "java/nio/IntBuffer" | "java/nio/CharBuffer", "limit") => {
+        ("java/nio/Buffer" | "java/nio/ByteBuffer" | "java/nio/ShortBuffer" | "java/nio/IntBuffer" | "java/nio/LongBuffer" | "java/nio/FloatBuffer" | "java/nio/DoubleBuffer" | "java/nio/CharBuffer", "limit") => {
             let this_id = ctx.this();
             if ctx.shorty.starts_with("LI") || ctx.shorty == "VI" {
                 let lim = ctx.arg(1) as i32;
@@ -1476,6 +1532,9 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                     fields.insert(crate::vm::FIELD_LIMIT.to_string(), lim as u32);
                     fields.insert("limit".to_string(), lim as u32);
+                    if fields.get(crate::vm::FIELD_MARK).copied().unwrap_or(0) > lim as u32 + 1 {
+                        fields.insert(crate::vm::FIELD_MARK.to_string(), 0);
+                    }
                     let pos = fields.get(crate::vm::FIELD_POSITION).copied().unwrap_or(0);
                     if pos > lim as u32 {
                         fields.insert(crate::vm::FIELD_POSITION.to_string(), lim as u32);
@@ -1489,14 +1548,14 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             }
         }
 
-        ("java/nio/Buffer" | "java/nio/ByteBuffer" | "java/nio/ShortBuffer" | "java/nio/IntBuffer" | "java/nio/CharBuffer", "capacity") => Some(buffer_capacity(&mut *ctx.vm, ctx.identity, ctx.args, ctx.state)),
+        ("java/nio/Buffer" | "java/nio/ByteBuffer" | "java/nio/ShortBuffer" | "java/nio/IntBuffer" | "java/nio/LongBuffer" | "java/nio/FloatBuffer" | "java/nio/DoubleBuffer" | "java/nio/CharBuffer", "capacity") => Some(buffer_capacity(&mut *ctx.vm, ctx.identity, ctx.args, ctx.state)),
 
-        ("java/nio/Buffer" | "java/nio/ByteBuffer" | "java/nio/ShortBuffer" | "java/nio/IntBuffer", "remaining") => Some(buffer_remaining(&mut *ctx.vm, ctx.identity, ctx.args, ctx.state)),
+        ("java/nio/Buffer" | "java/nio/ByteBuffer" | "java/nio/ShortBuffer" | "java/nio/IntBuffer" | "java/nio/LongBuffer" | "java/nio/FloatBuffer" | "java/nio/DoubleBuffer", "remaining") => Some(buffer_remaining(&mut *ctx.vm, ctx.identity, ctx.args, ctx.state)),
 
-        ("java/nio/Buffer" | "java/nio/ByteBuffer" | "java/nio/ShortBuffer" | "java/nio/IntBuffer", "hasRemaining") => Some(buffer_has_remaining(&mut *ctx.vm, ctx.identity, ctx.args, ctx.state)),
+        ("java/nio/Buffer" | "java/nio/ByteBuffer" | "java/nio/ShortBuffer" | "java/nio/IntBuffer" | "java/nio/LongBuffer" | "java/nio/FloatBuffer" | "java/nio/DoubleBuffer", "hasRemaining") => Some(buffer_has_remaining(&mut *ctx.vm, ctx.identity, ctx.args, ctx.state)),
 
-        ("java/nio/Buffer" | "java/nio/ByteBuffer" | "java/nio/ShortBuffer" | "java/nio/IntBuffer" | "java/nio/CharBuffer", "rewind")
-        | ("java/nio/Buffer" | "java/nio/ByteBuffer" | "java/nio/ShortBuffer" | "java/nio/IntBuffer" | "java/nio/CharBuffer", "flip") => {
+        ("java/nio/Buffer" | "java/nio/ByteBuffer" | "java/nio/ShortBuffer" | "java/nio/IntBuffer" | "java/nio/LongBuffer" | "java/nio/FloatBuffer" | "java/nio/DoubleBuffer" | "java/nio/CharBuffer", "rewind")
+        | ("java/nio/Buffer" | "java/nio/ByteBuffer" | "java/nio/ShortBuffer" | "java/nio/IntBuffer" | "java/nio/LongBuffer" | "java/nio/FloatBuffer" | "java/nio/DoubleBuffer" | "java/nio/CharBuffer", "flip") => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 if ctx.identity.method == "flip" {
@@ -1507,12 +1566,13 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
 
                 fields.insert(crate::vm::FIELD_POSITION.to_string(), 0);
                 fields.insert("position".to_string(), 0);
+                fields.insert(crate::vm::FIELD_MARK.to_string(), 0);
             }
 
             Some(Ok(Some(this_id as u64)))
         }
 
-        ("java/nio/Buffer" | "java/nio/ByteBuffer" | "java/nio/ShortBuffer" | "java/nio/IntBuffer" | "java/nio/CharBuffer", crate::vm::METHOD_CLEAR) => {
+        ("java/nio/Buffer" | "java/nio/ByteBuffer" | "java/nio/ShortBuffer" | "java/nio/IntBuffer" | "java/nio/LongBuffer" | "java/nio/FloatBuffer" | "java/nio/DoubleBuffer" | "java/nio/CharBuffer", crate::vm::METHOD_CLEAR) => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 let cap = fields.get(crate::vm::FIELD_CAPACITY).copied().unwrap_or(0);
@@ -1520,12 +1580,37 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 fields.insert("position".to_string(), 0);
                 fields.insert(crate::vm::FIELD_LIMIT.to_string(), cap);
                 fields.insert("limit".to_string(), cap);
+                fields.insert(crate::vm::FIELD_MARK.to_string(), 0);
             }
 
             Some(Ok(Some(this_id as u64)))
         }
 
-        ("java/nio/ByteBuffer" | "java/nio/ShortBuffer", "compact") => {
+        ("java/nio/Buffer" | "java/nio/ByteBuffer" | "java/nio/ShortBuffer" | "java/nio/IntBuffer" | "java/nio/LongBuffer" | "java/nio/FloatBuffer" | "java/nio/DoubleBuffer" | "java/nio/CharBuffer", "mark") | ("java/nio/Buffer" | "java/nio/ByteBuffer" | "java/nio/ShortBuffer" | "java/nio/IntBuffer" | "java/nio/LongBuffer" | "java/nio/FloatBuffer" | "java/nio/DoubleBuffer" | "java/nio/CharBuffer", "reset") => {
+            let this_id = ctx.this();
+            if ctx.method == "mark" {
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                    let pos = fields.get(crate::vm::FIELD_POSITION).copied().unwrap_or(0);
+                    fields.insert(crate::vm::FIELD_MARK.to_string(), pos + 1);
+                }
+                Some(Ok(Some(this_id as u64)))
+            } else {
+                let mark = match ctx.vm.heap.get(this_id) {
+                    Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_MARK).copied().unwrap_or(0),
+                    _ => 0,
+                };
+                if mark == 0 {
+                    return Some(Err("java.nio.InvalidMarkException".to_string()));
+                }
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                    fields.insert(crate::vm::FIELD_POSITION.to_string(), mark - 1);
+                    fields.insert("position".to_string(), mark - 1);
+                }
+                Some(Ok(Some(this_id as u64)))
+            }
+        }
+
+        ("java/nio/ByteBuffer" | "java/nio/ShortBuffer" | "java/nio/IntBuffer" | "java/nio/LongBuffer" | "java/nio/FloatBuffer" | "java/nio/DoubleBuffer", "compact") => {
             let this_id = ctx.this();
             let state = match buf_state(ctx.vm, this_id) {
                 Some(state) => state,
@@ -1537,7 +1622,12 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             }
 
             let remaining = state.remaining();
-            if ctx.class == "java/nio/ShortBuffer" {
+            if matches!(ctx.class, "java/nio/IntBuffer" | "java/nio/LongBuffer" | "java/nio/FloatBuffer" | "java/nio/DoubleBuffer") {
+                let values: Vec<u64> = (0..remaining).map(|i| read_typed_elem(ctx, state, state.position + i)).collect();
+                for (i, value) in values.into_iter().enumerate() {
+                    write_typed_elem(ctx.vm, state, i as u32, value);
+                }
+            } else if ctx.class == "java/nio/ShortBuffer" {
                 let values = read_shorts(ctx, state, state.position, remaining as usize);
                 write_shorts(ctx.vm, state, 0, &values);
             } else if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = ctx.vm.heap.get_mut(state.arr) {
@@ -1550,12 +1640,13 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert(crate::vm::FIELD_POSITION.to_string(), remaining);
                 fields.insert(crate::vm::FIELD_LIMIT.to_string(), state.capacity);
+                fields.insert(crate::vm::FIELD_MARK.to_string(), 0);
             }
 
             Some(Ok(Some(this_id as u64)))
         }
 
-        ("java/nio/ByteBuffer" | "java/nio/ShortBuffer", "slice") => {
+        ("java/nio/ByteBuffer" | "java/nio/ShortBuffer" | "java/nio/IntBuffer" | "java/nio/LongBuffer" | "java/nio/FloatBuffer" | "java/nio/DoubleBuffer", "slice") => {
             let this_id = ctx.this();
             let state = match buf_state(ctx.vm, this_id) {
                 Some(state) => state,
@@ -1574,16 +1665,21 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 (state.position, state.remaining())
             };
 
-            let unit = if ctx.class == "java/nio/ShortBuffer" && state.short_backed == 0 { 2 } else { 1 };
-            let view = BufState { offset: state.offset + index * unit, position: 0, limit: length, capacity: length, ..state };
-            let class_name = if ctx.class == "java/nio/ShortBuffer" { "Ljava/nio/ShortBuffer;" } else { "Ljava/nio/ByteBuffer;" };
-            let id = alloc_buffer(ctx.vm, class_name, view);
+            let unit = match ctx.class {
+                "java/nio/ShortBuffer" if state.short_backed == 0 => 2,
+                "java/nio/IntBuffer" | "java/nio/FloatBuffer" => 4,
+                "java/nio/LongBuffer" | "java/nio/DoubleBuffer" => 8,
+                _ => 1,
+            };
+            let view = BufState { offset: state.offset + index * unit, position: 0, limit: length, capacity: length, mark: 0, ..state };
+            let class_name = format!("L{};", ctx.class);
+            let id = alloc_buffer(ctx.vm, &class_name, view);
 
             Some(Ok(Some(id as u64)))
         }
 
-        ("java/nio/ByteBuffer" | "java/nio/ShortBuffer", "duplicate")
-        | ("java/nio/ByteBuffer" | "java/nio/ShortBuffer", "asReadOnlyBuffer") => {
+        ("java/nio/ByteBuffer" | "java/nio/ShortBuffer" | "java/nio/IntBuffer" | "java/nio/LongBuffer" | "java/nio/FloatBuffer" | "java/nio/DoubleBuffer", "duplicate")
+        | ("java/nio/ByteBuffer" | "java/nio/ShortBuffer" | "java/nio/IntBuffer" | "java/nio/LongBuffer" | "java/nio/FloatBuffer" | "java/nio/DoubleBuffer", "asReadOnlyBuffer") => {
             let this_id = ctx.this();
             let state = match buf_state(ctx.vm, this_id) {
                 Some(state) => state,
@@ -1591,10 +1687,105 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             };
 
             let view = BufState { readonly: if ctx.method == "asReadOnlyBuffer" { 1 } else { state.readonly }, ..state };
-            let class_name = if ctx.class == "java/nio/ShortBuffer" { "Ljava/nio/ShortBuffer;" } else { "Ljava/nio/ByteBuffer;" };
-            let id = alloc_buffer(ctx.vm, class_name, view);
+            let class_name = format!("L{};", ctx.class);
+            let id = alloc_buffer(ctx.vm, &class_name, view);
 
             Some(Ok(Some(id as u64)))
+        }
+
+        ("java/nio/ByteBuffer" | "java/nio/ShortBuffer" | "java/nio/IntBuffer" | "java/nio/LongBuffer" | "java/nio/FloatBuffer" | "java/nio/DoubleBuffer" | "java/nio/CharBuffer", crate::vm::METHOD_COMPARE_TO)
+        | ("java/nio/ByteBuffer" | "java/nio/ShortBuffer" | "java/nio/IntBuffer" | "java/nio/LongBuffer" | "java/nio/FloatBuffer" | "java/nio/DoubleBuffer" | "java/nio/CharBuffer", crate::vm::METHOD_EQUALS)
+        | ("java/nio/ByteBuffer" | "java/nio/ShortBuffer" | "java/nio/IntBuffer" | "java/nio/LongBuffer" | "java/nio/FloatBuffer" | "java/nio/DoubleBuffer" | "java/nio/CharBuffer", crate::vm::METHOD_HASH_CODE) => {
+            let this_id = ctx.this();
+            // Remaining elements as i64 keys: signed byte/short/int/long,
+            // char, and float/double bit patterns (equals/hashCode use
+            // bits; compareTo orders float/double by value below).
+            let elems = |ctx: &NativeCall, id: u32| -> Option<Vec<i64>> {
+                if ctx.class == "java/nio/CharBuffer" {
+                    return remaining_chars(ctx, id).map(|v| v.into_iter().map(|c| c as i64).collect());
+                }
+                let state = buf_state(ctx.vm, id)?;
+                Some(match ctx.class {
+                    "java/nio/ByteBuffer" => remaining_bytes(ctx, state).into_iter().map(|b| b as i64).collect(),
+                    "java/nio/ShortBuffer" => remaining_shorts(ctx, state).into_iter().map(|v| v as i64).collect(),
+                    _ => (0..state.remaining()).map(|i| read_typed_elem(ctx, state, state.position + i) as i64).collect(),
+                })
+            };
+            let mine = match elems(ctx, this_id) {
+                Some(values) => values,
+                None => return Some(Err(npe())),
+            };
+            if ctx.method == crate::vm::METHOD_HASH_CODE {
+                let hash = buffer_hash(&mine, |v| match ctx.class {
+                    "java/nio/LongBuffer" | "java/nio/DoubleBuffer" => (v ^ (v >> 32)) as i32,
+                    _ => v as i32,
+                });
+                return Some(Ok(Some(hash as u32 as u64)));
+            }
+            let other_id = ctx.arg(1);
+            if ctx.method == crate::vm::METHOD_EQUALS {
+                if other_id == this_id {
+                    return Some(Ok(Some(1)));
+                }
+                let other_class = match ctx.vm.heap.get(other_id) {
+                    Some(DalvikObject::Instance { class_name, .. }) => crate::native::common::clean_class_name(class_name).to_string(),
+                    _ => return Some(Ok(Some(0))),
+                };
+                let same_type = other_class == ctx.class
+                    || (ctx.class == "java/nio/ByteBuffer" && other_class == "java/nio/MappedByteBuffer");
+                if !same_type {
+                    return Some(Ok(Some(0)));
+                }
+                let theirs = match elems(ctx, other_id) {
+                    Some(values) => values,
+                    None => return Some(Ok(Some(0))),
+                };
+                // Float/double NaN payloads compare equal by bits in
+                // equals only through floatToIntBits canonicalization.
+                let canon = |values: &[i64]| -> Vec<i64> {
+                    match ctx.class {
+                        "java/nio/FloatBuffer" => values.iter().map(|&v| {
+                            let f = f32::from_bits(v as u32);
+                            if f.is_nan() { 0x7fc0_0000 } else { v }
+                        }).collect(),
+                        "java/nio/DoubleBuffer" => values.iter().map(|&v| {
+                            let d = f64::from_bits(v as u64);
+                            if d.is_nan() { 0x7ff8_0000_0000_0000u64 as i64 } else { v }
+                        }).collect(),
+                        _ => values.to_vec(),
+                    }
+                };
+                return Some(Ok(Some(if canon(&mine) == canon(&theirs) { 1 } else { 0 })));
+            }
+            if other_id == 0 {
+                return Some(Err(npe()));
+            }
+            let theirs = match elems(ctx, other_id) {
+                Some(values) => values,
+                None => return Some(Err(npe())),
+            };
+            let mut res = mine.len() as i32 - theirs.len() as i32;
+            for (a, b) in mine.iter().zip(theirs.iter()) {
+                if a == b {
+                    continue;
+                }
+                if ctx.class == "java/nio/FloatBuffer"
+                    && f32::from_bits(*a as u32).is_nan() && f32::from_bits(*b as u32).is_nan() {
+                    continue;
+                }
+                if ctx.class == "java/nio/DoubleBuffer"
+                    && f64::from_bits(*a as u64).is_nan() && f64::from_bits(*b as u64).is_nan() {
+                    continue;
+                }
+                res = match ctx.class {
+                    "java/nio/FloatBuffer" => f32::from_bits(*a as u32).total_cmp(&f32::from_bits(*b as u32)) as i32,
+                    "java/nio/DoubleBuffer" => f64::from_bits(*a as u64).total_cmp(&f64::from_bits(*b as u64)) as i32,
+                    "java/nio/IntBuffer" | "java/nio/LongBuffer" => a.cmp(b) as i32,
+                    _ => (*a - *b) as i32,
+                };
+                break;
+            }
+            Some(Ok(Some(res as u32 as u64)))
         }
 
         ("java/nio/ByteBuffer", crate::vm::METHOD_PUT) => {
@@ -1666,14 +1857,17 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/nio/ByteBuffer", "putShort")
+        | ("java/nio/ByteBuffer", "putChar")
         | ("java/nio/ByteBuffer", "putInt")
-        | ("java/nio/ByteBuffer", "putLong") => {
-            let absolute = matches!(ctx.shorty, "LIS" | "LII" | "LIJ");
+        | ("java/nio/ByteBuffer", "putFloat")
+        | ("java/nio/ByteBuffer", "putLong")
+        | ("java/nio/ByteBuffer", "putDouble") => {
+            let absolute = matches!(ctx.shorty, "LIS" | "LIC" | "LII" | "LIF" | "LIJ" | "LID");
             Some(match (ctx.method, absolute) {
-                ("putShort", false) => byte_buffer_put_width::<2, false>(&mut *ctx.vm, ctx.identity, ctx.args, ctx.state),
-                ("putShort", true) => byte_buffer_put_width::<2, true>(&mut *ctx.vm, ctx.identity, ctx.args, ctx.state),
-                ("putInt", false) => byte_buffer_put_width::<4, false>(&mut *ctx.vm, ctx.identity, ctx.args, ctx.state),
-                ("putInt", true) => byte_buffer_put_width::<4, true>(&mut *ctx.vm, ctx.identity, ctx.args, ctx.state),
+                ("putShort" | "putChar", false) => byte_buffer_put_width::<2, false>(&mut *ctx.vm, ctx.identity, ctx.args, ctx.state),
+                ("putShort" | "putChar", true) => byte_buffer_put_width::<2, true>(&mut *ctx.vm, ctx.identity, ctx.args, ctx.state),
+                ("putInt" | "putFloat", false) => byte_buffer_put_width::<4, false>(&mut *ctx.vm, ctx.identity, ctx.args, ctx.state),
+                ("putInt" | "putFloat", true) => byte_buffer_put_width::<4, true>(&mut *ctx.vm, ctx.identity, ctx.args, ctx.state),
                 (_, false) => byte_buffer_put_width::<8, false>(&mut *ctx.vm, ctx.identity, ctx.args, ctx.state),
                 (_, true) => byte_buffer_put_width::<8, true>(&mut *ctx.vm, ctx.identity, ctx.args, ctx.state),
             })
@@ -3105,6 +3299,9 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             if capacity < 0 {
                 return Some(Err("java.lang.IllegalArgumentException".to_string()));
             }
+            if capacity > MAX_BUFFER_BYTES / 2 {
+                return Some(Err("java.lang.OutOfMemoryError: capacity too large".to_string()));
+            }
 
             let hb = ctx.vm.heap.alloc(DalvikObject::Array {
                 element_type: crate::vm::intern_class_name("C"),
@@ -3168,27 +3365,31 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 data: ArrayData::Char(units),
             });
             let id = alloc_char_buffer(ctx.vm, hb, 0, start as u32, end as u32, total);
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(id) {
+                fields.insert(crate::vm::FIELD_READONLY.to_string(), 1);
+            }
             Some(Ok(Some(id as u64)))
         }
 
-        ("java/nio/CharBuffer", "array") => {
+        ("java/nio/CharBuffer", "array") | ("java/nio/CharBuffer", "arrayOffset") => {
             let this_id = ctx.this();
+            if buffer_field(ctx, this_id, crate::vm::FIELD_READONLY) != 0 {
+                return Some(Err(readonly_err()));
+            }
             match char_buffer_state(ctx.vm, this_id) {
-                Some((hb, ..)) => Some(Ok(Some(hb as u64))),
+                Some((hb, offset, ..)) => Some(Ok(Some(if ctx.method == "array" { hb as u64 } else { offset as u64 }))),
                 None => Some(Ok(Some(0))),
             }
         }
 
-        ("java/nio/CharBuffer", "arrayOffset") => {
-            match char_buffer_state(ctx.vm, ctx.this()) {
-                Some((_, offset, ..)) => Some(Ok(Some(offset as u64))),
-                None => Some(Ok(Some(0))),
-            }
+        ("java/nio/CharBuffer", "hasArray") => {
+            let readonly = buffer_field(ctx, ctx.this(), crate::vm::FIELD_READONLY) != 0;
+            Some(Ok(Some(if readonly { 0 } else { 1 })))
         }
-
-        ("java/nio/CharBuffer", "hasArray") => Some(Ok(Some(1))),
         ("java/nio/CharBuffer", "isDirect") => Some(Ok(Some(0))),
-        ("java/nio/CharBuffer", "isReadOnly") => Some(Ok(Some(0))),
+        ("java/nio/CharBuffer", "isReadOnly") => {
+            Some(Ok(Some(buffer_field(ctx, ctx.this(), crate::vm::FIELD_READONLY) as u64)))
+        }
 
         ("java/nio/CharBuffer", "get") => {
             let this_id = ctx.this();
@@ -3255,6 +3456,9 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
 
         ("java/nio/CharBuffer", "put") => {
             let this_id = ctx.this();
+            if buffer_field(ctx, this_id, crate::vm::FIELD_READONLY) != 0 {
+                return Some(Err(readonly_err()));
+            }
             let sig = ctx.sig.unwrap_or("");
             let (hb, offset, pos, lim, _) = match char_buffer_state(ctx.vm, this_id) {
                 Some(state) => state,
@@ -3358,6 +3562,9 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             // Appendable.append delegates to put; a null CharSequence
             // appends the four characters "null".
             let this_id = ctx.this();
+            if buffer_field(ctx, this_id, crate::vm::FIELD_READONLY) != 0 {
+                return Some(Err(readonly_err()));
+            }
             let sig = ctx.sig.unwrap_or("");
             let (hb, offset, pos, lim, _) = match char_buffer_state(ctx.vm, this_id) {
                 Some(state) => state,
@@ -3438,10 +3645,17 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(n as u64)))
         }
 
-        ("java/nio/CharBuffer", "duplicate") => {
-            match char_buffer_state(ctx.vm, ctx.this()) {
+        ("java/nio/CharBuffer", "duplicate") | ("java/nio/CharBuffer", "asReadOnlyBuffer") => {
+            let this_id = ctx.this();
+            match char_buffer_state(ctx.vm, this_id) {
                 Some((hb, offset, pos, lim, cap)) => {
                     let id = alloc_char_buffer(ctx.vm, hb, offset, pos, lim, cap);
+                    let mark = buffer_field(ctx, this_id, crate::vm::FIELD_MARK);
+                    let readonly = if ctx.method == "asReadOnlyBuffer" { 1 } else { buffer_field(ctx, this_id, crate::vm::FIELD_READONLY) };
+                    if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(id) {
+                        fields.insert(crate::vm::FIELD_MARK.to_string(), mark);
+                        fields.insert(crate::vm::FIELD_READONLY.to_string(), readonly);
+                    }
                     Some(Ok(Some(id as u64)))
                 }
                 None => Some(Err(npe())),
@@ -3471,36 +3685,6 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             }
             let id = alloc_char_buffer(ctx.vm, hb, offset + pos, start as u32, end as u32, remaining as u32);
             Some(Ok(Some(id as u64)))
-        }
-
-        ("java/nio/CharBuffer", "compareTo") => {
-            let (hb, offset, pos, lim, _) = match char_buffer_state(ctx.vm, ctx.this()) {
-                Some(state) => state,
-                None => return Some(Err(npe())),
-            };
-            let other = ctx.arg(1);
-            let (ohb, ooffset, opos, olim, _) = match char_buffer_state(ctx.vm, other) {
-                Some(state) => state,
-                None => return Some(Err(npe())),
-            };
-            let mine: Vec<u16> = match ctx.vm.heap.get(hb) {
-                Some(DalvikObject::Array { data: ArrayData::Char(chars), .. }) => {
-                    chars[(offset + pos) as usize..(offset + lim) as usize].to_vec()
-                }
-                _ => Vec::new(),
-            };
-            let theirs: Vec<u16> = match ctx.vm.heap.get(ohb) {
-                Some(DalvikObject::Array { data: ArrayData::Char(chars), .. }) => {
-                    chars[(ooffset + opos) as usize..(ooffset + olim) as usize].to_vec()
-                }
-                _ => Vec::new(),
-            };
-            let res = match mine.cmp(&theirs) {
-                std::cmp::Ordering::Less => -1i32,
-                std::cmp::Ordering::Equal => 0,
-                std::cmp::Ordering::Greater => 1,
-            };
-            Some(Ok(Some(res as u32 as u64)))
         }
 
         ("java/nio/charset/Charset", "encode") | ("java/nio/charset/CharsetEncoder", "encode") => {
@@ -3538,7 +3722,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 data: ArrayData::Byte(bytes.iter().map(|&byte| byte as i8).collect()),
             });
 
-            let state = BufState { arr: arr_id, offset: 0, position: 0, limit: capacity, capacity, le: 0, direct: 0, readonly: 0, short_backed: 0 };
+            let state = BufState { arr: arr_id, offset: 0, position: 0, limit: capacity, capacity, le: 0, direct: 0, readonly: 0, short_backed: 0, mark: 0 };
             let id = alloc_buffer(ctx.vm, "Ljava/nio/ByteBuffer;", state);
             Some(Ok(Some(id as u64)))
         }

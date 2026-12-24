@@ -41,6 +41,7 @@ pub(crate) const FIELD_LE: &str = "_le";
 pub(crate) const FIELD_DIRECT: &str = "_direct";
 pub(crate) const FIELD_READONLY: &str = "_readonly";
 pub(crate) const FIELD_SHORT_BACKED: &str = "_short_backed";
+pub(crate) const FIELD_MARK: &str = "_mark";
 pub(crate) const FIELD_SHUTDOWN: &str = "_shutdown";
 pub(crate) const FIELD_READ_LOCK: &str = "_read_lock";
 pub(crate) const FIELD_WRITE_LOCK: &str = "_write_lock";
@@ -927,26 +928,26 @@ impl InstanceFields {
         static LAYOUT: std::sync::OnceLock<FieldLayout> = std::sync::OnceLock::new();
         LAYOUT.get_or_init(|| {
             let mut name_slots = InternalMap::default();
-            for (slot, name) in [FIELD_ARRAY, FIELD_OFFSET, FIELD_POSITION, FIELD_LIMIT, FIELD_CAPACITY, FIELD_LE, FIELD_DIRECT, FIELD_READONLY, FIELD_SHORT_BACKED].into_iter().enumerate() {
+            for (slot, name) in [FIELD_ARRAY, FIELD_OFFSET, FIELD_POSITION, FIELD_LIMIT, FIELD_CAPACITY, FIELD_LE, FIELD_DIRECT, FIELD_READONLY, FIELD_SHORT_BACKED, FIELD_MARK].into_iter().enumerate() {
                 name_slots.insert(Box::from(name), slot as u32);
             }
 
-            FieldLayout::new(name_slots, 0, 9, vec![0b000000001])
+            FieldLayout::new(name_slots, 0, 10, vec![0b000000001])
         })
     }
 
-    pub fn buffer(state: [u32; 9]) -> Self {
+    pub fn buffer(state: [u32; 10]) -> Self {
         Self { declared: DeclaredSlots::Heap(state.to_vec()), extra: ExtraFields::Empty, layout: Some(Self::buffer_layout()), coll: None }
     }
 
     #[inline(always)]
-    pub fn buffer_state(&self) -> Option<[u32; 9]> {
+    pub fn buffer_state(&self) -> Option<[u32; 10]> {
         if !self.layout.is_some_and(|layout| std::ptr::eq(layout, Self::buffer_layout())) {
             return None;
         }
 
         match &self.declared {
-            DeclaredSlots::Heap(slots) if slots.len() >= 9 => Some(slots[..9].try_into().unwrap()),
+            DeclaredSlots::Heap(slots) if slots.len() >= 10 => Some(slots[..10].try_into().unwrap()),
             _ => None,
         }
     }
