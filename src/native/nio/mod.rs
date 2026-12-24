@@ -2706,6 +2706,39 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(id as u64)))
         }
 
+        ("java/nio/file/Path", "relativize") => {
+            let this_id = ctx.this();
+            let other_id = ctx.arg(1);
+            if other_id == 0 {
+                return Some(Err(npe()));
+            }
+            let base = get_file_path(ctx.vm, this_id).unwrap_or_default();
+            let other = match get_file_path(ctx.vm, other_id) {
+                Some(other) => other,
+                None => return Some(Err(npe())),
+            };
+            if base.starts_with('/') != other.starts_with('/') {
+                return Some(Err("java.lang.IllegalArgumentException: 'other' is different type of Path".to_string()));
+            }
+            let base_elems = path_elements(&base);
+            let other_elems = path_elements(&other);
+            let base_elems: Vec<&String> = base_elems.iter().filter(|e| !e.is_empty()).collect();
+            let other_elems: Vec<&String> = other_elems.iter().filter(|e| !e.is_empty()).collect();
+            let mut common = 0;
+            while common < base_elems.len() && common < other_elems.len() && base_elems[common] == other_elems[common] {
+                common += 1;
+            }
+            let mut parts: Vec<String> = Vec::new();
+            for _ in common..base_elems.len() {
+                parts.push("..".to_string());
+            }
+            for elem in &other_elems[common..] {
+                parts.push((*elem).clone());
+            }
+            let id = alloc_path(ctx.vm, &parts.join("/"));
+            Some(Ok(Some(id as u64)))
+        }
+
         ("java/nio/file/Files", "exists")
         | ("java/nio/file/Files", "notExists")
         | ("java/nio/file/Files", "isRegularFile")
@@ -3653,6 +3686,23 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             } else {
                 (None, None, None)
             };
+            let detail = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields
+                    .get(crate::vm::FIELD_DETAIL_MESSAGE)
+                    .or_else(|| fields.get("message"))
+                    .and_then(|&id| ctx.vm.heap.get_string(id))
+                    .map(|s| s.to_string()),
+                _ => None,
+            };
+            if file.is_none() && other.is_none() && reason.is_none() {
+                return match detail {
+                    Some(detail) => {
+                        let id = ctx.vm.heap.alloc_string(&detail);
+                        Some(Ok(Some(id as u64)))
+                    }
+                    None => Some(Ok(Some(0))),
+                };
+            }
             let mut message = file.unwrap_or_default();
             if let Some(other) = other {
                 message.push_str(" -> ");
