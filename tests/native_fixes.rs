@@ -3169,7 +3169,7 @@ fn sec_hex(s: &str) -> Vec<u8> {
 fn sec_cipher_unknown_algo_or_mode_throws() {
     let mut vm = Vm::new();
 
-    for trans in ["DES", "DES/CBC/PKCS5Padding", "RSA", "ChaCha20", "AES/GCM/NoPadding", "AES/CTR/NoPadding", "AES/CFB/PKCS5Padding", "AES/OFB/NoPadding", "AESWrap", "PBEWithMD5AndDES", ""] {
+    for trans in ["DES", "DES/CBC/PKCS5Padding", "ChaCha20", "AES/GCM/NoPadding", "AES/CTR/NoPadding", "AES/CFB/PKCS5Padding", "AES/OFB/NoPadding", "AESWrap", "PBEWithMD5AndDES", ""] {
         let err = sec_get_instance(&mut vm, "javax/crypto/Cipher", trans).unwrap_err();
         assert!(err.contains("NoSuchAlgorithmException"), "{trans}: {err}");
     }
@@ -3177,7 +3177,7 @@ fn sec_cipher_unknown_algo_or_mode_throws() {
     let err = sec_get_instance(&mut vm, "javax/crypto/Cipher", "AES/CBC/ISO10126Padding").unwrap_err();
     assert!(err.contains("NoSuchPaddingException"), "{err}");
 
-    for trans in ["AES", "AES/ECB/PKCS5Padding", "AES/ECB/NoPadding", "AES/CBC/PKCS5Padding", "AES/CBC/NoPadding"] {
+    for trans in ["AES", "AES/ECB/PKCS5Padding", "AES/ECB/NoPadding", "AES/CBC/PKCS5Padding", "AES/CBC/NoPadding", "RSA", "RSA/ECB/PKCS1Padding"] {
         assert!(sec_get_instance(&mut vm, "javax/crypto/Cipher", trans).is_ok(), "{trans}");
     }
 }
