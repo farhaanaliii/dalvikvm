@@ -8,3 +8,47 @@ runnable get=done-result
 cancel=true isCancelled=true isDone=true
 common same=true shutdown=false parallelismPositive=true
 submitted=42
+null key rejected
+null value rejected
+null get rejected
+null view key rejected
+replace=1/true/null/11
+removeKv=false/true/false/true
+keys=[b, c, d] size=3/3 forEachSum=15
+search=d reduceValues=15 containsValue=true
+null compute rejected
+null merge rejected
+clq=1/2/2
+abqOffer=true/true/false
+abq add full rejected
+lbq=1/2/null
+pbq=1/3/5/null
+dqPollEmpty=null dqPeek=null
+sqOfferNoTaker=false sqPoll=null
+sqTake=42
+ai=11/22/25/25/30
+alOverflow=-9223372036854775808 alUpdate=-9223372036854775807
+adder=6/6/0
+accumulator=7/7/0
+lock=true/2/true
+tryLock=true/true
+unlock unheld rejected
+rwRead=2/2/false
+rwWrite=true/1/true
+rw unlock unheld rejected
+sem=true/1
+semEmpty=false/0
+semReleased=2
+latch=1/false
+latchOpen=true
+barrier=0/1
+phaser=1/1
+execSum=14
+execBad=IllegalStateException:boom
+execTerm=true/true
+exec after shutdown rejected
+threadedMap=100/198
+cowSnapshot=3/4/4
+cow iterator remove rejected
+skip=1/3/2/2/[1, 2]
+skip null key rejected

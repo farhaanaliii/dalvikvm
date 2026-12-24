@@ -98,18 +98,27 @@ deep where those programs needed it and thin elsewhere:
   stream: update calls process input into bounded state instead of
   buffering the whole message. `java.util.Base64` is covered under
   `java.util` above.
-- `java.util.concurrent`: atomics, CountDownLatch, Phaser (parties, arrival, phase
+- `java.util.concurrent`: atomics (including update, accumulate,
+  compareAndExchange, LongAdder, and LongAccumulator),
+  CountDownLatch, CyclicBarrier, Phaser (parties, arrival, phase
   advance, deregistration, termination, tiered parents),
-  ConcurrentHashMap (including newKeySet views and the Map compute
-  family; recursive update from a remapping callback is rejected,
-  and compute atomicity holds under the interpreter lock except
-  when the callback blocks or is preempted, where a concurrent
-  update can be overwritten by the outer write), ConcurrentLinkedQueue,
+  ConcurrentHashMap (null keys and values rejected, replace and
+  remove(K,V), mappingCount, and the search, reduce, and forEach
+  bulk operations run sequentially in entry order; including
+  newKeySet views and the Map compute family; recursive update
+  from a remapping callback is rejected, and compute atomicity
+  holds under the interpreter lock except when the callback
+  blocks or is preempted, where a concurrent update can be
+  overwritten by the outer write), ConcurrentLinkedQueue,
+  CopyOnWriteArrayList with snapshot iterators,
   ConcurrentSkipListSet and ConcurrentSkipListMap, TimeUnit
-  conversions, basic Semaphore, ArrayBlockingQueue, and
-  LinkedBlockingQueue (blocking acquire/put/take throw instead of
-  blocking; SynchronousQueue holds nothing and a direct offer
-  cannot hand off outside a pool), bounded executor pools (fixed,
+  conversions, Semaphore, ArrayBlockingQueue,
+  LinkedBlockingQueue, PriorityBlockingQueue, DelayQueue, and
+  SynchronousQueue handoff between guest threads (blocking
+  acquire, put, take, and timed offer and poll wait with the
+  interpreter lock released; a SynchronousQueue offer to a pool
+  queue still cannot hand off to a pool worker), bounded executor
+  pools (fixed,
   single, cached capped at 128 workers, scheduled, work-stealing
   and ForkJoinPool including the common pool) whose workers are
   guest threads serialized by the interpreter lock, so tasks leave
@@ -125,7 +134,8 @@ deep where those programs needed it and thin elsewhere:
   unimplemented and throws visibly, CompletableFuture stages stay
   inline on the caller thread, and parallel stream operations stay
   sequential; a non-daemon pool that is never shut down keeps the
-  CLI alive, as in Java. ReentrantLock with Condition.
+  CLI alive, as in Java. ReentrantLock with Condition and
+  ReentrantReadWriteLock read and write views with hold counts.
 - `javax.lang.model`: SourceVersion constants and valueOf.
 - XML: `javax.xml.parsers` (DocumentBuilderFactory, DocumentBuilder,
   SAXParserFactory, SAXParser), `org.w3c.dom` (Document, Element,
