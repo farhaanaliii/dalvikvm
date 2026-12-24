@@ -77,7 +77,7 @@ fn map_clear(ctx: &mut NativeCall) -> Result<Option<u64>, String> {
 }
 
 
-fn compare_objects(vm: &mut Vm, comp_id: u32, a: u32, b: u32) -> std::cmp::Ordering {
+pub(crate) fn compare_objects(vm: &mut Vm, comp_id: u32, a: u32, b: u32) -> std::cmp::Ordering {
     if a == b {
         return std::cmp::Ordering::Equal;
     }
@@ -183,7 +183,7 @@ fn is_dex_list_receiver(vm: &Vm, list_id: u32) -> bool {
     hit
 }
 
-fn sort_list(vm: &mut Vm, list_id: u32, comp_id: u32) -> Result<(), String> {
+pub(crate) fn sort_list(vm: &mut Vm, list_id: u32, comp_id: u32) -> Result<(), String> {
     // A dex-defined list (for example a primitive-specialized list
     // backed by an int array) keeps its elements outside the native
     // collection state, so sorting the native state would silently
@@ -546,7 +546,7 @@ fn has_dex_method(vm: &Vm, id: u32, name: &'static str) -> bool {
     hit
 }
 
-fn get_collection_items(vm: &mut Vm, coll_id: u32) -> Vec<u32> {
+pub(crate) fn get_collection_items(vm: &mut Vm, coll_id: u32) -> Vec<u32> {
     let coll_id = resolve_view(vm, coll_id);
     map_view_sync(vm, coll_id);
     if let Some(elems) = vm.heap.coll_elems(coll_id) {

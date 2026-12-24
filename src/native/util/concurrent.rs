@@ -934,6 +934,165 @@ fn phaser_await(ctx: &mut NativeCall, id: u32, phase: i32, interruptible: bool, 
 }
 
 
+// Shared element storage for the blocking queues and
+// CopyOnWriteArrayList: native list state on the receiver, the
+// same CollState shape the util collection arms read through
+// List and Collection identities.
+fn queue_elems(ctx: &NativeCall, this_id: u32) -> Vec<u32> {
+    ctx.vm.heap.coll_elems(this_id).unwrap_or_default()
+}
+
+fn queue_store(ctx: &mut NativeCall, this_id: u32, elems: &[u32]) {
+    ctx.vm.heap.coll_replace(this_id, elems);
+}
+
+fn queue_push(ctx: &mut NativeCall, this_id: u32, elem: u32) {
+    if let Some(coll) = ctx.vm.heap.ensure_coll(this_id, CollKind::List) {
+        coll.bump_version_append();
+        coll.elems.push(elem);
+    }
+}
+
+fn queue_pop_head(ctx: &mut NativeCall, this_id: u32) -> Option<u32> {
+    let coll = ctx.vm.heap.coll_mut(this_id)?;
+    if coll.elems.is_empty() {
+        return None;
+    }
+    coll.bump_version();
+    Some(coll.elems.remove(0))
+}
+
+// Deadline for a timed blocking call, or None for the untimed
+// form. A null unit is a NullPointerException before waiting.
+fn timed_deadline(ctx: &NativeCall, timeout_at: usize) -> Result<Option<std::time::Instant>, String> {
+    if ctx.sig.is_some_and(|sig| sig.contains("TimeUnit")) {
+        let duration = time_unit_duration(ctx, ctx.arg_u64(timeout_at) as i64, ctx.arg(timeout_at + 2))?;
+        return Ok(Some(std::time::Instant::now() + duration));
+    }
+    Ok(None)
+}
+
+// Remaining delay of a Delayed element in nanoseconds, through
+// its own getDelay. A guest element that does not implement it
+// fails visibly instead of reading as expired.
+fn delayed_remaining_nanos(ctx: &mut NativeCall, elem: u32) -> Result<i64, String> {
+    // TimeUnit.NANOSECONDS is ordinal 0; build the enum instance
+    // the way the TimeUnit natives read it.
+    let mut fields = crate::hash::InternalMap::default();
+    fields.insert(crate::vm::FIELD_ORDINAL.to_string(), 0);
+    let unit_id = ctx.vm.heap.alloc(DalvikObject::Instance {
+        class_name: crate::vm::intern_class_name("Ljava/util/concurrent/TimeUnit;"),
+        fields: fields.into(),
+    });
+    let value = invoke_instance_method(ctx.vm, elem, "getDelay", &[unit_id])?;
+    Ok(value as i64)
+}
+
+fn sort_delay_queue(ctx: &mut NativeCall, this_id: u32) -> Result<(), String> {
+    let mut elems = queue_elems(ctx, this_id);
+    let mut delays = Vec::with_capacity(elems.len());
+    for &elem in &elems {
+        delays.push(delayed_remaining_nanos(ctx, elem)?);
+    }
+    let mut paired: Vec<(i64, u32)> = delays.into_iter().zip(elems.drain(..)).collect();
+    paired.sort_by_key(|&(delay, _)| delay);
+    let sorted: Vec<u32> = paired.into_iter().map(|(_, elem)| elem).collect();
+    queue_store(ctx, this_id, &sorted);
+    Ok(())
+}
+
+
+// ReentrantReadWriteLock state on the parent object: total read
+// holds, write hold count, and write owner thread. Per-thread
+// read holds ride in a field named by thread id so unlock by a
+// thread that never read-locked is an IllegalMonitorStateException
+// even while other threads hold the read lock. The read and
+// write views carry the parent id and which side they are.
+fn rw_read_hold_field(thread_id: u32) -> String {
+    format!("_rw_read_hold_{thread_id}")
+}
+
+fn rw_try_acquire(ctx: &mut NativeCall, parent: u32, write: bool) -> bool {
+    let thread_id = ctx.vm.current_thread_object();
+    let reads = field_u32(ctx.vm, parent, "_rw_reads") as i32;
+    let writes = field_u32(ctx.vm, parent, "_rw_writes") as i32;
+    let owner = field_u32(ctx.vm, parent, "_rw_write_owner");
+    if write {
+        if owner == thread_id && writes > 0 {
+            set_field(ctx.vm, parent, "_rw_writes", (writes + 1) as u32);
+            return true;
+        }
+        if writes == 0 && reads == 0 {
+            set_field(ctx.vm, parent, "_rw_writes", 1);
+            set_field(ctx.vm, parent, "_rw_write_owner", thread_id);
+            return true;
+        }
+        return false;
+    }
+    if writes == 0 || owner == thread_id {
+        set_field(ctx.vm, parent, "_rw_reads", (reads + 1) as u32);
+        let hold_field = rw_read_hold_field(thread_id);
+        let holds = field_u32(ctx.vm, parent, &hold_field) as i32;
+        set_field(ctx.vm, parent, &hold_field, (holds + 1) as u32);
+        return true;
+    }
+    false
+}
+
+fn rw_acquire(ctx: &mut NativeCall, parent: u32, write: bool, interruptible: bool, deadline: Option<std::time::Instant>) -> Result<bool, String> {
+    let mut interrupted = false;
+    loop {
+        if rw_try_acquire(ctx, parent, write) {
+            if interrupted {
+                let thread_id = ctx.vm.current_thread_object();
+                ctx.vm.interrupt_thread(thread_id);
+            }
+            return Ok(true);
+        }
+        match poll_wait(ctx, deadline) {
+            Ok(true) => {}
+            Ok(false) => return Ok(false),
+            Err(_) if !interruptible => interrupted = true,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+fn rw_unlock(ctx: &mut NativeCall, parent: u32, write: bool) -> Result<(), String> {
+    let thread_id = ctx.vm.current_thread_object();
+    if write {
+        let writes = field_u32(ctx.vm, parent, "_rw_writes") as i32;
+        let owner = field_u32(ctx.vm, parent, "_rw_write_owner");
+        if writes == 0 || owner != thread_id {
+            return Err("java.lang.IllegalMonitorStateException".to_string());
+        }
+        set_field(ctx.vm, parent, "_rw_writes", (writes - 1) as u32);
+        if writes == 1 {
+            set_field(ctx.vm, parent, "_rw_write_owner", 0);
+        }
+        return Ok(());
+    }
+    let hold_field = rw_read_hold_field(thread_id);
+    let holds = field_u32(ctx.vm, parent, &hold_field) as i32;
+    if holds == 0 {
+        return Err("java.lang.IllegalMonitorStateException".to_string());
+    }
+    set_field(ctx.vm, parent, &hold_field, (holds - 1) as u32);
+    let reads = field_u32(ctx.vm, parent, "_rw_reads") as i32;
+    set_field(ctx.vm, parent, "_rw_reads", (reads - 1).max(0) as u32);
+    Ok(())
+}
+
+fn rw_view(ctx: &NativeCall) -> Option<(u32, bool)> {
+    let this_id = ctx.this();
+    let parent = field_u32(ctx.vm, this_id, "_rw_parent");
+    if parent == 0 {
+        return None;
+    }
+    Some((parent, field_u32(ctx.vm, this_id, "_rw_write") != 0))
+}
+
+
 pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
     match (ctx.class, ctx.method) {
         ("java/util/concurrent/TimeUnit", "toNanos")
