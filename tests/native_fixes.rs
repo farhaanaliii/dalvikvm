@@ -1701,9 +1701,9 @@ fn test_stream_sorted() {
     let s_apple = vm.heap.alloc_string("apple");
     let s_cherry = vm.heap.alloc_string("cherry");
 
-    let stream_id = vm.heap.alloc(DalvikObject::Native(dalvikvm::vm::NativeResource::Stream(vec![
-        s_banana, s_apple, s_cherry,
-    ])));
+    let stream_id = vm.heap.alloc(DalvikObject::Native(dalvikvm::vm::NativeResource::Stream(
+        dalvikvm::vm::StreamData::objects(vec![s_banana, s_apple, s_cherry]),
+    )));
 
     let sorted_stream = invoke_native(
         &mut vm,

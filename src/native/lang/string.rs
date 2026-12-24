@@ -2177,6 +2177,13 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
 
         ("java/lang/String", "equalsIgnoreCase") => Some(string_equals_ignore_case(&mut *ctx.vm, ctx.identity, ctx.args, ctx.state)),
 
+        ("java/lang/String$CaseInsensitiveComparator", "compare") => {
+            match crate::interp::invoke_instance_method(ctx.vm, ctx.arg(1), "compareToIgnoreCase", &[ctx.arg(2)]) {
+                Ok(res) => Some(Ok(Some(res))),
+                Err(e) => Some(Err(e)),
+            }
+        }
+
         ("java/lang/String", crate::vm::METHOD_COMPARE_TO) => {
             if ctx.arg(1) == 0 {
                 return Some(Err("java.lang.NullPointerException".to_string()));

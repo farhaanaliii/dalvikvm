@@ -5546,13 +5546,6 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
             Some(Ok(Some(comp_id as u64)))
         }
 
-        ("java/lang/String$CaseInsensitiveComparator", "compare") => {
-            match invoke_instance_method(ctx.vm, ctx.arg(1), "compareToIgnoreCase", &[ctx.arg(2)]) {
-                Ok(res) => Some(Ok(Some(res))),
-                Err(e) => Some(Err(e)),
-            }
-        }
-
         ("java/util/Comparator", "naturalOrder") => {
             let comp_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/util/Comparator$NaturalOrder;"),

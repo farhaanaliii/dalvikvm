@@ -1051,10 +1051,7 @@ pub(super) fn stream_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Result<
     let kind = if clean == "java/util/stream/BaseStream" {
         data_of(ctx.vm, ctx.this()).map(|data| data.kind).unwrap_or(KIND_OBJECT)
     } else {
-        match stream_kind(clean) {
-            Some(kind) => kind,
-            None => return None,
-        }
+        stream_kind(clean)?
     };
     let this_id = ctx.this();
     let sig = ctx.sig.unwrap_or("");
@@ -1221,14 +1218,11 @@ pub(super) fn stream_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Result<
             if handler == 0 {
                 return Some(Err("java.lang.NullPointerException".to_string()));
             }
-            match ctx.vm.heap.get_mut(this_id) {
-                Some(DalvikObject::Native(NativeResource::Stream(data))) => {
-                    if data.used {
-                        return Some(Err(STREAM_USED.to_string()));
-                    }
-                    data.close_handlers.push(handler);
+            if let Some(DalvikObject::Native(NativeResource::Stream(data))) = ctx.vm.heap.get_mut(this_id) {
+                if data.used {
+                    return Some(Err(STREAM_USED.to_string()));
                 }
-                _ => {}
+                data.close_handlers.push(handler);
             }
             Some(Ok(Some(this_id as u64)))
         }

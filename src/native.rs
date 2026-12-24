@@ -127,7 +127,7 @@ fn package_body(clean_class: &str) -> NativeBodyFn {
     if let Some(rest) = clean_class.strip_prefix("java/") {
         return match rest.as_bytes().first() {
             Some(b'l') if rest.starts_with("lang/reflect/") => lang_reflect_body,
-            Some(b'l') if matches!(clean_class, "java/lang/String" | "java/lang/StringBuilder" | "java/lang/StringBuffer" | "java/lang/AbstractStringBuilder" | "java/lang/CharSequence") => lang_string_body,
+            Some(b'l') if matches!(clean_class, "java/lang/String" | "java/lang/StringBuilder" | "java/lang/StringBuffer" | "java/lang/AbstractStringBuilder" | "java/lang/CharSequence" | "java/lang/String$CaseInsensitiveComparator") => lang_string_body,
             Some(b'l') if matches!(clean_class, "java/lang/Boolean" | "java/lang/Byte" | "java/lang/Character" | "java/lang/Double" | "java/lang/Float" | "java/lang/Integer" | "java/lang/Long" | "java/lang/Short") => lang_primitives_body,
             Some(b'l') if rest.starts_with("lang/") => lang_body,
             Some(b'u') if clean_class.starts_with("java/util/Base64") || clean_class == "java/util/HexFormat" || clean_class == "java/util/StringTokenizer" || clean_class == "java/util/logging/Logger" => util_base64_body,
