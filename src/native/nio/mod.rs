@@ -601,6 +601,27 @@ fn option_names(ctx: &NativeCall, arg_index: usize) -> Result<Vec<String>, Strin
         return Ok(names);
     }
 
+    if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(options_id)
+        && fields.coll.is_some() {
+        let mut names = Vec::new();
+        for i in 0..fields.coll_len() {
+            let oid = fields.elem_ref(i).copied().unwrap_or(0);
+            if oid == 0 {
+                return Err(npe());
+            }
+            match ctx.vm.heap.get(oid) {
+                Some(DalvikObject::Instance { fields: opt_fields, .. }) => {
+                    match opt_fields.get(crate::vm::FIELD_NAME).and_then(|&name_id| ctx.vm.heap.get_string(name_id)) {
+                        Some(name) => names.push(name.to_string()),
+                        None => return Err(npe()),
+                    }
+                }
+                _ => return Err(npe()),
+            }
+        }
+        return Ok(names);
+    }
+
     if let Some(DalvikObject::Instance { class_name, fields }) = ctx.vm.heap.get(options_id)
         && class_name.contains("Option")
         && let Some(&name_id) = fields.get(crate::vm::FIELD_NAME)
@@ -813,6 +834,69 @@ fn buffer_hash<T: Copy>(values: &[T], elem: impl Fn(T) -> i32) -> i32 {
         hash = hash.wrapping_mul(31).wrapping_add(elem(value));
     }
     hash
+}
+
+fn channel_flag(ctx: &NativeCall, id: u32, name: &str, default: bool) -> bool {
+    match ctx.vm.heap.get(id) {
+        Some(DalvikObject::Instance { fields, .. }) => fields.get(name).map(|&v| v != 0).unwrap_or(default),
+        _ => default,
+    }
+}
+
+fn create_temp(dir: Option<String>, prefix: &str, suffix: &str, is_dir: bool) -> Result<String, String> {
+    if prefix.contains(['/', '\\', '\0']) || suffix.contains(['/', '\\', '\0']) {
+        return Err("java.lang.IllegalArgumentException: Invalid prefix or suffix".to_string());
+    }
+    let base = match dir {
+        Some(dir) => dir,
+        None => guest_host_path(&std::env::temp_dir().to_string_lossy()),
+    };
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    for _ in 0..100 {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0);
+        let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let random = nanos ^ ((std::process::id() as u64) << 32) ^ n.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let name = format!("{}{}{}", prefix, random, suffix);
+        let path = join_guest_path(&base, &name);
+        let result = if is_dir {
+            std::fs::create_dir(effective_path(&path))
+        } else {
+            std::fs::OpenOptions::new().write(true).create_new(true).open(effective_path(&path)).map(|_| ())
+        };
+        match result {
+            Ok(()) => return Ok(path),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(map_fs_error(&path, &e)),
+        }
+    }
+    Err("java.io.IOException: Unable to create temporary file".to_string())
+}
+
+fn glob_matches(glob: &str, name: &str) -> bool {
+    // DirectoryStream glob subset: * and ? wildcards, rest literal.
+    let g: Vec<char> = glob.chars().collect();
+    let n: Vec<char> = name.chars().collect();
+    let (mut gi, mut ni, mut star, mut mark) = (0usize, 0usize, None::<usize>, 0usize);
+    while ni < n.len() {
+        if gi < g.len() && (g[gi] == '?' || g[gi] == n[ni]) {
+            gi += 1;
+            ni += 1;
+        } else if gi < g.len() && g[gi] == '*' {
+            star = Some(gi);
+            gi += 1;
+            mark = ni;
+        } else if let Some(star_at) = star {
+            gi = star_at + 1;
+            mark += 1;
+            ni = mark;
+        } else {
+            return false;
+        }
+    }
+    while gi < g.len() && g[gi] == '*' {
+        gi += 1;
+    }
+    gi == g.len()
 }
 
 pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
@@ -1746,11 +1830,11 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                     match ctx.class {
                         "java/nio/FloatBuffer" => values.iter().map(|&v| {
                             let f = f32::from_bits(v as u32);
-                            if f.is_nan() { 0x7fc0_0000 } else { v }
+                            if f.is_nan() { 0x7fc0_0000 } else if f == 0.0 { 0 } else { v }
                         }).collect(),
                         "java/nio/DoubleBuffer" => values.iter().map(|&v| {
                             let d = f64::from_bits(v as u64);
-                            if d.is_nan() { 0x7ff8_0000_0000_0000u64 as i64 } else { v }
+                            if d.is_nan() { 0x7ff8_0000_0000_0000u64 as i64 } else if d == 0.0 { 0 } else { v }
                         }).collect(),
                         _ => values.to_vec(),
                     }
@@ -1964,6 +2048,13 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             if buffer_field(ctx, this_id, crate::vm::FIELD_CLOSED) != 0 || buffer_field(ctx, raf_id, crate::vm::FIELD_CLOSED) != 0 {
                 return Some(Err("java.nio.channels.ClosedChannelException".to_string()));
             }
+            if ctx.method == "read" && !channel_flag(ctx, this_id, "readable", true) {
+                return Some(Err("java.nio.channels.NonReadableChannelException".to_string()));
+            }
+            if ctx.method == "write" && !channel_flag(ctx, this_id, "writable", true) {
+                return Some(Err("java.nio.channels.NonWritableChannelException".to_string()));
+            }
+            let append = ctx.method == "write" && channel_flag(ctx, this_id, "append", false);
 
             let channel_position = match ctx.vm.heap.get(raf_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
@@ -1974,7 +2065,14 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 _ => 0,
             };
 
-            let position = file_position.unwrap_or(channel_position);
+            let position = if append {
+                match ctx.vm.open_files.get(&raf_id) {
+                    Some(file) => file.metadata().map(|m| m.len()).unwrap_or(channel_position),
+                    None => channel_position,
+                }
+            } else {
+                file_position.unwrap_or(channel_position)
+            };
             let backing = match ctx.vm.heap.get(state.arr) {
                 Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
                 _ => return Some(Err(npe())),
@@ -2032,8 +2130,8 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 }
 
                 set_buf_position(ctx.vm, buf_id, state.position + remaining as u32);
-                if !positional {
-                    let new_position = channel_position + remaining as u64;
+                if !positional || append {
+                    let new_position = position + remaining as u64;
                     if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(raf_id) {
                         fields.insert(crate::vm::FIELD_POS.to_string(), (new_position & 0xffffffff) as u32);
                         fields.insert(crate::vm::FIELD_POS_HI.to_string(), (new_position >> 32) as u32);
@@ -2043,6 +2141,276 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 Some(Ok(Some(remaining as u64)))
             }
         }
+
+        ("java/nio/channels/FileChannel", "open") => {
+            let path_id = ctx.arg(0);
+            let p = match get_file_path(ctx.vm, path_id) {
+                Some(p) => p,
+                None => return Some(Err(npe())),
+            };
+            let options = match option_names(ctx, 1) {
+                Ok(options) => options,
+                Err(e) => return Some(Err(e)),
+            };
+            let read = options.is_empty() || has_option(&options, "READ");
+            let append = has_option(&options, "APPEND");
+            let write = has_option(&options, "WRITE") || append;
+            if read && append && has_option(&options, "READ") {
+                return Some(Err("java.lang.IllegalArgumentException: READ + APPEND not allowed".to_string()));
+            }
+            if append && has_option(&options, "TRUNCATE_EXISTING") {
+                return Some(Err("java.lang.IllegalArgumentException: APPEND + TRUNCATE_EXISTING not allowed".to_string()));
+            }
+            let create_new = has_option(&options, "CREATE_NEW");
+            let create = create_new || has_option(&options, "CREATE");
+            let truncate = has_option(&options, "TRUNCATE_EXISTING") && write;
+            let opened = std::fs::OpenOptions::new()
+                .read(read)
+                .write(write && !append)
+                .append(append)
+                .create(create && !create_new)
+                .create_new(create_new)
+                .truncate(truncate)
+                .open(effective_path(&p));
+            let file = match opened {
+                Ok(file) => file,
+                Err(e) => return Some(Err(map_fs_error(&p, &e))),
+            };
+            if file.metadata().is_ok_and(|m| m.is_dir()) {
+                return Some(Err(format!("java.nio.file.FileSystemException: {}: Is a directory", p)));
+            }
+            let path_str_id = ctx.vm.heap.alloc_string(&p);
+            let mode_id = ctx.vm.heap.alloc_string(if write { "rw" } else { "r" });
+            let mut raf_fields = crate::hash::InternalMap::default();
+            raf_fields.insert(crate::vm::FIELD_PATH.to_string(), path_str_id);
+            raf_fields.insert("mode".to_string(), mode_id);
+            raf_fields.insert(crate::vm::FIELD_POS.to_string(), 0);
+            raf_fields.insert(crate::vm::FIELD_POS_HI.to_string(), 0);
+            raf_fields.insert(crate::vm::FIELD_CLOSED.to_string(), 0);
+            let raf_id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: crate::vm::intern_class_name("Ljava/io/RandomAccessFile;"),
+                fields: raf_fields.into(),
+            });
+            ctx.vm.open_files.insert(raf_id, file);
+            let mut fields = crate::hash::InternalMap::default();
+            fields.insert("raf".to_string(), raf_id);
+            fields.insert("readable".to_string(), if read { 1 } else { 0 });
+            fields.insert("writable".to_string(), if write { 1 } else { 0 });
+            fields.insert("append".to_string(), if append { 1 } else { 0 });
+            fields.insert(crate::vm::FIELD_CLOSED.to_string(), 0);
+            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: crate::vm::intern_class_name("Ljava/nio/channels/FileChannel;"),
+                fields: fields.into(),
+            });
+            Some(Ok(Some(id as u64)))
+        }
+
+        ("java/nio/channels/FileChannel", "truncate") => {
+            let this_id = ctx.this();
+            let size = ctx.arg_u64(1) as i64;
+            if size < 0 {
+                return Some(Err("java.lang.IllegalArgumentException: Negative size".to_string()));
+            }
+            let raf_id = buffer_field(ctx, this_id, "raf");
+            if buffer_field(ctx, this_id, crate::vm::FIELD_CLOSED) != 0 || buffer_field(ctx, raf_id, crate::vm::FIELD_CLOSED) != 0 {
+                return Some(Err("java.nio.channels.ClosedChannelException".to_string()));
+            }
+            if !channel_flag(ctx, this_id, "writable", true) {
+                return Some(Err("java.nio.channels.NonWritableChannelException".to_string()));
+            }
+            let current = match ctx.vm.open_files.get(&raf_id) {
+                Some(file) => match file.metadata() {
+                    Ok(m) => m.len(),
+                    Err(e) => return Some(Err(format!("java.io.IOException: {}", e))),
+                },
+                None => return Some(Err("java.nio.channels.ClosedChannelException".to_string())),
+            };
+            if (size as u64) < current {
+                match ctx.vm.open_files.get(&raf_id) {
+                    Some(file) => {
+                        if let Err(e) = file.set_len(size as u64) {
+                            return Some(Err(format!("java.io.IOException: {}", e)));
+                        }
+                    }
+                    None => return Some(Err("java.nio.channels.ClosedChannelException".to_string())),
+                }
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(raf_id) {
+                    let low = fields.get(crate::vm::FIELD_POS).copied().unwrap_or(0) as u64;
+                    let high = fields.get(crate::vm::FIELD_POS_HI).copied().unwrap_or(0) as u64;
+                    if low | (high << 32) > size as u64 {
+                        fields.insert(crate::vm::FIELD_POS.to_string(), (size as u64 & 0xffffffff) as u32);
+                        fields.insert(crate::vm::FIELD_POS_HI.to_string(), (size as u64 >> 32) as u32);
+                    }
+                }
+            }
+            Some(Ok(Some(this_id as u64)))
+        }
+
+        ("java/nio/channels/FileChannel", "map") => {
+            let this_id = ctx.this();
+            let mode_id = ctx.arg(1);
+            if mode_id == 0 {
+                return Some(Err(npe()));
+            }
+            let mode_name = match ctx.vm.heap.get(mode_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields
+                    .get(crate::vm::FIELD_NAME)
+                    .and_then(|&name_id| ctx.vm.heap.get_string(name_id))
+                    .map(|name| name.to_string())
+                    .unwrap_or_default(),
+                _ => String::new(),
+            };
+            let position = ctx.arg_u64(2) as i64;
+            let size = ctx.arg_u64(4) as i64;
+            if position < 0 {
+                return Some(Err("java.lang.IllegalArgumentException: Negative position".to_string()));
+            }
+            if size < 0 {
+                return Some(Err("java.lang.IllegalArgumentException: Negative size".to_string()));
+            }
+            if size > i32::MAX as i64 {
+                return Some(Err("java.lang.IllegalArgumentException: Size exceeds Integer.MAX_VALUE".to_string()));
+            }
+            let raf_id = buffer_field(ctx, this_id, "raf");
+            if buffer_field(ctx, this_id, crate::vm::FIELD_CLOSED) != 0 || buffer_field(ctx, raf_id, crate::vm::FIELD_CLOSED) != 0 {
+                return Some(Err("java.nio.channels.ClosedChannelException".to_string()));
+            }
+            let read_only = mode_name == "READ_ONLY";
+            if read_only && !channel_flag(ctx, this_id, "readable", true) {
+                return Some(Err("java.nio.channels.NonReadableChannelException".to_string()));
+            }
+            if !read_only && !channel_flag(ctx, this_id, "writable", true) {
+                return Some(Err("java.nio.channels.NonWritableChannelException".to_string()));
+            }
+            let path = match ctx.vm.heap.get(raf_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields
+                    .get(crate::vm::FIELD_PATH)
+                    .and_then(|&pid| ctx.vm.heap.get_string(pid))
+                    .map(|p| p.to_string())
+                    .unwrap_or_default(),
+                _ => String::new(),
+            };
+            let file_len = match ctx.vm.open_files.get(&raf_id) {
+                Some(file) => match file.metadata() {
+                    Ok(m) => m.len(),
+                    Err(e) => return Some(Err(format!("java.io.IOException: {}", e))),
+                },
+                None => return Some(Err("java.nio.channels.ClosedChannelException".to_string())),
+            };
+            let end = position as u64 + size as u64;
+            if end > file_len {
+                if read_only {
+                    return Some(Err("java.io.IOException: Channel not open for writing - cannot extend file to required size".to_string()));
+                }
+                match ctx.vm.open_files.get(&raf_id) {
+                    Some(file) => {
+                        if let Err(e) = file.set_len(end) {
+                            return Some(Err(format!("java.io.IOException: {}", e)));
+                        }
+                    }
+                    None => return Some(Err("java.nio.channels.ClosedChannelException".to_string())),
+                }
+            }
+            if size > MAX_BUFFER_BYTES as i64 {
+                return Some(Err("java.lang.OutOfMemoryError: capacity too large".to_string()));
+            }
+            let mut bytes = vec![0i8; size as usize];
+            {
+                use std::io::{Read, Seek};
+                match ctx.vm.open_files.get_mut(&raf_id) {
+                    Some(file) => {
+                        let mut raw = vec![0u8; size as usize];
+                        if file.seek(std::io::SeekFrom::Start(position as u64)).and_then(|_| file.read_exact(&mut raw)).is_ok() {
+                            bytes = raw.into_iter().map(|b| b as i8).collect();
+                        }
+                    }
+                    None => return Some(Err("java.nio.channels.ClosedChannelException".to_string())),
+                }
+            }
+            let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
+                element_type: crate::vm::intern_class_name("B"),
+                data: ArrayData::Byte(bytes),
+            });
+            let cap = size as u32;
+            let state = BufState { arr: arr_id, offset: 0, position: 0, limit: cap, capacity: cap, le: 0, direct: 1, readonly: if read_only { 1 } else { 0 }, short_backed: 0, mark: 0 };
+            let id = alloc_buffer(ctx.vm, "Ljava/nio/MappedByteBuffer;", state);
+            let path_str_id = ctx.vm.heap.alloc_string(&path);
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(id) {
+                fields.insert("map_path".to_string(), path_str_id);
+                fields.insert("map_offset".to_string(), (position as u64 & 0xffffffff) as u32);
+                fields.insert("map_offset_hi".to_string(), (position as u64 >> 32) as u32);
+                fields.insert("map_mode".to_string(), match mode_name.as_str() { "READ_WRITE" => 1, "PRIVATE" => 2, _ => 0 });
+            }
+            Some(Ok(Some(id as u64)))
+        }
+
+        ("java/nio/channels/FileChannel", "force") => {
+            let this_id = ctx.this();
+            let raf_id = buffer_field(ctx, this_id, "raf");
+            if buffer_field(ctx, this_id, crate::vm::FIELD_CLOSED) != 0 || buffer_field(ctx, raf_id, crate::vm::FIELD_CLOSED) != 0 {
+                return Some(Err("java.nio.channels.ClosedChannelException".to_string()));
+            }
+            match ctx.vm.open_files.get(&raf_id) {
+                Some(file) => {
+                    let result = if ctx.arg(1) != 0 { file.sync_all() } else { file.sync_data() };
+                    match result {
+                        Ok(()) => Some(ctx.ok_void()),
+                        Err(e) => Some(Err(format!("java.io.IOException: {}", e))),
+                    }
+                }
+                None => Some(Err("java.nio.channels.ClosedChannelException".to_string())),
+            }
+        }
+
+        ("java/nio/channels/FileChannel" | "java/nio/channels/spi/AbstractInterruptibleChannel" | "java/nio/channels/Channel", "isOpen") => {
+            let this_id = ctx.this();
+            let raf_id = buffer_field(ctx, this_id, "raf");
+            let open = buffer_field(ctx, this_id, crate::vm::FIELD_CLOSED) == 0
+                && (raf_id == 0 || buffer_field(ctx, raf_id, crate::vm::FIELD_CLOSED) == 0);
+            Some(Ok(Some(if open { 1 } else { 0 })))
+        }
+
+        ("java/nio/MappedByteBuffer", "force") => {
+            let this_id = ctx.this();
+            let state = match buf_state(ctx.vm, this_id) {
+                Some(state) => state,
+                None => return Some(Err(npe())),
+            };
+            if buffer_field(ctx, this_id, "map_mode") == 1 {
+                let path = match ctx.vm.heap.get(this_id) {
+                    Some(DalvikObject::Instance { fields, .. }) => fields
+                        .get("map_path")
+                        .and_then(|&pid| ctx.vm.heap.get_string(pid))
+                        .map(|p| p.to_string())
+                        .unwrap_or_default(),
+                    _ => String::new(),
+                };
+                let offset = buffer_field(ctx, this_id, "map_offset") as u64
+                    | ((buffer_field(ctx, this_id, "map_offset_hi") as u64) << 32);
+                let bytes: Vec<u8> = match ctx.vm.heap.get(state.arr) {
+                    Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => {
+                        let start = (state.offset as usize).min(b.len());
+                        let end = (start + state.capacity as usize).min(b.len());
+                        b[start..end].iter().map(|&x| x as u8).collect()
+                    }
+                    _ => Vec::new(),
+                };
+                use std::io::{Seek, Write};
+                let opened = std::fs::OpenOptions::new().write(true).open(effective_path(&path));
+                match opened {
+                    Ok(mut file) => {
+                        if let Err(e) = file.seek(std::io::SeekFrom::Start(offset)).and_then(|_| file.write_all(&bytes)).and_then(|_| file.sync_data()) {
+                            return Some(Err(format!("java.io.IOException: {}", e)));
+                        }
+                    }
+                    Err(e) => return Some(Err(map_fs_error(&path, &e))),
+                }
+            }
+            Some(Ok(Some(this_id as u64)))
+        }
+
+        ("java/nio/MappedByteBuffer", "load") => Some(Ok(Some(ctx.this() as u64))),
+        ("java/nio/MappedByteBuffer", "isLoaded") => Some(Ok(Some(1))),
 
         ("java/nio/channels/FileChannel", crate::vm::METHOD_CLOSE) => {
             let this_id = ctx.this();
@@ -2805,6 +3173,131 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             }
 
             Some(Ok(Some(path_id as u64)))
+        }
+
+        ("java/nio/file/Files", "createTempDirectory") | ("java/nio/file/Files", "createTempFile") => {
+            let in_dir = ctx.sig.is_some_and(|sig| sig.starts_with("(Ljava/nio/file/Path;"));
+            let mut index = 0usize;
+            let dir = if in_dir {
+                let dir_id = ctx.arg(0);
+                index = 1;
+                match get_file_path(ctx.vm, dir_id) {
+                    Some(dir) => Some(dir),
+                    None => return Some(Err(npe())),
+                }
+            } else {
+                None
+            };
+            let prefix = if ctx.arg(index) == 0 {
+                String::new()
+            } else {
+                match ctx.vm.heap.get_string(ctx.arg(index)) {
+                    Some(prefix) => prefix.to_string(),
+                    None => return Some(Err(npe())),
+                }
+            };
+            let is_dir = ctx.method == "createTempDirectory";
+            let suffix = if is_dir {
+                String::new()
+            } else if ctx.arg(index + 1) == 0 {
+                ".tmp".to_string()
+            } else {
+                match ctx.vm.heap.get_string(ctx.arg(index + 1)) {
+                    Some(suffix) => suffix.to_string(),
+                    None => return Some(Err(npe())),
+                }
+            };
+            match create_temp(dir, &prefix, &suffix, is_dir) {
+                Ok(path) => {
+                    let id = alloc_path(ctx.vm, &path);
+                    Some(Ok(Some(id as u64)))
+                }
+                Err(e) => Some(Err(e)),
+            }
+        }
+
+        ("java/nio/file/Files", "newDirectoryStream") => {
+            let path_id = ctx.arg(0);
+            let p = match get_file_path(ctx.vm, path_id) {
+                Some(p) if p.is_empty() => ".".to_string(),
+                Some(p) => p,
+                None => return Some(Err(npe())),
+            };
+            let glob = if ctx.sig.is_some_and(|sig| sig.contains("Ljava/lang/String;")) {
+                if ctx.arg(1) == 0 {
+                    return Some(Err(npe()));
+                }
+                match ctx.vm.heap.get_string(ctx.arg(1)) {
+                    Some(glob) => Some(glob.to_string()),
+                    None => return Some(Err(npe())),
+                }
+            } else {
+                None
+            };
+            let filter_id = if ctx.sig.is_some_and(|sig| sig.contains("DirectoryStream$Filter")) { ctx.arg(1) } else { 0 };
+            let entries = match std::fs::read_dir(effective_path(&p)) {
+                Ok(entries) => entries,
+                Err(e) => return Some(Err(map_fs_error(&p, &e))),
+            };
+            let mut entry_paths = Vec::new();
+            for entry in entries {
+                match entry {
+                    Ok(entry) => {
+                        let name = entry.file_name().to_string_lossy().to_string();
+                        if glob.as_ref().is_none_or(|glob| glob_matches(glob, &name)) {
+                            entry_paths.push(join_guest_path(&p, &name));
+                        }
+                    }
+                    Err(e) => return Some(Err(map_fs_error(&p, &e))),
+                }
+            }
+            entry_paths.sort();
+            let mut fields = crate::vm::InstanceFields::default();
+            let mut count = 0usize;
+            for ep in entry_paths {
+                let entry_id = alloc_path(ctx.vm, &ep);
+                if filter_id != 0 {
+                    match crate::interp::invoke_instance_method(ctx.vm, filter_id, "accept", &[entry_id]) {
+                        Ok(accepted) if accepted != 0 => {}
+                        Ok(_) => continue,
+                        Err(e) => return Some(Err(e)),
+                    }
+                }
+                fields.set_elem(count, entry_id);
+                count += 1;
+            }
+            fields.set_coll_len(count);
+            fields.insert(crate::vm::FIELD_CLOSED.to_string(), 0);
+            fields.insert("iterator_taken".to_string(), 0);
+            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: crate::vm::intern_class_name("Ljava/nio/file/DirectoryStream;"),
+                fields,
+            });
+            Some(Ok(Some(id as u64)))
+        }
+
+        ("java/nio/file/DirectoryStream", "iterator") => {
+            let this_id = ctx.this();
+            if buffer_field(ctx, this_id, crate::vm::FIELD_CLOSED) != 0
+                || buffer_field(ctx, this_id, "iterator_taken") != 0 {
+                return Some(Err("java.lang.IllegalStateException: Iterator already obtained".to_string()));
+            }
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("iterator_taken".to_string(), 1);
+            }
+            let id = ctx.vm.heap.alloc_with_class_id(DalvikObject::Instance {
+                class_name: crate::vm::iterator_class_name(),
+                fields: crate::vm::InstanceFields::iterator(this_id, 0, 0, false),
+            }, crate::vm::iterator_class_id());
+            Some(Ok(Some(id as u64)))
+        }
+
+        ("java/nio/file/DirectoryStream", crate::vm::METHOD_CLOSE) => {
+            let this_id = ctx.this();
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert(crate::vm::FIELD_CLOSED.to_string(), 1);
+            }
+            Some(ctx.ok_void())
         }
 
         ("java/nio/file/Files", "list") => {

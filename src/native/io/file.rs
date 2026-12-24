@@ -328,8 +328,18 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
 
         ("java/io/RandomAccessFile", "getChannel") => {
             let this_id = ctx.this();
+            let writable = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields
+                    .get("mode")
+                    .and_then(|&mode_id| ctx.vm.heap.get_string(mode_id))
+                    .is_some_and(|mode| mode.contains('w')),
+                _ => false,
+            };
             let mut fields = crate::hash::InternalMap::default();
             fields.insert("raf".to_string(), this_id);
+            fields.insert("readable".to_string(), 1);
+            fields.insert("writable".to_string(), if writable { 1 } else { 0 });
+            fields.insert("append".to_string(), 0);
 
             let chan_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/nio/channels/FileChannel;"),
