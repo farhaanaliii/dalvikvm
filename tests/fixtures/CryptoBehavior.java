@@ -1,13 +1,27 @@
 import java.security.*;
+import java.security.spec.*;
 import java.util.*;
 import javax.crypto.*;
 import javax.crypto.spec.*;
 
 public class CryptoBehavior {
+    interface R { void run() throws Exception; }
+
     static String hex(byte[] bs) {
         StringBuilder sb = new StringBuilder();
         for (byte b : bs) sb.append(String.format("%02x", b & 0xff));
         return sb.toString();
+    }
+
+    // Exception class only: several crypto error messages differ from
+    // the JDK while the type and throw site match.
+    static void err(String label, R body) {
+        try {
+            body.run();
+            System.out.println(label + ": no-exception");
+        } catch (Throwable e) {
+            System.out.println(label + ": " + e.getClass().getName());
+        }
     }
 
     public static void main(String[] args) throws Exception {
@@ -59,6 +73,119 @@ public class CryptoBehavior {
         Cipher ecb = Cipher.getInstance("AES/ECB/PKCS5Padding");
         ecb.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(key, "AES"));
         System.out.println("aes-ecb: " + hex(ecb.doFinal("0123456789abcdef".getBytes("UTF-8"))));
+
+        // HexFormat, digest and Mac edges. Random key material below
+        // is only ever printed as lengths, formats and round-trip
+        // booleans, never as bytes.
+        System.out.println("hexfmt: " + HexFormat.of().formatHex(new byte[]{0x00, 0x0f, (byte) 0xff, 0x7f}));
+        System.out.println("hexupper: " + HexFormat.of().withUpperCase().formatHex(new byte[]{(byte) 0xab, (byte) 0xcd}));
+        System.out.println("hexlower: " + HexFormat.of().withUpperCase().withLowerCase().formatHex(new byte[]{(byte) 0xab}));
+        System.out.println("hexparse: " + Arrays.toString(HexFormat.of().parseHex("00ff7f")));
+        System.out.println("hexrange: " + HexFormat.of().formatHex(new byte[]{1, 2, 3}, 1, 3));
+        err("hex-bad", () -> HexFormat.of().parseHex("zz"));
+        err("hex-odd", () -> HexFormat.of().parseHex("abc"));
+        err("b64-badchar", () -> Base64.getDecoder().decode("aGVs!G8="));
+        err("b64-badlen", () -> Base64.getDecoder().decode("a"));
+        System.out.println("b64mime: " + Base64.getMimeEncoder().encodeToString(new byte[60]).replace("\r", "R").replace("\n", "N"));
+        System.out.println("sha512-len: " + MessageDigest.getInstance("SHA-512").digest("abc".getBytes("UTF-8")).length);
+        MessageDigest stream = MessageDigest.getInstance("SHA-256");
+        stream.update("ab".getBytes("UTF-8"));
+        stream.update((byte) 'c');
+        System.out.println("sha256-stream: " + hex(stream.digest()));
+        System.out.println("sha256-after-digest: " + hex(stream.digest()));
+        err("digest-badalg", () -> MessageDigest.getInstance("SHA-999"));
+        Mac mac1 = Mac.getInstance("HmacSHA1");
+        mac1.init(new SecretKeySpec(new byte[20], "HmacSHA1"));
+        System.out.println("hmacsha1-len: " + mac1.doFinal("data".getBytes("UTF-8")).length);
+        err("mac-badalg", () -> Mac.getInstance("HmacNope"));
+
+        byte[] pt = HexFormat.of().parseHex("00112233445566778899aabbccddeeff");
+        Cipher ecbNoPad = Cipher.getInstance("AES/ECB/NoPadding");
+        ecbNoPad.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(key, "AES"));
+        byte[] ecbCt = ecbNoPad.doFinal(pt);
+        System.out.println("aes-ecb-nopad: " + hex(ecbCt));
+        Cipher ecbNoPadDec = Cipher.getInstance("AES/ECB/NoPadding");
+        ecbNoPadDec.init(Cipher.DECRYPT_MODE, new SecretKeySpec(key, "AES"));
+        System.out.println("aes-ecb-nopad-dec: " + hex(ecbNoPadDec.doFinal(ecbCt)));
+        Cipher ecbPad = Cipher.getInstance("AES/ECB/PKCS5Padding");
+        ecbPad.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(key, "AES"));
+        System.out.println("aes-ecb-pad-len: " + ecbPad.doFinal(new byte[16]).length);
+        err("aes-badpad", () -> {
+            Cipher bad = Cipher.getInstance("AES/ECB/PKCS5Padding");
+            bad.init(Cipher.DECRYPT_MODE, new SecretKeySpec(key, "AES"));
+            bad.doFinal(new byte[16]);
+        });
+        err("aes-badkeylen", () -> {
+            Cipher bad = Cipher.getInstance("AES/ECB/NoPadding");
+            bad.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(new byte[10], "AES"));
+        });
+        err("aes-badtransform", () -> Cipher.getInstance("AES/XXX/NoPadding"));
+        err("aes-nopad-odd", () -> {
+            Cipher bad = Cipher.getInstance("AES/ECB/NoPadding");
+            bad.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(key, "AES"));
+            bad.doFinal(new byte[10]);
+        });
+        Cipher upd = Cipher.getInstance("AES/ECB/PKCS5Padding");
+        upd.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(key, "AES"));
+        byte[] part = upd.update("hello ".getBytes("UTF-8"));
+        byte[] rest = upd.doFinal("world".getBytes("UTF-8"));
+        System.out.println("aes-update-len: " + (part == null ? 0 : part.length) + "/" + rest.length);
+        for (int size : new int[]{128, 192, 256}) {
+            KeyGenerator kg = KeyGenerator.getInstance("AES");
+            kg.init(size);
+            System.out.println("aes-keygen-" + size + ": " + kg.generateKey().getEncoded().length);
+        }
+        err("aes-keygen-badsize", () -> KeyGenerator.getInstance("AES").init(999));
+
+        KeyPairGenerator kpg = KeyPairGenerator.getInstance("RSA");
+        kpg.initialize(1024);
+        KeyPair kp = kpg.generateKeyPair();
+        System.out.println("rsa-formats: " + kp.getPublic().getFormat() + "/" + kp.getPublic().getAlgorithm() + " " + kp.getPrivate().getFormat());
+        Cipher rsa = Cipher.getInstance("RSA/ECB/PKCS1Padding");
+        rsa.init(Cipher.ENCRYPT_MODE, kp.getPublic());
+        byte[] rsaCt = rsa.doFinal("secret".getBytes("UTF-8"));
+        System.out.println("rsa-ct-len: " + rsaCt.length);
+        Cipher rsaDec = Cipher.getInstance("RSA/ECB/PKCS1Padding");
+        rsaDec.init(Cipher.DECRYPT_MODE, kp.getPrivate());
+        System.out.println("rsa-roundtrip: " + new String(rsaDec.doFinal(rsaCt), "UTF-8"));
+        err("rsa-too-long", () -> {
+            Cipher bad = Cipher.getInstance("RSA/ECB/PKCS1Padding");
+            bad.init(Cipher.ENCRYPT_MODE, kp.getPublic());
+            bad.doFinal(new byte[200]);
+        });
+        err("rsa-badpad", () -> {
+            Cipher bad = Cipher.getInstance("RSA/ECB/PKCS1Padding");
+            bad.init(Cipher.DECRYPT_MODE, kp.getPrivate());
+            bad.doFinal(new byte[128]);
+        });
+        KeyFactory kf = KeyFactory.getInstance("RSA");
+        PublicKey pub2 = kf.generatePublic(new X509EncodedKeySpec(kp.getPublic().getEncoded()));
+        System.out.println("x509-roundtrip: " + Arrays.equals(pub2.getEncoded(), kp.getPublic().getEncoded()));
+        PrivateKey priv2 = kf.generatePrivate(new PKCS8EncodedKeySpec(kp.getPrivate().getEncoded()));
+        System.out.println("pkcs8-roundtrip: " + Arrays.equals(priv2.getEncoded(), kp.getPrivate().getEncoded()));
+        err("x509-bad", () -> kf.generatePublic(new X509EncodedKeySpec(new byte[]{1, 2, 3})));
+        err("pkcs8-bad", () -> kf.generatePrivate(new PKCS8EncodedKeySpec(new byte[]{1, 2, 3})));
+        err("kpg-badalg", () -> KeyPairGenerator.getInstance("Nope"));
+        err("kpg-badsize", () -> KeyPairGenerator.getInstance("RSA").initialize(100));
+        Signature sig = Signature.getInstance("SHA256withRSA");
+        sig.initSign(kp.getPrivate());
+        sig.update("data".getBytes("UTF-8"));
+        byte[] signature = sig.sign();
+        System.out.println("sig-len: " + signature.length);
+        Signature ver = Signature.getInstance("SHA256withRSA");
+        ver.initVerify(kp.getPublic());
+        ver.update("data".getBytes("UTF-8"));
+        System.out.println("sig-verify: " + ver.verify(signature));
+        Signature ver2 = Signature.getInstance("SHA256withRSA");
+        ver2.initVerify(kp.getPublic());
+        ver2.update("other".getBytes("UTF-8"));
+        System.out.println("sig-verify-bad: " + ver2.verify(signature));
+        java.util.zip.CRC32 crc = new java.util.zip.CRC32();
+        crc.update("abc".getBytes("UTF-8"));
+        System.out.println("crc32: " + crc.getValue());
+        java.util.zip.Adler32 adler = new java.util.zip.Adler32();
+        adler.update("abc".getBytes("UTF-8"));
+        System.out.println("adler32: " + adler.getValue());
 
         SecureRandom sr = SecureRandom.getInstance("SHA1PRNG");
         sr.setSeed(42L);
