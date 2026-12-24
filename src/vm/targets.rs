@@ -165,18 +165,21 @@ impl std::fmt::Debug for InlineTarget {
 }
 
 #[derive(Clone)]
+pub struct CallbackDexTarget {
+    pub dex: Arc<DexFile>,
+    pub code: Arc<CodeItem>,
+    pub proto: Arc<ProtoId>,
+    pub param_slots: u16,
+    pub class_name: &'static str,
+    pub pre: BakedPre,
+    pub tiny: crate::opcode::TinyPlan,
+    pub layout: CalleeLayout,
+}
+
+#[derive(Clone)]
 pub enum CallbackTarget {
     Native(&'static NativeTarget),
-    Dex {
-        dex: Arc<DexFile>,
-        code: Arc<CodeItem>,
-        proto: Arc<ProtoId>,
-        param_slots: u16,
-        class_name: &'static str,
-        pre: BakedPre,
-        tiny: crate::opcode::TinyPlan,
-        layout: CalleeLayout,
-    },
+    Dex(&'static CallbackDexTarget),
 }
 
 #[derive(Clone)]

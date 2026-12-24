@@ -77,7 +77,7 @@ pub(super) fn execute_callback_target(vm: &mut Vm, target: &'static crate::vm::C
             })
         }
 
-        crate::vm::CallbackTarget::Dex { dex, code, proto, param_slots, class_name: cached_class, pre, tiny, layout } => {
+        crate::vm::CallbackTarget::Dex(crate::vm::CallbackDexTarget { dex, code, proto, param_slots, class_name: cached_class, pre, tiny, layout }) => {
             if *param_slots as usize == args_len {
                 if vm.profiling {
                     vm.profiler.callback_dex_calls += 1;
@@ -331,7 +331,7 @@ pub(crate) fn invoke_instance_method_sig_vm_error(
             };
 
             let layout = CalleeLayout::compute(&code, pre);
-            callback_insert(vm, callback_class_id, method_name, signature, crate::vm::CallbackTarget::Dex {
+            let dex_target = Box::leak(Box::new(crate::vm::CallbackDexTarget {
                 dex: dex.clone(),
                 code: code.clone(),
                 proto: proto.clone(),
@@ -340,7 +340,8 @@ pub(crate) fn invoke_instance_method_sig_vm_error(
                 pre: crate::vm::BakedPre(pre as *const crate::opcode::PredecodedCode),
                 tiny,
                 layout,
-            });
+            }));
+            callback_insert(vm, callback_class_id, method_name, signature, crate::vm::CallbackTarget::Dex(dex_target));
 
             if param_slots == args.len() {
                 if vm.profiling {
