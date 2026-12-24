@@ -122,6 +122,12 @@ impl Vm {
             set_static(cls, "FALSE", bool_false_id as u64);
         }
 
+        let case_insensitive_id = heap.alloc(DalvikObject::Instance {
+            class_name: crate::vm::intern_class_name("Ljava/lang/String$CaseInsensitiveComparator;"),
+            fields: crate::hash::InternalMap::default().into(),
+        });
+        set_static("Ljava/lang/String;", "CASE_INSENSITIVE_ORDER", case_insensitive_id as u64);
+
         // Well-known JDK enums referenced by real-world dexes but absent from
         // them (on Android these come from the bootclasspath). Ordinal is the
         // declaration order, matching the JDK.

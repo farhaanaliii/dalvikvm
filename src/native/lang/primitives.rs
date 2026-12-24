@@ -258,6 +258,38 @@ fn number_format_error(s: &str) -> String {
 
 pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
     let clean = clean_class_name(ctx.class);
+    // Number conversion matrix: every wrapper answers every
+    // xxxValue method, converting from its stored value with Java
+    // narrowing semantics (float to integral saturates, NaN is 0,
+    // integral narrowing truncates; Rust `as` casts match).
+    if matches!(ctx.method, "byteValue" | "shortValue" | "intValue" | "longValue" | "floatValue" | "doubleValue")
+        && matches!(clean, "java/lang/Number" | "java/lang/Byte" | "java/lang/Short" | "java/lang/Integer" | "java/lang/Long" | "java/lang/Float" | "java/lang/Double") {
+        let this_id = ctx.arg(0);
+        if let Some(DalvikObject::Instance { class_name, fields }) = ctx.vm.heap.get(this_id) {
+            let receiver = clean_class_name(class_name);
+            let low = fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0);
+            let high = fields.get(crate::vm::FIELD_VALUE_HIGH).copied().unwrap_or(0);
+            let wide = low as u64 | (high as u64) << 32;
+            let (as_int, as_long, as_float, as_double) = match receiver {
+                "java/lang/Byte" => { let v = low as i8; (v as i32, v as i64, v as f32, v as f64) }
+                "java/lang/Short" => { let v = low as i16; (v as i32, v as i64, v as f32, v as f64) }
+                "java/lang/Integer" => { let v = low as i32; (v, v as i64, v as f32, v as f64) }
+                "java/lang/Long" => { let v = wide as i64; (v as i32, v, v as f32, v as f64) }
+                "java/lang/Float" => { let v = f32::from_bits(low); (v as i32, v as i64, v, v as f64) }
+                "java/lang/Double" => { let v = f64::from_bits(wide); (v as i32, v as i64, v as f32, v) }
+                _ => return None,
+            };
+            let value = match ctx.method {
+                "byteValue" => as_int as i8 as u32 as u64,
+                "shortValue" => as_int as i16 as u32 as u64,
+                "intValue" => as_int as u32 as u64,
+                "longValue" => as_long as u64,
+                "floatValue" => as_float.to_bits() as u64,
+                _ => as_double.to_bits(),
+            };
+            return Some(ctx.ok_val(value));
+        }
+    }
     match (clean, ctx.method) {
         ("java/lang/Boolean", crate::vm::METHOD_EQUALS) | ("java/lang/Byte", crate::vm::METHOD_EQUALS) | ("java/lang/Character", crate::vm::METHOD_EQUALS) | ("java/lang/Short", crate::vm::METHOD_EQUALS) | ("java/lang/Integer", crate::vm::METHOD_EQUALS) | ("java/lang/Long", crate::vm::METHOD_EQUALS) | ("java/lang/Float", crate::vm::METHOD_EQUALS) | ("java/lang/Double", crate::vm::METHOD_EQUALS) => {
             Some(wrapper_equals(&mut *ctx.vm, ctx.identity, ctx.args, ctx.state))

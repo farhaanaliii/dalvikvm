@@ -142,9 +142,9 @@ pub enum StreamSource {
     Collection(u32),
     Spliterator(u32),
     SpliteratorSupplier(u32),
-    Range(i64, i64, bool),
-    Iterate { seed: u64, next_fn: u32, pred: u32 },
-    Generate(u32),
+    Range(i64, i64, bool, u8),
+    Iterate { seed: u64, next_fn: u32, pred: u32, kind: u8 },
+    Generate(u32, u8),
     Concat(u32, u32),
 }
 
@@ -177,10 +177,10 @@ impl StreamData {
                     }
                 }
             }
-            StreamSource::Collection(id) | StreamSource::Spliterator(id) | StreamSource::SpliteratorSupplier(id) | StreamSource::Generate(id) => push(*id),
+            StreamSource::Collection(id) | StreamSource::Spliterator(id) | StreamSource::SpliteratorSupplier(id) | StreamSource::Generate(id, _) => push(*id),
             StreamSource::Range(..) => {}
-            StreamSource::Iterate { seed, next_fn, pred } => {
-                if self.kind == 3 {
+            StreamSource::Iterate { seed, next_fn, pred, kind } => {
+                if *kind == 3 {
                     push(*seed as u32);
                 }
                 push(*next_fn);

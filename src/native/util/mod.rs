@@ -5521,15 +5521,21 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
 
         ("java/util/Comparator", "comparing")
         | ("java/util/Comparator", "comparingInt")
-        | ("java/util/Comparator", "comparingLong") => {
+        | ("java/util/Comparator", "comparingLong")
+        | ("java/util/Comparator", "comparingDouble") => {
             let func_id = ctx.arg(0);
             let mut fields = crate::hash::InternalMap::default();
             fields.insert("key_extractor".to_string(), func_id);
+            if ctx.args.len() > 1 {
+                fields.insert("key_comparator".to_string(), ctx.arg(1));
+            }
 
             if ctx.method == "comparingInt" {
                 fields.insert("is_int".to_string(), 1);
             } else if ctx.method == "comparingLong" {
                 fields.insert("is_long".to_string(), 1);
+            } else if ctx.method == "comparingDouble" {
+                fields.insert("is_double".to_string(), 1);
             }
 
             let comp_id = ctx.vm.heap.alloc(DalvikObject::Instance {
@@ -5538,6 +5544,13 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
             });
 
             Some(Ok(Some(comp_id as u64)))
+        }
+
+        ("java/lang/String$CaseInsensitiveComparator", "compare") => {
+            match invoke_instance_method(ctx.vm, ctx.arg(1), "compareToIgnoreCase", &[ctx.arg(2)]) {
+                Ok(res) => Some(Ok(Some(res))),
+                Err(e) => Some(Err(e)),
+            }
         }
 
         ("java/util/Comparator", "naturalOrder") => {
@@ -5645,15 +5658,34 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
             let this_id = ctx.this();
             let a = ctx.arg(1);
             let b = ctx.arg(2);
-            let (func_id, is_int, is_long) = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+            let (func_id, is_int, is_long, is_double, key_comparator) = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
                 (
                     fields.get("key_extractor").copied().unwrap_or(0),
                     fields.get("is_int").copied().unwrap_or(0) == 1,
                     fields.get("is_long").copied().unwrap_or(0) == 1,
+                    fields.get("is_double").copied().unwrap_or(0) == 1,
+                    fields.get("key_comparator").copied().unwrap_or(0),
                 )
             } else {
-                (0, false, false)
+                (0, false, false, false, 0)
             };
+
+            if is_double {
+                let ka = match invoke_instance_method(ctx.vm, func_id, "applyAsDouble", &[a]) {
+                    Ok(v) => f64::from_bits(v),
+                    Err(e) => return Some(Err(e)),
+                };
+                let kb = match invoke_instance_method(ctx.vm, func_id, "applyAsDouble", &[b]) {
+                    Ok(v) => f64::from_bits(v),
+                    Err(e) => return Some(Err(e)),
+                };
+                let res = match ka.total_cmp(&kb) {
+                    std::cmp::Ordering::Less => -1i32,
+                    std::cmp::Ordering::Equal => 0i32,
+                    std::cmp::Ordering::Greater => 1i32,
+                };
+                return Some(Ok(Some(res as u32 as u64)));
+            }
 
             if is_int {
                 let ka = if func_id != 0 {
@@ -5723,7 +5755,7 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
                 b
             };
 
-            let cmp = compare_objects(ctx.vm, 0, ka, kb);
+            let cmp = compare_objects(ctx.vm, key_comparator, ka, kb);
             let res = match cmp {
                 std::cmp::Ordering::Less => -1i32,
                 std::cmp::Ordering::Equal => 0i32,
@@ -5787,12 +5819,30 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
             Some(Ok(Some(res as u32 as u64)))
         }
 
-        ("java/util/Comparator", "thenComparing") => {
+        ("java/util/Comparator", "thenComparing")
+        | ("java/util/Comparator", "thenComparingInt")
+        | ("java/util/Comparator", "thenComparingLong")
+        | ("java/util/Comparator", "thenComparingDouble") => {
             let this_id = ctx.this();
-            let other_arg = ctx.arg(1);
+            // Mode: 0 comparator, 1 key function, 2 int key, 3 long
+            // key, 4 double key. The signature separates the two
+            // thenComparing overloads that take one argument, and a
+            // key comparator may ride in the second slot.
+            let sig = ctx.sig.unwrap_or("");
+            let mode = match ctx.method {
+                "thenComparingInt" => 2,
+                "thenComparingLong" => 3,
+                "thenComparingDouble" => 4,
+                _ if sig.contains("Ljava/util/function/Function;") => 1,
+                _ => 0,
+            };
             let mut fields = crate::hash::InternalMap::default();
             fields.insert(crate::vm::FIELD_FIRST.to_string(), this_id);
-            fields.insert("second".to_string(), other_arg);
+            fields.insert("second".to_string(), ctx.arg(1));
+            fields.insert("mode".to_string(), mode);
+            if ctx.args.len() > 2 {
+                fields.insert("key_comparator".to_string(), ctx.arg(2));
+            }
 
             let comp_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/util/Comparator$ThenComparing;"),
@@ -5806,40 +5856,78 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
             let this_id = ctx.this();
             let a = ctx.arg(1);
             let b = ctx.arg(2);
-            let (first_id, second_id) = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                (fields.get(crate::vm::FIELD_FIRST).copied().unwrap_or(0), fields.get("second").copied().unwrap_or(0))
+            let (first_id, second_id, mode, key_comparator) = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                (
+                    fields.get(crate::vm::FIELD_FIRST).copied().unwrap_or(0),
+                    fields.get("second").copied().unwrap_or(0),
+                    fields.get("mode").copied().unwrap_or(0),
+                    fields.get("key_comparator").copied().unwrap_or(0),
+                )
             } else {
-                (0, 0)
+                (0, 0, 0, 0)
             };
 
-            let res = compare_objects(ctx.vm, first_id, a, b);
-            let final_res = if res == std::cmp::Ordering::Equal {
-                let sres = if let Some(DalvikObject::Instance { class_name, .. }) = ctx.vm.heap.get(second_id) {
-                    if class_name.contains("Function") || class_name.contains("Lambda") {
-                        let ka = invoke_instance_method(ctx.vm, second_id, "apply", &[a]).unwrap_or(a as u64) as u32;
-                        let kb = invoke_instance_method(ctx.vm, second_id, "apply", &[b]).unwrap_or(b as u64) as u32;
-                        compare_objects(ctx.vm, 0, ka, kb)
-                    } else {
-                        compare_objects(ctx.vm, second_id, a, b)
-                    }
-                } else {
-                    compare_objects(ctx.vm, second_id, a, b)
+            let first = compare_objects(ctx.vm, first_id, a, b);
+            if first != std::cmp::Ordering::Equal {
+                let res = match first {
+                    std::cmp::Ordering::Less => -1i32,
+                    _ => 1i32,
                 };
-
-                match sres {
-                    std::cmp::Ordering::Less => -1i32,
-                    std::cmp::Ordering::Equal => 0i32,
-                    std::cmp::Ordering::Greater => 1i32,
+                return Some(Ok(Some(res as u32 as u64)));
+            }
+            let second = match mode {
+                1 => {
+                    let ka = match invoke_instance_method(ctx.vm, second_id, "apply", &[a]) {
+                        Ok(v) => v as u32,
+                        Err(e) => return Some(Err(e)),
+                    };
+                    let kb = match invoke_instance_method(ctx.vm, second_id, "apply", &[b]) {
+                        Ok(v) => v as u32,
+                        Err(e) => return Some(Err(e)),
+                    };
+                    compare_objects(ctx.vm, key_comparator, ka, kb)
                 }
-            } else {
-                match res {
-                    std::cmp::Ordering::Less => -1i32,
-                    std::cmp::Ordering::Equal => 0i32,
-                    std::cmp::Ordering::Greater => 1i32,
+                2 => {
+                    let ka = match invoke_instance_method(ctx.vm, second_id, "applyAsInt", &[a]) {
+                        Ok(v) => v as i32,
+                        Err(e) => return Some(Err(e)),
+                    };
+                    let kb = match invoke_instance_method(ctx.vm, second_id, "applyAsInt", &[b]) {
+                        Ok(v) => v as i32,
+                        Err(e) => return Some(Err(e)),
+                    };
+                    ka.cmp(&kb)
                 }
+                3 => {
+                    let ka = match invoke_instance_method(ctx.vm, second_id, "applyAsLong", &[a]) {
+                        Ok(v) => v as i64,
+                        Err(e) => return Some(Err(e)),
+                    };
+                    let kb = match invoke_instance_method(ctx.vm, second_id, "applyAsLong", &[b]) {
+                        Ok(v) => v as i64,
+                        Err(e) => return Some(Err(e)),
+                    };
+                    ka.cmp(&kb)
+                }
+                4 => {
+                    let ka = match invoke_instance_method(ctx.vm, second_id, "applyAsDouble", &[a]) {
+                        Ok(v) => f64::from_bits(v),
+                        Err(e) => return Some(Err(e)),
+                    };
+                    let kb = match invoke_instance_method(ctx.vm, second_id, "applyAsDouble", &[b]) {
+                        Ok(v) => f64::from_bits(v),
+                        Err(e) => return Some(Err(e)),
+                    };
+                    ka.total_cmp(&kb)
+                }
+                _ => compare_objects(ctx.vm, second_id, a, b),
             };
-
-            Some(Ok(Some(final_res as u32 as u64)))
+            let res = match second {
+                std::cmp::Ordering::Less => -1i32,
+                std::cmp::Ordering::Equal => 0i32,
+                std::cmp::Ordering::Greater => 1i32,
+            };
+            Some(Ok(Some(res as u32 as u64)))
         }
 
         ("java/util/List", "of") => {
@@ -6509,7 +6597,7 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
 
         ("java/util/Locale", _) | ("java/util/ResourceBundle", _) | ("java/util/ResourceBundle$KeyEnumeration", _) => locale_invoke(clean, ctx),
 
-        ("java/util/Spliterator", _) | ("java/util/Spliterators", _) | ("java/util/IntSummaryStatistics", _) | ("java/util/LongSummaryStatistics", _) | ("java/util/DoubleSummaryStatistics", _) | ("java/util/stream/BaseStream", _) | ("java/util/stream/Collectors", _) | ("java/util/stream/DoubleStream", _) | ("java/util/stream/DoubleStream$Builder", _) | ("java/util/stream/IntStream", _) | ("java/util/stream/IntStream$Builder", _) | ("java/util/stream/LongStream", _) | ("java/util/stream/LongStream$Builder", _) | ("java/util/stream/Stream", _) | ("java/util/stream/Stream$Builder", _) | ("java/util/stream/StreamSupport", _) => stream_invoke(clean, ctx),
+        ("java/util/Spliterator", _) | ("java/util/Spliterators", _) | ("java/util/IntSummaryStatistics", _) | ("java/util/LongSummaryStatistics", _) | ("java/util/DoubleSummaryStatistics", _) | ("java/util/stream/BaseStream", _) | ("java/util/stream/Collector", _) | ("java/util/stream/Collectors", _) | ("java/util/stream/DoubleStream", _) | ("java/util/stream/DoubleStream$Builder", _) | ("java/util/stream/IntStream", _) | ("java/util/stream/IntStream$Builder", _) | ("java/util/stream/LongStream", _) | ("java/util/stream/LongStream$Builder", _) | ("java/util/stream/Stream", _) | ("java/util/stream/Stream$Builder", _) | ("java/util/stream/StreamSupport", _) => stream_invoke(clean, ctx),
 
         _ => None,
     }

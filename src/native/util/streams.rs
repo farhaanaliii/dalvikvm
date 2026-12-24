@@ -119,6 +119,7 @@ fn mark_used(vm: &mut Vm, id: u32) -> Result<StreamData, String> {
 fn intermediate(ctx: &mut NativeCall, op: StreamOp, new_kind: u8) -> Result<u64, String> {
     let this_id = ctx.this();
     let mut data = mark_used(ctx.vm, this_id)?;
+    data.used = false;
     data.kind = new_kind;
     data.ops.push(op);
     let id = alloc_data(ctx.vm, data);
@@ -141,7 +142,7 @@ fn known_size(vm: &mut Vm, data: &StreamData, depth: u32) -> Option<u64> {
             let resolved = resolve_view(vm, *id);
             vm.heap.coll_elems(resolved).map(|elems| elems.len() as u64)
         }
-        StreamSource::Range(start, end, inclusive) => {
+        StreamSource::Range(start, end, inclusive, _) => {
             let span = if *inclusive { end.wrapping_sub(*start).wrapping_add(1) } else { end.wrapping_sub(*start) };
             Some(if span <= 0 { 0 } else { span as u64 })
         }
@@ -400,7 +401,6 @@ fn sort_values(vm: &mut Vm, comp: u32, kind: u8, vals: &mut [u64]) -> Result<(),
 }
 
 fn pull_from_data(vm: &mut Vm, data: StreamData) -> Result<Pull, String> {
-    let kind = data.kind;
     let source = match data.source {
         StreamSource::Elems(elems) => SourcePull::Elems(elems.into_iter()),
         StreamSource::Collection(id) => {
@@ -416,9 +416,9 @@ fn pull_from_data(vm: &mut Vm, data: StreamData) -> Result<Pull, String> {
             let items = collect_spliterator(vm, spliterator_id)?;
             SourcePull::Elems(items.into_iter().map(|id| id as u64).collect::<Vec<_>>().into_iter())
         }
-        StreamSource::Range(start, end, inclusive) => SourcePull::Range { cur: start, end, inclusive, kind },
-        StreamSource::Iterate { seed, next_fn, pred } => SourcePull::Iterate { cur: Some(seed), next_fn, pred, kind, started: false },
-        StreamSource::Generate(supplier) => SourcePull::Generate(supplier, kind),
+        StreamSource::Range(start, end, inclusive, range_kind) => SourcePull::Range { cur: start, end, inclusive, kind: range_kind },
+        StreamSource::Iterate { seed, next_fn, pred, kind: iter_kind } => SourcePull::Iterate { cur: Some(seed), next_fn, pred, kind: iter_kind, started: false },
+        StreamSource::Generate(supplier, gen_kind) => SourcePull::Generate(supplier, gen_kind),
         StreamSource::Concat(a, b) => {
             let left_data = data_of(vm, a).unwrap_or_else(|| StreamData::objects(Vec::new()));
             SourcePull::Concat(Box::new(pull_from_data(vm, left_data)?), Some(b))
@@ -612,200 +612,323 @@ pub(super) fn stream_key_equal(vm: &mut Vm, a: u32, b: u32) -> bool {
     false
 }
 
-pub(super) fn apply_collector(vm: &mut Vm, collector_id: u32, elems: &[u32]) -> Result<u32, String> {
-    let collector_class = match vm.heap.get(collector_id) {
-        Some(DalvikObject::Instance { class_name, .. }) => *class_name,
-        _ => "",
-    };
+fn collector_field(vm: &Vm, id: u32, name: &str) -> u32 {
+    field_u32(vm, id, name)
+}
 
-    if collector_class == "Ljava/util/stream/Collectors$ToList;" {
-        let mut fields = crate::vm::InstanceFields::default();
-        for (i, eid) in elems.iter().enumerate() {
-            fields.set_elem(i, *eid);
-        }
-
-        fields.set_coll_len((elems.len() as u32) as usize);
-        return Ok(vm.heap.alloc(DalvikObject::Instance {
-            class_name: crate::vm::intern_class_name("Ljava/util/ArrayList;"),
-            fields,
-        }));
+fn make_list(vm: &mut Vm, elems: &[u32], unmodifiable: bool) -> u32 {
+    let mut fields = crate::vm::InstanceFields::default();
+    for (i, &eid) in elems.iter().enumerate() {
+        fields.set_elem(i, eid);
     }
-
-    if collector_class == "Ljava/util/stream/Collectors$ToCollection;" {
-        let supplier_id = field_u32(vm, collector_id, "supplierFn");
-
-        if supplier_id == 0 {
-            return Err("java.lang.NullPointerException".to_string());
-        }
-
-        let collection_id = invoke_instance_method(vm, supplier_id, crate::vm::METHOD_GET, &[])? as u32;
-        if collection_id == 0 {
-            return Err("java.lang.NullPointerException".to_string());
-        }
-
-        for &eid in elems {
-            invoke_instance_method(vm, collection_id, crate::vm::METHOD_ADD, &[eid])?;
-        }
-
-        return Ok(collection_id);
+    fields.set_coll_len(elems.len());
+    if unmodifiable {
+        fields.insert(crate::vm::FIELD_UNMODIFIABLE.to_string(), 1);
     }
+    vm.heap.alloc(DalvikObject::Instance { class_name: crate::vm::intern_class_name("Ljava/util/ArrayList;"), fields })
+}
 
-    if collector_class == "Ljava/util/stream/Collectors$ToMap;" {
-        let (key_fn, val_fn) = match vm.heap.get(collector_id) {
-            Some(DalvikObject::Instance { fields, .. }) => (
-                fields.get("keyFn").copied().unwrap_or(0),
-                fields.get("valFn").copied().unwrap_or(0),
-            ),
-            _ => (0, 0),
-        };
-
-        let mut fields = crate::vm::InstanceFields::default();
-        let mut size = 0u32;
-        for &eid in elems {
-            let k = invoke_instance_method(vm, key_fn, "apply", &[eid])? as u32;
-            let v = invoke_instance_method(vm, val_fn, "apply", &[eid])? as u32;
-            fields.set_key((size) as usize, k);
-            fields.set_val((size) as usize, v);
-            size += 1;
-        }
-
-        fields.set_coll_len((size) as usize);
-        return Ok(vm.heap.alloc(DalvikObject::Instance {
-            class_name: crate::vm::intern_class_name("Ljava/util/HashMap;"),
-            fields,
-        }));
+fn make_set(vm: &mut Vm, elems: &[u32], unmodifiable: bool) -> u32 {
+    let mut fields = crate::vm::InstanceFields::default();
+    for (i, &eid) in elems.iter().enumerate() {
+        fields.set_elem(i, eid);
     }
-
-    if collector_class == "Ljava/util/stream/Collectors$Joining;" {
-        let (delim_id, prefix_id, suffix_id) = match vm.heap.get(collector_id) {
-            Some(DalvikObject::Instance { fields, .. }) => (
-                fields.get("delimiter").copied().unwrap_or(0),
-                fields.get("prefix").copied().unwrap_or(0),
-                fields.get("suffix").copied().unwrap_or(0),
-            ),
-            _ => (0, 0, 0),
-        };
-
-        let delim = vm.heap.get_string(delim_id).unwrap_or("").to_string();
-        let prefix = vm.heap.get_string(prefix_id).unwrap_or("").to_string();
-        let suffix = vm.heap.get_string(suffix_id).unwrap_or("").to_string();
-        let mut parts = Vec::with_capacity(elems.len());
-
-        for &eid in elems {
-            parts.push(value_to_string(vm, eid));
-        }
-
-        let joined = format!("{}{}{}", prefix, parts.join(&delim), suffix);
-        return Ok(vm.heap.alloc_string(&joined));
+    fields.set_coll_len(elems.len());
+    if unmodifiable {
+        fields.insert(crate::vm::FIELD_UNMODIFIABLE.to_string(), 1);
     }
+    vm.heap.alloc(DalvikObject::Instance { class_name: crate::vm::intern_class_name("Ljava/util/HashSet;"), fields })
+}
 
-    if collector_class == "Ljava/util/stream/Collectors$Counting;" {
-        let n = elems.len() as i64;
-        let mut fields = crate::hash::InternalMap::default();
-        fields.insert(crate::vm::FIELD_VALUE.to_string(), n as u32);
-        fields.insert(crate::vm::FIELD_VALUE_HIGH.to_string(), (n >> 32) as u32);
-
-        return Ok(vm.heap.alloc(DalvikObject::Instance {
-            class_name: crate::vm::intern_class_name("Ljava/lang/Long;"),
-            fields: fields.into(),
-        }));
-    }
-
-    if collector_class == "Ljava/util/stream/Collectors$GroupingBy;" {
-        let (classifier, downstream) = match vm.heap.get(collector_id) {
-            Some(DalvikObject::Instance { fields, .. }) => (
-                fields.get("classifierFn").copied().unwrap_or(0),
-                fields.get("downstream").copied().unwrap_or(0),
-            ),
-            _ => (0, 0),
-        };
-
-        let mut groups: Vec<(u32, Vec<u32>)> = Vec::new();
-        for &eid in elems {
-            let key = invoke_instance_method(vm, classifier, "apply", &[eid])? as u32;
-            if key == 0 {
-                return Err("java.lang.NullPointerException".to_string());
-            }
-
-            let mut found = None;
-            for (i, (k, _)) in groups.iter().enumerate() {
-                if stream_key_equal(vm, *k, key) {
-                    found = Some(i);
-                    break;
-                }
-            }
-
-            match found {
-                Some(i) => groups[i].1.push(eid),
-                None => groups.push((key, vec![eid])),
-            }
-        }
-
-        let downstream_id = if downstream != 0 {
-            downstream
-        } else {
-            vm.heap.alloc(DalvikObject::Instance {
-                class_name: crate::vm::intern_class_name("Ljava/util/stream/Collectors$ToList;"),
-                fields: crate::hash::InternalMap::default().into(),
-            })
-        };
-
-        let mut fields = crate::vm::InstanceFields::default();
-        let mut size = 0u32;
-        for (key, group_elems) in &groups {
-            let v = apply_collector(vm, downstream_id, group_elems)?;
-            fields.set_key((size) as usize, *key);
-            fields.set_val((size) as usize, v);
-            size += 1;
-        }
-
-        fields.set_coll_len((size) as usize);
-        return Ok(vm.heap.alloc(DalvikObject::Instance {
-            class_name: crate::vm::intern_class_name("Ljava/util/HashMap;"),
-            fields,
-        }));
-    }
-
-    if collector_class == "Ljava/util/stream/Collectors$Mapping;" {
-        let (mapper, downstream) = match vm.heap.get(collector_id) {
-            Some(DalvikObject::Instance { fields, .. }) => (
-                fields.get("mapperFn").copied().unwrap_or(0),
-                fields.get("downstream").copied().unwrap_or(0),
-            ),
-            _ => (0, 0),
-        };
-
-        if mapper == 0 || downstream == 0 {
-            return Err("java.lang.NullPointerException".to_string());
-        }
-
-        let mut mapped = Vec::with_capacity(elems.len());
-        for &eid in elems {
-            mapped.push(invoke_instance_method(vm, mapper, "apply", &[eid])? as u32);
-        }
-
-        return apply_collector(vm, downstream, &mapped);
-    }
-
-    // Remaining collector is toSet: duplicates collapse by equality.
+fn unique_elems(vm: &mut Vm, elems: &[u32]) -> Vec<u32> {
     let mut unique: Vec<u32> = Vec::new();
     for &eid in elems {
         if !unique.iter().any(|&kept| stream_key_equal(vm, kept, eid)) {
             unique.push(eid);
         }
     }
-
-    let mut fields = crate::vm::InstanceFields::default();
-    for (i, eid) in unique.iter().enumerate() {
-        fields.set_elem(i, *eid);
-    }
-
-    fields.set_coll_len((unique.len() as u32) as usize);
-    Ok(vm.heap.alloc(DalvikObject::Instance {
-        class_name: crate::vm::intern_class_name("Ljava/util/HashSet;"),
-        fields,
-    }))
+    unique
 }
+
+fn make_map(vm: &mut Vm, factory: u32, concurrent: bool) -> Result<u32, String> {
+    if factory != 0 {
+        let id = invoke_instance_method(vm, factory, crate::vm::METHOD_GET, &[])? as u32;
+        if id == 0 {
+            return Err("java.lang.NullPointerException".to_string());
+        }
+        return Ok(id);
+    }
+    let class = if concurrent { "Ljava/util/concurrent/ConcurrentHashMap;" } else { "Ljava/util/HashMap;" };
+    Ok(vm.heap.alloc(DalvikObject::Instance { class_name: crate::vm::intern_class_name(class), fields: crate::vm::InstanceFields::default() }))
+}
+
+fn map_put(vm: &mut Vm, map: u32, key: u32, value: u32) -> Result<(), String> {
+    invoke_instance_method(vm, map, "put", &[key, value])?;
+    Ok(())
+}
+
+fn downstream_or_list(vm: &mut Vm, downstream: u32) -> u32 {
+    if downstream != 0 {
+        downstream
+    } else {
+        alloc_collector(vm, "Ljava/util/stream/Collectors$ToList;", &[])
+    }
+}
+
+pub(super) fn apply_collector(vm: &mut Vm, collector_id: u32, elems: &[u32]) -> Result<u32, String> {
+    let collector_class = match vm.heap.get(collector_id) {
+        Some(DalvikObject::Instance { class_name, .. }) => *class_name,
+        _ => "",
+    };
+    let f0 = collector_field(vm, collector_id, "f0");
+    let f1 = collector_field(vm, collector_id, "f1");
+    let f2 = collector_field(vm, collector_id, "f2");
+    let downstream = collector_field(vm, collector_id, "downstream");
+
+    match collector_class {
+        "Ljava/util/stream/Collectors$ToList;" => Ok(make_list(vm, elems, false)),
+        "Ljava/util/stream/Collectors$ToUnmodifiableList;" => Ok(make_list(vm, elems, true)),
+        "Ljava/util/stream/Collectors$ToSet;" => {
+            let unique = unique_elems(vm, elems);
+            Ok(make_set(vm, &unique, false))
+        }
+        "Ljava/util/stream/Collectors$ToUnmodifiableSet;" => {
+            let unique = unique_elems(vm, elems);
+            Ok(make_set(vm, &unique, true))
+        }
+        "Ljava/util/stream/Collectors$ToCollection;" => {
+            if f0 == 0 {
+                return Err("java.lang.NullPointerException".to_string());
+            }
+            let collection_id = invoke_instance_method(vm, f0, crate::vm::METHOD_GET, &[])? as u32;
+            if collection_id == 0 {
+                return Err("java.lang.NullPointerException".to_string());
+            }
+            for &eid in elems {
+                invoke_instance_method(vm, collection_id, crate::vm::METHOD_ADD, &[eid])?;
+            }
+            Ok(collection_id)
+        }
+        "Ljava/util/stream/Collectors$Counting;" => Ok(box_value(vm, 1, elems.len() as u64)),
+        "Ljava/util/stream/Collectors$Joining;" => {
+            let delim = vm.heap.get_string(f0).unwrap_or("").to_string();
+            let prefix = vm.heap.get_string(f1).unwrap_or("").to_string();
+            let suffix = vm.heap.get_string(f2).unwrap_or("").to_string();
+            let parts: Vec<String> = elems.iter().map(|&eid| value_to_string(vm, eid)).collect();
+            Ok(vm.heap.alloc_string(&format!("{}{}{}", prefix, parts.join(&delim), suffix)))
+        }
+        "Ljava/util/stream/Collectors$ToMap;" | "Ljava/util/stream/Collectors$ToUnmodifiableMap;" => {
+            // f0 keyFn, f1 valFn, f2 mergeFn, downstream map factory.
+            let concurrent = collector_field(vm, collector_id, "concurrent") != 0;
+            let map = make_map(vm, downstream, concurrent)?;
+            let mut entries: Vec<(u32, u32)> = Vec::new();
+            for &eid in elems {
+                let key = invoke_instance_method(vm, f0, "apply", &[eid])? as u32;
+                let value = invoke_instance_method(vm, f1, "apply", &[eid])? as u32;
+                if value == 0 {
+                    return Err("java.lang.NullPointerException".to_string());
+                }
+                if concurrent && key == 0 {
+                    return Err("java.lang.NullPointerException".to_string());
+                }
+                let existing = entries.iter().position(|&(k, _)| stream_key_equal(vm, k, key));
+                match existing {
+                    Some(idx) => {
+                        if f2 == 0 {
+                            let message = format!(
+                                "java.lang.IllegalStateException:Duplicate key {} (attempted merging values {} and {})",
+                                value_to_string(vm, key),
+                                value_to_string(vm, entries[idx].1),
+                                value_to_string(vm, value)
+                            );
+                            return Err(message);
+                        }
+                        let merged = invoke_instance_method(vm, f2, "apply", &[entries[idx].1, value])? as u32;
+                        if merged == 0 {
+                            return Err("java.lang.NullPointerException".to_string());
+                        }
+                        entries[idx].1 = merged;
+                        map_put(vm, map, entries[idx].0, merged)?;
+                    }
+                    None => {
+                        entries.push((key, value));
+                        map_put(vm, map, key, value)?;
+                    }
+                }
+            }
+            if collector_class.contains("Unmodifiable") {
+                set_field(vm, map, crate::vm::FIELD_UNMODIFIABLE, 1);
+            }
+            Ok(map)
+        }
+        "Ljava/util/stream/Collectors$GroupingBy;" => {
+            // f0 classifier, f1 map factory, downstream collector.
+            let concurrent = collector_field(vm, collector_id, "concurrent") != 0;
+            let mut groups: Vec<(u32, Vec<u32>)> = Vec::new();
+            for &eid in elems {
+                let key = invoke_instance_method(vm, f0, "apply", &[eid])? as u32;
+                if key == 0 {
+                    return Err("java.lang.NullPointerException".to_string());
+                }
+                match groups.iter().position(|(k, _)| stream_key_equal(vm, *k, key)) {
+                    Some(idx) => groups[idx].1.push(eid),
+                    None => groups.push((key, vec![eid])),
+                }
+            }
+            let downstream_id = downstream_or_list(vm, downstream);
+            let map = make_map(vm, f1, concurrent)?;
+            for (key, group_elems) in &groups {
+                let value = apply_collector(vm, downstream_id, group_elems)?;
+                map_put(vm, map, *key, value)?;
+            }
+            Ok(map)
+        }
+        "Ljava/util/stream/Collectors$PartitioningBy;" => {
+            let mut false_elems = Vec::new();
+            let mut true_elems = Vec::new();
+            for &eid in elems {
+                if invoke_instance_method(vm, f0, "test", &[eid])? != 0 {
+                    true_elems.push(eid);
+                } else {
+                    false_elems.push(eid);
+                }
+            }
+            let downstream_id = downstream_or_list(vm, downstream);
+            let map = make_map(vm, 0, false)?;
+            let false_key = vm.get_static_field_resolved("Ljava/lang/Boolean;", "FALSE") as u32;
+            let true_key = vm.get_static_field_resolved("Ljava/lang/Boolean;", "TRUE") as u32;
+            let false_value = apply_collector(vm, downstream_id, &false_elems)?;
+            map_put(vm, map, false_key, false_value)?;
+            let true_value = apply_collector(vm, downstream_id, &true_elems)?;
+            map_put(vm, map, true_key, true_value)?;
+            Ok(map)
+        }
+        "Ljava/util/stream/Collectors$Mapping;" => {
+            let mut mapped = Vec::with_capacity(elems.len());
+            for &eid in elems {
+                mapped.push(invoke_instance_method(vm, f0, "apply", &[eid])? as u32);
+            }
+            apply_collector(vm, downstream, &mapped)
+        }
+        "Ljava/util/stream/Collectors$Filtering;" => {
+            let mut kept = Vec::new();
+            for &eid in elems {
+                if invoke_instance_method(vm, f0, "test", &[eid])? != 0 {
+                    kept.push(eid);
+                }
+            }
+            apply_collector(vm, downstream, &kept)
+        }
+        "Ljava/util/stream/Collectors$FlatMapping;" => {
+            let mut flat = Vec::new();
+            for &eid in elems {
+                let inner_id = invoke_instance_method(vm, f0, "apply", &[eid])? as u32;
+                if inner_id != 0 {
+                    let (_, vals) = drain_stream(vm, inner_id)?;
+                    flat.extend(vals.into_iter().map(|v| v as u32));
+                }
+            }
+            apply_collector(vm, downstream, &flat)
+        }
+        "Ljava/util/stream/Collectors$Teeing;" => {
+            // f0 merger, downstream first, f1 second.
+            let first = apply_collector(vm, downstream, elems)?;
+            let second = apply_collector(vm, f1, elems)?;
+            Ok(invoke_instance_method(vm, f0, "apply", &[first, second])? as u32)
+        }
+        "Ljava/util/stream/Collectors$CollectingAndThen;" => {
+            let result = apply_collector(vm, downstream, elems)?;
+            Ok(invoke_instance_method(vm, f0, "apply", &[result])? as u32)
+        }
+        "Ljava/util/stream/Collectors$MinBy;" | "Ljava/util/stream/Collectors$MaxBy;" => {
+            let want_min = collector_class.contains("MinBy");
+            let mut best: Option<u32> = None;
+            for &eid in elems {
+                best = Some(match best {
+                    None => eid,
+                    Some(b) => {
+                        let cmp = (invoke_instance_method(vm, f0, "compare", &[eid, b])? as i32).cmp(&0);
+                        if (want_min && cmp == std::cmp::Ordering::Less) || (!want_min && cmp == std::cmp::Ordering::Greater) { eid } else { b }
+                    }
+                });
+            }
+            Ok(make_optional(vm, best))
+        }
+        "Ljava/util/stream/Collectors$Summing;" | "Ljava/util/stream/Collectors$Averaging;" | "Ljava/util/stream/Collectors$Summarizing;" => {
+            let kind = collector_field(vm, collector_id, "kind") as u8;
+            let mut vals = Vec::with_capacity(elems.len());
+            for &eid in elems {
+                vals.push(prim_mask(kind, invoke_instance_method(vm, f0, prim_apply(kind), &[eid])?));
+            }
+            if collector_class.contains("Summarizing") {
+                return Ok(make_summary(vm, kind, &vals));
+            }
+            if collector_class.contains("Averaging") {
+                let avg = if vals.is_empty() {
+                    0.0
+                } else {
+                    let sum: f64 = vals.iter().map(|&v| match kind {
+                        0 => v as u32 as i32 as f64,
+                        1 => v as i64 as f64,
+                        _ => f64::from_bits(v),
+                    }).sum();
+                    sum / vals.len() as f64
+                };
+                return Ok(box_value(vm, 2, avg.to_bits()));
+            }
+            let sum = match kind {
+                0 => vals.iter().map(|&v| v as u32 as i32).sum::<i32>() as u32 as u64,
+                1 => vals.iter().map(|&v| v as i64).sum::<i64>() as u64,
+                _ => vals.iter().map(|&v| f64::from_bits(v)).sum::<f64>().to_bits(),
+            };
+            Ok(box_value(vm, kind, sum))
+        }
+        "Ljava/util/stream/Collectors$Reducing;" => {
+            // Mode 0: operator only, Optional result. Mode 1:
+            // identity plus operator. Mode 2: identity, mapper,
+            // operator. Identity rides in f1, mapper in f2.
+            let mode = collector_field(vm, collector_id, "mode");
+            let mut acc = if mode == 0 { None } else { Some(f1) };
+            for &eid in elems {
+                let value = if mode == 2 { invoke_instance_method(vm, f2, "apply", &[eid])? as u32 } else { eid };
+                acc = Some(match acc {
+                    None => value,
+                    Some(a) => invoke_instance_method(vm, f0, "apply", &[a, value])? as u32,
+                });
+            }
+            if mode == 0 {
+                Ok(make_optional(vm, acc))
+            } else {
+                Ok(acc.unwrap_or(0))
+            }
+        }
+        "Ljava/util/stream/Collectors$Custom;" => {
+            let container = invoke_instance_method(vm, f0, crate::vm::METHOD_GET, &[])? as u32;
+            for &eid in elems {
+                invoke_instance_method(vm, f1, crate::vm::METHOD_ACCEPT, &[container, eid])?;
+            }
+            if downstream != 0 {
+                Ok(invoke_instance_method(vm, downstream, "apply", &[container])? as u32)
+            } else {
+                Ok(container)
+            }
+        }
+        _ => {
+            // A guest Collector implementation: run its own
+            // supplier, accumulator, and finisher. The combiner is
+            // not needed for a sequential pull.
+            let supplier = invoke_instance_method(vm, collector_id, "supplier", &[])? as u32;
+            let container = invoke_instance_method(vm, supplier, crate::vm::METHOD_GET, &[])? as u32;
+            let accumulator = invoke_instance_method(vm, collector_id, "accumulator", &[])? as u32;
+            for &eid in elems {
+                invoke_instance_method(vm, accumulator, crate::vm::METHOD_ACCEPT, &[container, eid])?;
+            }
+            let finisher = invoke_instance_method(vm, collector_id, "finisher", &[])? as u32;
+            Ok(invoke_instance_method(vm, finisher, "apply", &[container])? as u32)
+        }
+    }
+}
+
 
 #[cold]
 #[inline(never)]
@@ -904,6 +1027,16 @@ pub(super) fn stream_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Result<
     if clean == "java/util/stream/Collectors" {
         return collectors_invoke(ctx);
     }
+    if clean == "java/util/stream/Collector" {
+        // Collector.of(supplier, accumulator, combiner[, finisher,
+        // characteristics...])
+        if ctx.method != "of" || ctx.arg(0) == 0 || ctx.arg(1) == 0 || ctx.arg(2) == 0 {
+            return None;
+        }
+        let finisher = if ctx.sig.unwrap_or("").contains("Function") { ctx.arg(3) } else { 0 };
+        let id = alloc_collector(ctx.vm, "Ljava/util/stream/Collectors$Custom;", &[("f0", ctx.arg(0)), ("f1", ctx.arg(1)), ("f2", ctx.arg(2)), ("downstream", finisher)]);
+        return Some(Ok(Some(id as u64)));
+    }
     if clean == "java/util/stream/StreamSupport" {
         return stream_support_invoke(ctx);
     }
@@ -976,7 +1109,7 @@ pub(super) fn stream_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Result<
             if next_fn == 0 || (sig.contains("Predicate") && pred == 0) {
                 return Some(Err("java.lang.NullPointerException".to_string()));
             }
-            let data = StreamData { kind, source: StreamSource::Iterate { seed, next_fn, pred }, ops: Vec::new(), used: false, close_handlers: Vec::new() };
+            let data = StreamData { kind, source: StreamSource::Iterate { seed, next_fn, pred, kind }, ops: Vec::new(), used: false, close_handlers: Vec::new() };
             Some(Ok(Some(alloc_data(ctx.vm, data) as u64)))
         }
         "generate" => {
@@ -984,7 +1117,7 @@ pub(super) fn stream_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Result<
             if supplier == 0 {
                 return Some(Err("java.lang.NullPointerException".to_string()));
             }
-            let data = StreamData { kind, source: StreamSource::Generate(supplier), ops: Vec::new(), used: false, close_handlers: Vec::new() };
+            let data = StreamData { kind, source: StreamSource::Generate(supplier, kind), ops: Vec::new(), used: false, close_handlers: Vec::new() };
             Some(Ok(Some(alloc_data(ctx.vm, data) as u64)))
         }
         "builder" => {
@@ -1007,7 +1140,7 @@ pub(super) fn stream_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Result<
             } else {
                 (ctx.arg_u64(0) as i64, ctx.arg_u64(2) as i64)
             };
-            let data = StreamData { kind, source: StreamSource::Range(start, end, inclusive), ops: Vec::new(), used: false, close_handlers: Vec::new() };
+            let data = StreamData { kind, source: StreamSource::Range(start, end, inclusive, kind), ops: Vec::new(), used: false, close_handlers: Vec::new() };
             Some(Ok(Some(alloc_data(ctx.vm, data) as u64)))
         }
 
@@ -1069,7 +1202,7 @@ pub(super) fn stream_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Result<
         "limit" | "skip" => {
             let n = ctx.arg_u64(1) as i64;
             if n < 0 {
-                return Some(Err("java.lang.IllegalArgumentException".to_string()));
+                return Some(Err(format!("java.lang.IllegalArgumentException:{}", n)));
             }
             let op = if ctx.method == "limit" { StreamOp::Limit(n as u64) } else { StreamOp::Skip(n as u64) };
             Some(intermediate(ctx, op, kind).map(Some))
@@ -1622,9 +1755,9 @@ fn summary_invoke(kind: u8, ctx: &mut NativeCall) -> Option<Result<Option<u64>, 
                 sum as i64 as f64 / count as f64
             };
             let text = match kind {
-                0 => format!("IntSummaryStatistics{{count={}, sum={}, min={}, average={}, max={}}}", count, sum as i64, min as u32 as i32, avg, max as u32 as i32),
-                1 => format!("LongSummaryStatistics{{count={}, sum={}, min={}, average={}, max={}}}", count, sum as i64, min as i64, avg, max as i64),
-                _ => format!("DoubleSummaryStatistics{{count={}, sum={}, min={}, average={}, max={}}}", count, f64::from_bits(sum), f64::from_bits(min), avg, f64::from_bits(max)),
+                0 => format!("IntSummaryStatistics{{count={}, sum={}, min={}, average={:.6}, max={}}}", count, sum as i64, min as u32 as i32, avg, max as u32 as i32),
+                1 => format!("LongSummaryStatistics{{count={}, sum={}, min={}, average={:.6}, max={}}}", count, sum as i64, min as i64, avg, max as i64),
+                _ => format!("DoubleSummaryStatistics{{count={}, sum={:.6}, min={:.6}, average={:.6}, max={:.6}}}", count, f64::from_bits(sum), f64::from_bits(min), avg, f64::from_bits(max)),
             };
             Some(Ok(Some(ctx.vm.heap.alloc_string(&text) as u64)))
         }
@@ -1660,6 +1793,7 @@ fn set_summary(vm: &mut Vm, id: u32, count: u64, sum: u64, min: u64, max: u64) {
     set_field(vm, id, "maxHigh", (max >> 32) as u32);
 }
 
+
 fn alloc_collector(vm: &mut Vm, class: &str, fields: &[(&str, u32)]) -> u32 {
     let mut map = crate::hash::InternalMap::default();
     for &(name, value) in fields {
@@ -1669,9 +1803,16 @@ fn alloc_collector(vm: &mut Vm, class: &str, fields: &[(&str, u32)]) -> u32 {
 }
 
 fn collectors_invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
+    // Every factory argument is a required object except a reducing
+    // identity, which may be null.
+    let args = ctx.args;
+    let null_arg = |from: usize| args.iter().skip(from).any(|&arg| arg == 0);
     let id = match ctx.method {
         "joining" => {
-            let (delim, prefix, suffix) = match ctx.args.len() {
+            if null_arg(0) {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let (delim, prefix, suffix) = match args.len() {
                 0 => (String::new(), String::new(), String::new()),
                 1 => (ctx.string_arg(0), String::new(), String::new()),
                 _ => (ctx.string_arg(0), ctx.string_arg(1), ctx.string_arg(2)),
@@ -1679,26 +1820,107 @@ fn collectors_invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>
             let delim_id = ctx.vm.heap.alloc_string(&delim);
             let prefix_id = ctx.vm.heap.alloc_string(&prefix);
             let suffix_id = ctx.vm.heap.alloc_string(&suffix);
-            alloc_collector(ctx.vm, "Ljava/util/stream/Collectors$Joining;", &[("delimiter", delim_id), ("prefix", prefix_id), ("suffix", suffix_id)])
+            alloc_collector(ctx.vm, "Ljava/util/stream/Collectors$Joining;", &[("f0", delim_id), ("f1", prefix_id), ("f2", suffix_id)])
         }
-        "groupingBy" => {
-            let downstream = match ctx.args.len() {
-                0 | 1 => 0,
-                2 => ctx.arg(1),
-                _ => ctx.arg(2),
+        "groupingBy" | "groupingByConcurrent" => {
+            if null_arg(0) {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let (factory, downstream) = match args.len() {
+                0 | 1 => (0, 0),
+                2 => (0, ctx.arg(1)),
+                _ => (ctx.arg(1), ctx.arg(2)),
             };
-            alloc_collector(ctx.vm, "Ljava/util/stream/Collectors$GroupingBy;", &[("classifierFn", ctx.arg(0)), ("downstream", downstream)])
+            let concurrent = (ctx.method == "groupingByConcurrent") as u32;
+            alloc_collector(ctx.vm, "Ljava/util/stream/Collectors$GroupingBy;", &[("f0", ctx.arg(0)), ("f1", factory), ("downstream", downstream), ("concurrent", concurrent)])
+        }
+        "partitioningBy" => {
+            if null_arg(0) {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let downstream = if args.len() > 1 { ctx.arg(1) } else { 0 };
+            alloc_collector(ctx.vm, "Ljava/util/stream/Collectors$PartitioningBy;", &[("f0", ctx.arg(0)), ("downstream", downstream)])
         }
         "counting" => alloc_collector(ctx.vm, "Ljava/util/stream/Collectors$Counting;", &[]),
         "toList" => alloc_collector(ctx.vm, "Ljava/util/stream/Collectors$ToList;", &[]),
+        "toUnmodifiableList" => alloc_collector(ctx.vm, "Ljava/util/stream/Collectors$ToUnmodifiableList;", &[]),
         "toSet" => alloc_collector(ctx.vm, "Ljava/util/stream/Collectors$ToSet;", &[]),
-        "toCollection" => alloc_collector(ctx.vm, "Ljava/util/stream/Collectors$ToCollection;", &[("supplierFn", ctx.arg(0))]),
-        "toMap" => alloc_collector(ctx.vm, "Ljava/util/stream/Collectors$ToMap;", &[("keyFn", ctx.arg(0)), ("valFn", ctx.arg(1))]),
-        "mapping" => {
-            if ctx.arg(0) == 0 || ctx.arg(1) == 0 {
+        "toUnmodifiableSet" => alloc_collector(ctx.vm, "Ljava/util/stream/Collectors$ToUnmodifiableSet;", &[]),
+        "toCollection" => {
+            if null_arg(0) {
                 return Some(Err("java.lang.NullPointerException".to_string()));
             }
-            alloc_collector(ctx.vm, "Ljava/util/stream/Collectors$Mapping;", &[("mapperFn", ctx.arg(0)), ("downstream", ctx.arg(1))])
+            alloc_collector(ctx.vm, "Ljava/util/stream/Collectors$ToCollection;", &[("f0", ctx.arg(0))])
+        }
+        "toMap" | "toConcurrentMap" | "toUnmodifiableMap" => {
+            if null_arg(0) {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let (merge, factory) = match args.len() {
+                0..=2 => (0, 0),
+                3 => (ctx.arg(2), 0),
+                _ => (ctx.arg(2), ctx.arg(3)),
+            };
+            let class = if ctx.method == "toUnmodifiableMap" { "Ljava/util/stream/Collectors$ToUnmodifiableMap;" } else { "Ljava/util/stream/Collectors$ToMap;" };
+            let concurrent = (ctx.method == "toConcurrentMap") as u32;
+            alloc_collector(ctx.vm, class, &[("f0", ctx.arg(0)), ("f1", ctx.arg(1)), ("f2", merge), ("downstream", factory), ("concurrent", concurrent)])
+        }
+        "mapping" | "filtering" | "flatMapping" => {
+            if null_arg(0) {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let class = match ctx.method {
+                "mapping" => "Ljava/util/stream/Collectors$Mapping;",
+                "filtering" => "Ljava/util/stream/Collectors$Filtering;",
+                _ => "Ljava/util/stream/Collectors$FlatMapping;",
+            };
+            alloc_collector(ctx.vm, class, &[("f0", ctx.arg(0)), ("downstream", ctx.arg(1))])
+        }
+        "teeing" => {
+            if null_arg(0) {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            alloc_collector(ctx.vm, "Ljava/util/stream/Collectors$Teeing;", &[("downstream", ctx.arg(0)), ("f1", ctx.arg(1)), ("f0", ctx.arg(2))])
+        }
+        "collectingAndThen" => {
+            if null_arg(0) {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            alloc_collector(ctx.vm, "Ljava/util/stream/Collectors$CollectingAndThen;", &[("downstream", ctx.arg(0)), ("f0", ctx.arg(1))])
+        }
+        "minBy" | "maxBy" => {
+            if null_arg(0) {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let class = if ctx.method == "minBy" { "Ljava/util/stream/Collectors$MinBy;" } else { "Ljava/util/stream/Collectors$MaxBy;" };
+            alloc_collector(ctx.vm, class, &[("f0", ctx.arg(0))])
+        }
+        "summingInt" | "summingLong" | "summingDouble" | "averagingInt" | "averagingLong" | "averagingDouble" | "summarizingInt" | "summarizingLong" | "summarizingDouble" => {
+            if null_arg(0) {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let kind = if ctx.method.ends_with("Int") { 0 } else if ctx.method.ends_with("Long") { 1 } else { 2 };
+            let class = if ctx.method.starts_with("summing") {
+                "Ljava/util/stream/Collectors$Summing;"
+            } else if ctx.method.starts_with("averaging") {
+                "Ljava/util/stream/Collectors$Averaging;"
+            } else {
+                "Ljava/util/stream/Collectors$Summarizing;"
+            };
+            alloc_collector(ctx.vm, class, &[("f0", ctx.arg(0)), ("kind", kind)])
+        }
+        "reducing" => {
+            // (operator), (identity, operator), or (identity,
+            // mapper, operator). Identity may be null.
+            let (mode, identity, mapper, operator) = match args.len() {
+                0 | 1 => (0, 0, 0, ctx.arg(0)),
+                2 => (1, ctx.arg(0), 0, ctx.arg(1)),
+                _ => (2, ctx.arg(0), ctx.arg(1), ctx.arg(2)),
+            };
+            if operator == 0 || (mode == 2 && mapper == 0) {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            alloc_collector(ctx.vm, "Ljava/util/stream/Collectors$Reducing;", &[("mode", mode), ("f1", identity), ("f2", mapper), ("f0", operator)])
         }
         _ => return None,
     };
