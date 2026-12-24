@@ -155,7 +155,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 None => return Some(Err("java.lang.NullPointerException".to_string())),
             };
             let chars: Vec<char> = text.chars().collect();
-            if chars.len() % 2 != 0 {
+            if !chars.len().is_multiple_of(2) {
                 return Some(Err(format!("java.lang.IllegalArgumentException: string length not even: {}", chars.len())));
             }
 
