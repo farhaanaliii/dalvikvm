@@ -1228,18 +1228,53 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             if requested < 0 {
                 return Some(Err("java.lang.IllegalArgumentException".to_string()));
             }
+            if ctx.sig.is_some_and(|sig| sig.contains("TimeUnit")) {
+                let timeout_at = if ctx.sig.is_some_and(|sig| sig.starts_with("(IJ")) { 2 } else { 1 };
+                if let Err(e) = timed_deadline(ctx, timeout_at) {
+                    return Some(Err(e));
+                }
+            }
 
             let permits = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_PERMITS).copied().unwrap_or(0) as i32,
                 _ => 0,
             };
 
+            let mut permits = permits;
             if permits < requested {
-                if ctx.method == "tryAcquire" {
+                // Timed tryAcquire and the blocking acquire forms
+                // wait for a release; plain tryAcquire does not.
+                let timed = ctx.sig.is_some_and(|sig| sig.contains("TimeUnit"));
+                if ctx.method == "tryAcquire" && !timed {
                     return Some(ctx.ok_bool(false));
                 }
-
-                return Some(Err("java.lang.InterruptedException".to_string()));
+                let deadline = if timed {
+                    let timeout_at = if ctx.sig.is_some_and(|sig| sig.starts_with("(IJ")) { 2 } else { 1 };
+                    match timed_deadline(ctx, timeout_at) {
+                        Ok(deadline) => deadline,
+                        Err(e) => return Some(Err(e)),
+                    }
+                } else {
+                    None
+                };
+                let uninterruptible = ctx.method == "acquireUninterruptibly";
+                let mut interrupted = false;
+                loop {
+                    permits = field_u32(ctx.vm, this_id, crate::vm::FIELD_PERMITS) as i32;
+                    if permits >= requested {
+                        break;
+                    }
+                    match poll_wait(ctx, deadline) {
+                        Ok(true) => {}
+                        Ok(false) => return Some(ctx.ok_bool(false)),
+                        Err(_) if uninterruptible => interrupted = true,
+                        Err(e) => return Some(Err(e)),
+                    }
+                }
+                if interrupted {
+                    let thread_id = ctx.vm.current_thread_object();
+                    ctx.vm.interrupt_thread(thread_id);
+                }
             }
 
             set_field(ctx.vm, this_id, crate::vm::FIELD_PERMITS, (permits - requested) as u32);
@@ -3266,8 +3301,47 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_bool(parties == 0))
         }
 
+        ("java/util/concurrent/locks/ReentrantReadWriteLock", "<init>") => {
+            let this_id = match lock_receiver(ctx) {
+                Ok(id) => id,
+                Err(e) => return Some(Err(e)),
+            };
+            let fair = ctx.args.len() > 1 && ctx.arg(1) != 0;
+            set_field(ctx.vm, this_id, "_rw_fair", u32::from(fair));
+            Some(Ok(None))
+        }
+
+        ("java/util/concurrent/locks/ReentrantReadWriteLock", "getReadLockCount")
+        | ("java/util/concurrent/locks/ReentrantReadWriteLock", "getWriteHoldCount")
+        | ("java/util/concurrent/locks/ReentrantReadWriteLock", "getReadHoldCount")
+        | ("java/util/concurrent/locks/ReentrantReadWriteLock", "isWriteLocked")
+        | ("java/util/concurrent/locks/ReentrantReadWriteLock", "isWriteLockedByCurrentThread")
+        | ("java/util/concurrent/locks/ReentrantReadWriteLock", "isFair")
+        | ("java/util/concurrent/locks/ReentrantReadWriteLock", "hasQueuedThreads")
+        | ("java/util/concurrent/locks/ReentrantReadWriteLock", "getQueueLength") => {
+            let this_id = match lock_receiver(ctx) {
+                Ok(id) => id,
+                Err(e) => return Some(Err(e)),
+            };
+            let thread_id = ctx.vm.current_thread_object();
+            let writes = field_u32(ctx.vm, this_id, "_rw_writes") as i32;
+            let owner = field_u32(ctx.vm, this_id, "_rw_write_owner");
+            match ctx.method {
+                "getReadLockCount" => Some(Ok(Some(field_u32(ctx.vm, this_id, "_rw_reads") as u64))),
+                "getWriteHoldCount" => Some(Ok(Some(if owner == thread_id { writes } else { 0 } as u64))),
+                "getReadHoldCount" => Some(Ok(Some(field_u32(ctx.vm, this_id, &rw_read_hold_field(thread_id)) as u64))),
+                "isWriteLocked" => Some(ctx.ok_bool(writes > 0)),
+                "isWriteLockedByCurrentThread" => Some(ctx.ok_bool(writes > 0 && owner == thread_id)),
+                "isFair" => Some(ctx.ok_bool(field_u32(ctx.vm, this_id, "_rw_fair") != 0)),
+                "hasQueuedThreads" => Some(ctx.ok_bool(false)),
+                _ => Some(Ok(Some(0))),
+            }
+        }
+
         ("java/util/concurrent/locks/ReadWriteLock", "readLock")
-        | ("java/util/concurrent/locks/ReadWriteLock", "writeLock") => {
+        | ("java/util/concurrent/locks/ReadWriteLock", "writeLock")
+        | ("java/util/concurrent/locks/ReentrantReadWriteLock", "readLock")
+        | ("java/util/concurrent/locks/ReentrantReadWriteLock", "writeLock") => {
             // The same view object every call, so lock/unlock pairs
             // on the view exclude and release through the real Lock
             // semantics below instead of a fresh object per call.
@@ -3283,11 +3357,18 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 return Some(Ok(Some(cached as u64)));
             }
 
+            let write = ctx.method == "writeLock";
+            let class_name = if write {
+                "Ljava/util/concurrent/locks/ReentrantReadWriteLock$WriteLock;"
+            } else {
+                "Ljava/util/concurrent/locks/ReentrantReadWriteLock$ReadLock;"
+            };
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: crate::vm::intern_class_name("Ljava/util/concurrent/locks/Lock;"),
+                class_name: crate::vm::intern_class_name(class_name),
                 fields: crate::hash::InternalMap::default().into(),
             });
-
+            set_field(ctx.vm, id, "_rw_parent", this_id);
+            set_field(ctx.vm, id, "_rw_write", u32::from(write));
             set_field(ctx.vm, this_id, field, id);
 
             Some(Ok(Some(id as u64)))
@@ -3304,11 +3385,16 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(Ok(None))
         }
 
-        ("java/util/concurrent/locks/Lock", "lock") => {
+        ("java/util/concurrent/locks/Lock", "lock")
+        | ("java/util/concurrent/locks/ReentrantReadWriteLock$ReadLock", "lock")
+        | ("java/util/concurrent/locks/ReentrantReadWriteLock$WriteLock", "lock") => {
             let this_id = match lock_receiver(ctx) {
                 Ok(id) => id,
                 Err(e) => return Some(Err(e)),
             };
+            if let Some((parent, write)) = rw_view(ctx) {
+                return Some(rw_acquire(ctx, parent, write, false, None).map(|_| None));
+            }
 
             match ctx.vm.acquire_reentrant_lock(this_id, false, None) {
                 Ok(_) => Some(Ok(None)),
@@ -3316,11 +3402,16 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             }
         }
 
-        ("java/util/concurrent/locks/Lock", "lockInterruptibly") => {
+        ("java/util/concurrent/locks/Lock", "lockInterruptibly")
+        | ("java/util/concurrent/locks/ReentrantReadWriteLock$ReadLock", "lockInterruptibly")
+        | ("java/util/concurrent/locks/ReentrantReadWriteLock$WriteLock", "lockInterruptibly") => {
             let this_id = match lock_receiver(ctx) {
                 Ok(id) => id,
                 Err(e) => return Some(Err(e)),
             };
+            if let Some((parent, write)) = rw_view(ctx) {
+                return Some(rw_acquire(ctx, parent, write, true, None).map(|_| None));
+            }
 
             match ctx.vm.acquire_reentrant_lock(this_id, true, None) {
                 Ok(_) => Some(Ok(None)),
@@ -3328,13 +3419,30 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             }
         }
 
-        ("java/util/concurrent/locks/Lock", "tryLock") => {
+        ("java/util/concurrent/locks/Lock", "tryLock")
+        | ("java/util/concurrent/locks/ReentrantReadWriteLock$ReadLock", "tryLock")
+        | ("java/util/concurrent/locks/ReentrantReadWriteLock$WriteLock", "tryLock") => {
             let this_id = match lock_receiver(ctx) {
                 Ok(id) => id,
                 Err(e) => return Some(Err(e)),
             };
 
             let timed = ctx.sig.map_or(ctx.args.len() > 1, |sig| sig.contains("TimeUnit"));
+            if let Some((parent, write)) = rw_view(ctx) {
+                if !timed {
+                    let acquired = rw_try_acquire(ctx, parent, write);
+                    return Some(ctx.ok_bool(acquired));
+                }
+                let timeout = match time_unit_duration(ctx, ctx.arg_u64(1) as i64, ctx.arg(3)) {
+                    Ok(duration) => duration,
+                    Err(e) => return Some(Err(e)),
+                };
+                let deadline = std::time::Instant::now() + timeout;
+                return Some(match rw_acquire(ctx, parent, write, true, Some(deadline)) {
+                    Ok(acquired) => ctx.ok_bool(acquired),
+                    Err(e) => Err(e),
+                });
+            }
             if !timed {
                 return Some(match ctx.vm.try_reentrant_lock(this_id) {
                     Ok(acquired) => ctx.ok_bool(acquired),
@@ -3353,11 +3461,16 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             })
         }
 
-        ("java/util/concurrent/locks/Lock", "unlock") => {
+        ("java/util/concurrent/locks/Lock", "unlock")
+        | ("java/util/concurrent/locks/ReentrantReadWriteLock$ReadLock", "unlock")
+        | ("java/util/concurrent/locks/ReentrantReadWriteLock$WriteLock", "unlock") => {
             let this_id = match lock_receiver(ctx) {
                 Ok(id) => id,
                 Err(e) => return Some(Err(e)),
             };
+            if let Some((parent, write)) = rw_view(ctx) {
+                return Some(rw_unlock(ctx, parent, write).map(|()| None));
+            }
 
             Some(match ctx.vm.unlock_reentrant_lock(this_id) {
                 Ok(()) => Ok(None),
@@ -3806,6 +3919,115 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             let mine = scheduled_remaining_nanos(ctx.vm, ctx.this());
             let other = scheduled_remaining_nanos(ctx.vm, other_id);
             Some(ctx.ok_val(mine.cmp(&other) as i32 as i64 as u64))
+        }
+
+
+        // CyclicBarrier: remaining count, generation, broken flag,
+        // and the generation that broke, so waiters from a broken
+        // or reset generation get BrokenBarrierException while a
+        // later generation proceeds. The barrier action runs on
+        // the last arriving thread; its exception breaks the
+        // barrier and propagates to that thread.
+        ("java/util/concurrent/CyclicBarrier", "<init>") => {
+            let this_id = ctx.this();
+            let parties = ctx.arg_i32(1);
+            if parties <= 0 {
+                return Some(Err("java.lang.IllegalArgumentException".to_string()));
+            }
+            set_field(ctx.vm, this_id, "_cb_parties", parties as u32);
+            set_field(ctx.vm, this_id, "_cb_remaining", parties as u32);
+            set_field(ctx.vm, this_id, "_cb_generation", 0);
+            set_field(ctx.vm, this_id, "_cb_broken", 0);
+            set_field(ctx.vm, this_id, "_cb_broken_generation", u32::MAX);
+            if ctx.args.len() > 2 {
+                set_field(ctx.vm, this_id, "_cb_action", ctx.arg(2));
+            }
+            Some(Ok(None))
+        }
+
+        ("java/util/concurrent/CyclicBarrier", "getParties")
+        | ("java/util/concurrent/CyclicBarrier", "getNumberWaiting")
+        | ("java/util/concurrent/CyclicBarrier", "isBroken")
+        | ("java/util/concurrent/CyclicBarrier", "reset") => {
+            let this_id = ctx.this();
+            let parties = field_u32(ctx.vm, this_id, "_cb_parties") as i32;
+            match ctx.method {
+                "getParties" => Some(Ok(Some(parties as u64))),
+                "getNumberWaiting" => {
+                    let remaining = field_u32(ctx.vm, this_id, "_cb_remaining") as i32;
+                    Some(Ok(Some((parties - remaining).max(0) as u64)))
+                }
+                "isBroken" => Some(ctx.ok_bool(field_u32(ctx.vm, this_id, "_cb_broken") != 0)),
+                _ => {
+                    let generation = field_u32(ctx.vm, this_id, "_cb_generation");
+                    let remaining = field_u32(ctx.vm, this_id, "_cb_remaining") as i32;
+                    if remaining < parties {
+                        set_field(ctx.vm, this_id, "_cb_broken_generation", generation);
+                    }
+                    set_field(ctx.vm, this_id, "_cb_generation", generation.wrapping_add(1));
+                    set_field(ctx.vm, this_id, "_cb_remaining", parties as u32);
+                    set_field(ctx.vm, this_id, "_cb_broken", 0);
+                    Some(Ok(None))
+                }
+            }
+        }
+
+        ("java/util/concurrent/CyclicBarrier", "await") => {
+            let this_id = ctx.this();
+            let timed = ctx.sig.is_some_and(|sig| sig.contains("TimeUnit"));
+            let deadline = if timed {
+                match timed_deadline(ctx, 1) {
+                    Ok(deadline) => deadline,
+                    Err(e) => return Some(Err(e)),
+                }
+            } else {
+                None
+            };
+            if field_u32(ctx.vm, this_id, "_cb_broken") != 0 {
+                return Some(Err("java.util.concurrent.BrokenBarrierException".to_string()));
+            }
+            let parties = field_u32(ctx.vm, this_id, "_cb_parties") as i32;
+            let generation = field_u32(ctx.vm, this_id, "_cb_generation");
+            let remaining = field_u32(ctx.vm, this_id, "_cb_remaining") as i32 - 1;
+            let index = remaining;
+            if remaining == 0 {
+                set_field(ctx.vm, this_id, "_cb_remaining", parties as u32);
+                set_field(ctx.vm, this_id, "_cb_generation", generation.wrapping_add(1));
+                let action = field_u32(ctx.vm, this_id, "_cb_action");
+                if action != 0
+                    && let Err(e) = invoke_instance_method(ctx.vm, action, "run", &[]) {
+                    set_field(ctx.vm, this_id, "_cb_broken", 1);
+                    set_field(ctx.vm, this_id, "_cb_broken_generation", generation);
+                    return Some(Err(e));
+                }
+                return Some(Ok(Some(0)));
+            }
+            set_field(ctx.vm, this_id, "_cb_remaining", remaining as u32);
+            loop {
+                if field_u32(ctx.vm, this_id, "_cb_generation") != generation {
+                    if field_u32(ctx.vm, this_id, "_cb_broken_generation") == generation {
+                        return Some(Err("java.util.concurrent.BrokenBarrierException".to_string()));
+                    }
+                    return Some(Ok(Some(index as u64)));
+                }
+                match poll_wait(ctx, deadline) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        set_field(ctx.vm, this_id, "_cb_broken", 1);
+                        set_field(ctx.vm, this_id, "_cb_broken_generation", generation);
+                        set_field(ctx.vm, this_id, "_cb_generation", generation.wrapping_add(1));
+                        set_field(ctx.vm, this_id, "_cb_remaining", parties as u32);
+                        return Some(Err("java.util.concurrent.TimeoutException".to_string()));
+                    }
+                    Err(e) => {
+                        set_field(ctx.vm, this_id, "_cb_broken", 1);
+                        set_field(ctx.vm, this_id, "_cb_broken_generation", generation);
+                        set_field(ctx.vm, this_id, "_cb_generation", generation.wrapping_add(1));
+                        set_field(ctx.vm, this_id, "_cb_remaining", parties as u32);
+                        return Some(Err(e));
+                    }
+                }
+            }
         }
 
         ("java/util/concurrent/CountDownLatch", "<init>") => {
