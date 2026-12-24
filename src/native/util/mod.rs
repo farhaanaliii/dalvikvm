@@ -1052,6 +1052,24 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
     result
 }
 
+// Concurrent maps reject null keys and values in every operation
+// that takes them, whichever declaring identity reached the body:
+// a ConcurrentHashMap used through the Map interface is still a
+// ConcurrentHashMap. Receiver class decides, not declaring class.
+fn is_concurrent_map_receiver(vm: &Vm, this_id: u32) -> bool {
+    match vm.heap.get(this_id) {
+        Some(DalvikObject::Instance { class_name, .. }) => matches!(clean_class_name(class_name), "java/util/concurrent/ConcurrentHashMap" | "java/util/concurrent/ConcurrentSkipListMap"),
+        _ => false,
+    }
+}
+
+fn check_concurrent_map_nulls(vm: &Vm, this_id: u32, key_id: u32, val_id: Option<u32>) -> Result<(), String> {
+    if is_concurrent_map_receiver(vm, this_id) && (key_id == 0 || val_id == Some(0)) {
+        return Err("java.lang.NullPointerException".to_string());
+    }
+    Ok(())
+}
+
 fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, String>> {
     // Recursive update of a concurrent map from its own compute
     // callback: rejected before the mutation applies, as the JDK
@@ -1472,6 +1490,9 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
 
             let key_id = map_key_for_receiver(ctx.vm, this_id, ctx.arg(1));
             let val_id = ctx.arg(2);
+            if let Err(e) = check_concurrent_map_nulls(ctx.vm, this_id, key_id, Some(val_id)) {
+                return Some(Err(e));
+            }
             let old = ctx.vm.map_put(this_id, key_id, val_id);
             Some(Ok(Some(old.unwrap_or(0) as u64)))
         }
@@ -1487,6 +1508,9 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
         | ("java/util/jar/Attributes", crate::vm::METHOD_GET)
         | ("java/util/jar/Attributes", "getValue") => {
             let this_id = ctx.this();
+            if let Err(e) = check_concurrent_map_nulls(ctx.vm, this_id, ctx.arg(1), None) {
+                return Some(Err(e));
+            }
             let key_id = map_key_for_receiver(ctx.vm, this_id, ctx.arg(1));
             if is_dex_map_receiver(ctx.vm, this_id) {
                 let val = match dex_map_find(ctx.vm, this_id, key_id) {
@@ -1510,6 +1534,9 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
         | ("java/util/concurrent/ConcurrentSkipListMap", "getOrDefault")
         | ("java/util/EnumMap", "getOrDefault") => {
             let this_id = ctx.this();
+            if let Err(e) = check_concurrent_map_nulls(ctx.vm, this_id, ctx.arg(1), None) {
+                return Some(Err(e));
+            }
             let key_id = map_key_for_receiver(ctx.vm, this_id, ctx.arg(1));
             let default_val = ctx.arg(2);
 
@@ -1611,6 +1638,9 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
         | ("java/util/EnumMap", "containsKey")
         | ("java/util/jar/Attributes", "containsKey") => {
             let this_id = ctx.this();
+            if let Err(e) = check_concurrent_map_nulls(ctx.vm, this_id, ctx.arg(1), None) {
+                return Some(Err(e));
+            }
             let key_id = map_key_for_receiver(ctx.vm, this_id, ctx.arg(1));
             if is_dex_map_receiver(ctx.vm, this_id) {
                 let contains = match dex_map_find(ctx.vm, this_id, key_id) {
@@ -1633,11 +1663,17 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
         | ("java/util/concurrent/ConcurrentSkipListMap", crate::vm::METHOD_REMOVE)
         | ("java/util/EnumMap", crate::vm::METHOD_REMOVE)
         | ("java/util/jar/Attributes", crate::vm::METHOD_REMOVE) => {
+            if ctx.args.len() > 2 {
+                return Some(map_replace_remove(ctx.vm, ctx.raw_this(), ctx.this(), "remove", ctx.arg(1), ctx.arg(2), None));
+            }
             if let Some(e) = check_modifiable(ctx) {
                 return Some(Err(e));
             }
 
             let this_id = ctx.this();
+            if let Err(e) = check_concurrent_map_nulls(ctx.vm, this_id, ctx.arg(1), None) {
+                return Some(Err(e));
+            }
             let key_id = map_key_for_receiver(ctx.vm, this_id, ctx.arg(1));
             if is_dex_map_receiver(ctx.vm, this_id) {
                 return Some(match dex_map_remove_entry(ctx.vm, this_id, key_id) {
@@ -1803,6 +1839,51 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
             Some(Ok(Some(set_id as u64)))
         }
 
+
+        ("java/util/concurrent/ConcurrentHashMap" | "java/util/concurrent/ConcurrentSkipListMap" | "java/util/concurrent/ConcurrentMap" | "java/util/HashMap" | "java/util/LinkedHashMap" | "java/util/WeakHashMap" | "java/util/IdentityHashMap" | "java/util/TreeMap" | "java/util/EnumMap" | "java/util/Hashtable" | "java/util/SortedMap" | "java/util/NavigableMap" | "java/util/AbstractMap" | "java/util/Map", "replace") =>
+        {
+            let new_val = if ctx.args.len() > 3 { Some(ctx.arg(3)) } else { None };
+            Some(map_replace_remove(ctx.vm, ctx.raw_this(), ctx.this(), "replace", ctx.arg(1), ctx.arg(2), new_val))
+        }
+
+        ("java/util/concurrent/ConcurrentHashMap", crate::vm::METHOD_REMOVE)
+        | ("java/util/concurrent/ConcurrentMap", crate::vm::METHOD_REMOVE) if ctx.args.len() > 2 => {
+            Some(map_replace_remove(ctx.vm, ctx.raw_this(), ctx.this(), "remove", ctx.arg(1), ctx.arg(2), None))
+        }
+
+        ("java/util/concurrent/ConcurrentHashMap", "mappingCount")
+        | ("java/util/concurrent/ConcurrentHashMap", "forEachKey")
+        | ("java/util/concurrent/ConcurrentHashMap", "forEachValue")
+        | ("java/util/concurrent/ConcurrentHashMap", "forEachEntry")
+        | ("java/util/concurrent/ConcurrentHashMap", "search")
+        | ("java/util/concurrent/ConcurrentHashMap", "searchKeys")
+        | ("java/util/concurrent/ConcurrentHashMap", "searchValues")
+        | ("java/util/concurrent/ConcurrentHashMap", "searchEntries")
+        | ("java/util/concurrent/ConcurrentHashMap", "reduce")
+        | ("java/util/concurrent/ConcurrentHashMap", "reduceKeys")
+        | ("java/util/concurrent/ConcurrentHashMap", "reduceValues")
+        | ("java/util/concurrent/ConcurrentHashMap", "reduceEntries") => Some(chm_bulk(ctx)),
+
+        ("java/util/concurrent/ConcurrentHashMap" | "java/util/concurrent/ConcurrentSkipListMap" | "java/util/HashMap" | "java/util/LinkedHashMap" | "java/util/WeakHashMap" | "java/util/IdentityHashMap" | "java/util/TreeMap" | "java/util/EnumMap" | "java/util/Hashtable" | "java/util/SortedMap" | "java/util/NavigableMap" | "java/util/AbstractMap" | "java/util/Map", "containsValue") =>
+        {
+            let this_id = ctx.this();
+            let needle = ctx.arg(1);
+            if let Err(e) = check_concurrent_map_nulls(ctx.vm, this_id, needle, None) {
+                return Some(Err(e));
+            }
+            let pairs: Vec<(u32, u32)> = if is_dex_map_receiver(ctx.vm, this_id) {
+                match dex_map_entries(ctx.vm, this_id) {
+                    Ok(entries) => entries,
+                    Err(e) => return Some(Err(e)),
+                }
+            } else {
+                ctx.vm.ensure_map(this_id);
+                ctx.vm.heap.map_entries(this_id)
+            };
+            let found = pairs.iter().any(|&(_, v)| objects_equal(ctx.vm, v, needle));
+            Some(ctx.ok_bool(found))
+        }
+
         // The compute family: one shared body for every Map
         // receiver identity resolution can produce. Concrete
         // computeIfAbsent also has an exact registered body that
@@ -1831,8 +1912,14 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
         | ("java/util/NavigableMap", crate::vm::METHOD_FOR_EACH)
         | ("java/util/AbstractMap", crate::vm::METHOD_FOR_EACH)
         | ("java/util/Map", crate::vm::METHOD_FOR_EACH) => {
+            if ctx.args.len() > 2 {
+                return Some(chm_bulk(ctx));
+            }
             let this_id = ctx.this();
             let consumer_id = ctx.arg(1);
+            if consumer_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
             if is_dex_map_receiver(ctx.vm, this_id) {
                 let pairs = match dex_map_entries(ctx.vm, this_id) {
                     Ok(entries) => entries,
@@ -2189,6 +2276,9 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
             };
 
             for (k, v) in pairs {
+                if let Err(e) = check_concurrent_map_nulls(ctx.vm, this_id, k, Some(v)) {
+                    return Some(Err(e));
+                }
                 let k = map_key_for_receiver(ctx.vm, this_id, k);
                 ctx.vm.map_put(this_id, k, v);
             }
@@ -5296,10 +5386,9 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
             Some(Ok(Some(set_id as u64)))
         }
 
-        ("java/util/NavigableMap", "lowerKey")
-        | ("java/util/NavigableMap", "higherKey")
-        | ("java/util/NavigableMap", "floorKey")
-        | ("java/util/NavigableMap", "ceilingKey") => {
+        (class, method)
+            if matches!(class, "java/util/NavigableMap" | "java/util/TreeMap" | "java/util/concurrent/ConcurrentSkipListMap")
+                && matches!(method, "lowerKey" | "higherKey" | "floorKey" | "ceilingKey") => {
             let this_id = ctx.this();
             let key = ctx.arg(1);
             if key == 0 {
@@ -5333,14 +5422,18 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
             Some(Ok(Some(result as u64)))
         }
 
-        ("java/util/SortedMap", "comparator") => {
+        ("java/util/SortedMap", "comparator")
+        | ("java/util/TreeMap", "comparator")
+        | ("java/util/concurrent/ConcurrentSkipListMap", "comparator") => {
             let this_id = ctx.this();
             let comp_id = field_u32(ctx.vm, this_id, crate::vm::FIELD_COMPARATOR);
 
             Some(Ok(Some(comp_id as u64)))
         }
 
-        ("java/util/NavigableMap", "descendingMap") => {
+        ("java/util/NavigableMap", "descendingMap")
+        | ("java/util/TreeMap", "descendingMap")
+        | ("java/util/concurrent/ConcurrentSkipListMap", "descendingMap") => {
             let this_id = ctx.this();
             ctx.vm.ensure_map(this_id);
             let (mut pairs, comp_id, class_name) = match (ctx.vm.heap.coll(this_id), ctx.vm.heap.get(this_id)) {
@@ -5404,9 +5497,9 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
             Some(Ok(Some(descending_id as u64)))
         }
 
-        ("java/util/SortedMap", "headMap")
-        | ("java/util/SortedMap", "tailMap")
-        | ("java/util/SortedMap", "subMap") => {
+        (class, method)
+            if matches!(class, "java/util/SortedMap" | "java/util/NavigableMap" | "java/util/TreeMap" | "java/util/concurrent/ConcurrentSkipListMap")
+                && matches!(method, "headMap" | "tailMap" | "subMap") => {
             let this_id = ctx.this();
             ctx.vm.ensure_map(this_id);
             let (pairs, comp_id, class_name) = match (ctx.vm.heap.coll(this_id), ctx.vm.heap.get(this_id)) {
@@ -7040,6 +7133,7 @@ pub(crate) fn hash_map_is_empty<'b>(vm: &mut crate::vm::Vm, identity: &'b crate:
 
 pub(crate) fn hash_map_get<'b>(vm: &mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
+    check_concurrent_map_nulls(vm, this_id, args.get(1).copied().unwrap_or(0), None)?;
     sync_descending_view(vm, this_id);
     let key_id = if (state >> 32 & 1 != 0) && identity.class != "java/util/jar/Attributes" { args.get(1).copied().unwrap_or(0) } else { map_key_for_receiver(vm, this_id, args.get(1).copied().unwrap_or(0)) };
     if !(state >> 32 & 1 != 0) && is_dex_map_receiver(vm, this_id) {
@@ -7052,6 +7146,7 @@ pub(crate) fn hash_map_get<'b>(vm: &mut crate::vm::Vm, identity: &'b crate::nati
 
 pub(crate) fn hash_map_contains_key<'b>(vm: &mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
+    check_concurrent_map_nulls(vm, this_id, args.get(1).copied().unwrap_or(0), None)?;
     sync_descending_view(vm, this_id);
     let key_id = if (state >> 32 & 1 != 0) && identity.class != "java/util/jar/Attributes" { args.get(1).copied().unwrap_or(0) } else { map_key_for_receiver(vm, this_id, args.get(1).copied().unwrap_or(0)) };
     if !(state >> 32 & 1 != 0) && is_dex_map_receiver(vm, this_id) {
@@ -7089,6 +7184,7 @@ pub(crate) fn hash_set_contains<'b>(vm: &mut crate::vm::Vm, _identity: &'b crate
 
 pub(crate) fn map_get_or_default<'b>(vm: &mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
+    check_concurrent_map_nulls(vm, this_id, args.get(1).copied().unwrap_or(0), None)?;
     sync_descending_view(vm, this_id);
     let key_id = if (state >> 32 & 1 != 0) && identity.class != "java/util/jar/Attributes" { args.get(1).copied().unwrap_or(0) } else { map_key_for_receiver(vm, this_id, args.get(1).copied().unwrap_or(0)) };
     let default_val = args.get(2).copied().unwrap_or(0);
@@ -7128,6 +7224,7 @@ pub(crate) fn map_put<'b>(vm: &mut crate::vm::Vm, identity: &'b crate::native::c
     sync_descending_view(vm, this_id);
     let key_id = if (state >> 32 & 1 != 0) && identity.class != "java/util/jar/Attributes" { args.get(1).copied().unwrap_or(0) } else { map_key_for_receiver(vm, this_id, args.get(1).copied().unwrap_or(0)) };
     let val_id = args.get(2).copied().unwrap_or(0);
+    check_concurrent_map_nulls(vm, this_id, key_id, Some(val_id))?;
     if !(state >> 32 & 1 != 0) && is_dex_map_receiver(vm, this_id) {
         let old = dex_map_get(vm, this_id, key_id)?;
         dex_map_put(vm, this_id, key_id, val_id)?;
@@ -7141,9 +7238,10 @@ pub(crate) fn map_put<'b>(vm: &mut crate::vm::Vm, identity: &'b crate::native::c
 }
 
 pub(crate) fn map_put_if_absent<'b>(vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
-    let this_id = args.first().copied().unwrap_or(0);
+    let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
     let key_id = args.get(1).copied().unwrap_or(0);
     let val_id = args.get(2).copied().unwrap_or(0);
+    check_concurrent_map_nulls(vm, this_id, key_id, Some(val_id))?;
     if let Some(e) = check_recursive_update(vm, this_id, this_id) {
         return Err(e);
     }
@@ -7332,6 +7430,185 @@ pub(crate) fn map_compute_if_absent<'b>(vm: &mut crate::vm::Vm, _identity: &'b c
     let key_id = args.get(1).copied().unwrap_or(0);
     let func_id = args.get(2).copied().unwrap_or(0);
     map_compute_family(vm, this_id, this_id, "computeIfAbsent", key_id, 0, func_id)
+}
+
+
+// Map.replace(K,V), Map.replace(K,old,new), and
+// Map.remove(K,V) for every receiver identity resolution can
+// produce. Concurrent receivers reject null key and values;
+// other maps follow the Map default and allow them. Equality of
+// the expected value is guest equals, through objects_equal.
+fn map_replace_remove(vm: &mut Vm, raw_id: u32, this_id: u32, method: &str, key_id: u32, val_id: u32, new_val: Option<u32>) -> Result<Option<u64>, String> {
+    if let Some(e) = check_recursive_update(vm, raw_id, this_id) {
+        return Err(e);
+    }
+    if is_unmodifiable(vm, raw_id) || (this_id != raw_id && is_unmodifiable(vm, this_id)) {
+        return Err("java.lang.UnsupportedOperationException".to_string());
+    }
+    check_concurrent_map_nulls(vm, this_id, key_id, None)?;
+    if method == "remove" && val_id == 0 && is_concurrent_map_receiver(vm, this_id) {
+        // Concurrent remove(K,V) with a null value is false, not
+        // a NullPointerException, in the JDK.
+        return Ok(Some(0));
+    }
+    check_concurrent_map_nulls(vm, this_id, key_id, Some(val_id))?;
+    if let Some(new_id) = new_val {
+        check_concurrent_map_nulls(vm, this_id, key_id, Some(new_id))?;
+    }
+    sync_descending_view(vm, this_id);
+    let dex_receiver = is_dex_map_receiver(vm, this_id);
+    let store_key = map_key_for_receiver(vm, this_id, key_id);
+    let existing: Option<u32> = if dex_receiver {
+        let present = invoke_instance_method_sig(vm, this_id, "containsKey", &[key_id], Some("(Ljava/lang/Object;)Z"))? != 0;
+        if present { Some(dex_map_get(vm, this_id, key_id)?) } else { None }
+    } else {
+        vm.map_get(this_id, store_key)
+    };
+    let Some(current) = existing else {
+        return Ok(Some(0));
+    };
+    if (method == "remove" || new_val.is_some()) && !objects_equal(vm, current, val_id) {
+        return Ok(Some(0));
+    }
+    if method == "remove" {
+        if dex_receiver {
+            dex_map_remove(vm, this_id, key_id)?;
+        } else {
+            vm.map_remove(this_id, store_key);
+            write_descending_view(vm, this_id);
+        }
+        return Ok(Some(1));
+    }
+    let replacement = new_val.unwrap_or(val_id);
+    if dex_receiver {
+        dex_map_put(vm, this_id, key_id, replacement)?;
+    } else {
+        vm.map_put(this_id, store_key, replacement);
+        write_descending_view(vm, this_id);
+    }
+    Ok(Some(if new_val.is_some() { 1 } else { current as u64 }))
+}
+
+fn make_map_entry(vm: &mut Vm, key_id: u32, val_id: u32) -> u32 {
+    let mut fields = crate::hash::InternalMap::default();
+    fields.insert("key".to_string(), key_id);
+    fields.insert("value".to_string(), val_id);
+    let id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: crate::vm::intern_class_name("Ljava/util/AbstractMap$SimpleEntry;"),
+        fields: fields.into(),
+    });
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(id) {
+        fields.init_entry(key_id, val_id);
+    }
+    id
+}
+
+// ConcurrentHashMap bulk operations. Guest threads are serialised
+// by the interpreter lock, so the parallelism threshold changes
+// nothing observable except validation: a null function is a
+// NullPointerException, search returns the first non-null result
+// in entry order, reduce folds transformed values and skips null
+// transforms, and an empty reduce is null. Entry order here is
+// insertion order, which the JDK does not specify either.
+fn chm_bulk(ctx: &mut NativeCall) -> Result<Option<u64>, String> {
+    let this_id = ctx.this();
+    ctx.vm.ensure_map(this_id);
+    let pairs: Vec<(u32, u32)> = ctx.vm.heap.map_entries(this_id);
+    let method = ctx.method;
+    if method == "mappingCount" {
+        return Ok(Some(pairs.len() as u64));
+    }
+    // Threshold forms carry a long at args 1 and 2, so the first
+    // function sits at arg 3. Plain forEach has it at arg 1.
+    let func_at = if method == crate::vm::METHOD_FOR_EACH && ctx.args.len() <= 2 { 1 } else { 3 };
+    let func_id = ctx.arg(func_at);
+    // Transformer forms take one more reference parameter than
+    // plain forms; the signature, not a null second argument,
+    // decides which shape this call is.
+    let ref_params = ctx.sig.map(|sig| sig.split(')').next().unwrap_or("").matches(';').count()).unwrap_or(0);
+    let has_second = method == "reduce" || ref_params >= 3 || (ctx.sig.is_none() && ctx.args.len() > func_at + 1);
+    let second_id = if has_second { ctx.arg(func_at + 1) } else { 0 };
+    if func_id == 0 || (has_second && second_id == 0) {
+        return Err("java.lang.NullPointerException".to_string());
+    }
+    let is_reduce = method.starts_with("reduce");
+    let mut reduced: Option<u32> = None;
+    for (k, v) in pairs {
+        match method {
+            crate::vm::METHOD_FOR_EACH => {
+                invoke_instance_method(ctx.vm, func_id, crate::vm::METHOD_ACCEPT, &[k, v])?;
+            }
+            "forEachKey" | "forEachValue" | "forEachEntry" => {
+                if has_second {
+                    let input = match method {
+                        "forEachKey" => k,
+                        "forEachValue" => v,
+                        _ => make_map_entry(ctx.vm, k, v),
+                    };
+                    let transformed = invoke_instance_method(ctx.vm, func_id, "apply", &[input])? as u32;
+                    if transformed != 0 {
+                        invoke_instance_method(ctx.vm, second_id, crate::vm::METHOD_ACCEPT, &[transformed])?;
+                    }
+                } else {
+                    let arg = match method {
+                        "forEachKey" => k,
+                        "forEachValue" => v,
+                        _ => make_map_entry(ctx.vm, k, v),
+                    };
+                    invoke_instance_method(ctx.vm, func_id, crate::vm::METHOD_ACCEPT, &[arg])?;
+                }
+            }
+            "search" | "searchKeys" | "searchValues" | "searchEntries" => {
+                let found = match method {
+                    "search" => invoke_instance_method(ctx.vm, func_id, "apply", &[k, v])? as u32,
+                    "searchKeys" => invoke_instance_method(ctx.vm, func_id, "apply", &[k])? as u32,
+                    "searchValues" => invoke_instance_method(ctx.vm, func_id, "apply", &[v])? as u32,
+                    _ => {
+                        let entry = make_map_entry(ctx.vm, k, v);
+                        invoke_instance_method(ctx.vm, func_id, "apply", &[entry])? as u32
+                    }
+                };
+                if found != 0 {
+                    return Ok(Some(found as u64));
+                }
+            }
+            _ => {
+                // reduce family: an optional transformer first,
+                // then the reducer folds non-null results.
+                let (transformer, reducer) = if has_second {
+                    (Some(func_id), second_id)
+                } else {
+                    (None, func_id)
+                };
+                let item = match (method, transformer) {
+                    ("reduce", Some(t)) => invoke_instance_method(ctx.vm, t, "apply", &[k, v])? as u32,
+                    ("reduceKeys", Some(t)) => invoke_instance_method(ctx.vm, t, "apply", &[k])? as u32,
+                    ("reduceValues", Some(t)) => invoke_instance_method(ctx.vm, t, "apply", &[v])? as u32,
+                    (_, Some(t)) => {
+                        let entry = make_map_entry(ctx.vm, k, v);
+                        invoke_instance_method(ctx.vm, t, "apply", &[entry])? as u32
+                    }
+                    ("reduceKeys", None) => k,
+                    ("reduceValues", None) => v,
+                    _ => make_map_entry(ctx.vm, k, v),
+                };
+                if item == 0 {
+                    continue;
+                }
+                reduced = Some(match reduced {
+                    None => item,
+                    Some(acc) => invoke_instance_method(ctx.vm, reducer, "apply", &[acc, item])? as u32,
+                });
+            }
+        }
+    }
+    if is_reduce {
+        return Ok(Some(reduced.unwrap_or(0) as u64));
+    }
+    if method.starts_with("search") {
+        return Ok(Some(0));
+    }
+    Ok(None)
 }
 
 pub(crate) fn hash_set_add<'b>(vm: &mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
@@ -7619,6 +7896,7 @@ pub(crate) fn map_remove<'b>(vm: &mut crate::vm::Vm, identity: &'b crate::native
 
     sync_descending_view(vm, this_id);
     let key_id = if (state >> 32 & 1 != 0) && identity.class != "java/util/jar/Attributes" { args.get(1).copied().unwrap_or(0) } else { map_key_for_receiver(vm, this_id, args.get(1).copied().unwrap_or(0)) };
+    check_concurrent_map_nulls(vm, this_id, key_id, None)?;
     if !(state >> 32 & 1 != 0) && is_dex_map_receiver(vm, this_id) {
         return Ok(Some(dex_map_remove_entry(vm, this_id, key_id)? as u64));
     }
