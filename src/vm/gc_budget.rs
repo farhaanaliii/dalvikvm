@@ -581,9 +581,9 @@ impl Vm {
         let mut live = 0usize;
         let mut dead = 0usize;
         let mut live_bytes = 0usize;
-        for id in 1..n {
+        for (id, &is_marked) in marked.iter().enumerate().take(n).skip(1) {
             if self.heap.objects[id].is_some() {
-                if marked[id] {
+                if is_marked {
                     live += 1;
                     live_bytes += approx_object_bytes(self.heap.objects[id].as_ref().unwrap());
                 } else {
