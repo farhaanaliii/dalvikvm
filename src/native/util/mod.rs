@@ -4304,43 +4304,14 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
         | ("java/util/TreeSet", "parallelStream")
         | ("java/util/concurrent/ConcurrentSkipListSet", "parallelStream") => {
             let this_id = ctx.this();
-            let elems = get_collection_items(ctx.vm, this_id);
-            let id = ctx
-                .vm
-                .heap
-                .alloc(DalvikObject::Native(NativeResource::Stream(elems)));
+            // The collection is read when a terminal operation
+            // pulls, not when the stream is created.
+            let data = crate::vm::StreamData { kind: 3, source: crate::vm::StreamSource::Collection(this_id), ops: Vec::new(), used: false, close_handlers: Vec::new() };
+            let id = alloc_data(ctx.vm, data);
             if ctx.method == "parallelStream" {
                 ctx.vm.parallel_streams.insert(id);
             }
             Some(Ok(Some(id as u64)))
-        }
-
-        ("java/util/stream/Stream", "onClose") | ("java/util/stream/BaseStream", "onClose") => {
-            Some(Ok(Some(ctx.this() as u64)))
-        }
-
-        ("java/util/stream/Stream", "isParallel") | ("java/util/stream/BaseStream", "isParallel") => {
-            let parallel = ctx.vm.parallel_streams.contains(&ctx.this());
-            Some(Ok(Some(if parallel { 1 } else { 0 })))
-        }
-
-        ("java/util/stream/Stream", crate::vm::METHOD_CLOSE) | ("java/util/stream/BaseStream", crate::vm::METHOD_CLOSE) => {
-            Some(ctx.ok_void())
-        }
-
-        ("java/util/stream/BaseStream", "parallel")
-        | ("java/util/stream/BaseStream", "sequential") => {
-            let this_id = ctx.this();
-            if ctx.method == "parallel" {
-                ctx.vm.parallel_streams.insert(this_id);
-            } else {
-                ctx.vm.parallel_streams.remove(&this_id);
-            }
-            Some(Ok(Some(this_id as u64)))
-        }
-
-        ("java/util/stream/Stream", "unordered") | ("java/util/stream/BaseStream", "unordered") => {
-            Some(Ok(Some(ctx.this() as u64)))
         }
 
         (c, "nextInt") | (c, "nextLong") | (c, "nextDouble")
@@ -4362,54 +4333,6 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
             }
         }
 
-        ("java/util/stream/Stream", crate::vm::METHOD_ITERATOR) | ("java/util/stream/BaseStream", crate::vm::METHOD_ITERATOR) => {
-            let this_id = ctx.this();
-            let (raw_values, iterator_class, boxed_class) = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Native(NativeResource::Stream(e))) => {
-                    (e.iter().map(|&id| id as u64).collect::<Vec<u64>>(), "Ljava/util/Iterator;", "")
-                }
-                Some(DalvikObject::Native(NativeResource::PrimStream(kind, vals))) => {
-                    let (iterator_class, boxed_class) = match kind {
-                        0 => ("Ljava/util/PrimitiveIterator$OfInt;", "Ljava/lang/Integer;"),
-                        1 => ("Ljava/util/PrimitiveIterator$OfLong;", "Ljava/lang/Long;"),
-                        _ => ("Ljava/util/PrimitiveIterator$OfDouble;", "Ljava/lang/Double;"),
-                    };
-                    (vals.clone(), iterator_class, boxed_class)
-                }
-                _ => (Vec::new(), "Ljava/util/Iterator;", ""),
-            };
-            let elems: Vec<u32> = if boxed_class.is_empty() {
-                raw_values.iter().map(|&v| v as u32).collect()
-            } else {
-                raw_values.iter().map(|&val| {
-                    let mut fields = crate::hash::InternalMap::default();
-                    fields.insert(crate::vm::FIELD_VALUE.to_string(), val as u32);
-                    fields.insert(crate::vm::FIELD_VALUE_HIGH.to_string(), (val >> 32) as u32);
-                    ctx.vm.heap.alloc(DalvikObject::Instance {
-                        class_name: crate::vm::intern_class_name(boxed_class),
-                        fields: fields.into(),
-                    })
-                }).collect()
-            };
-
-            let mut coll_fields = crate::vm::InstanceFields::default();
-            for (i, &eid) in elems.iter().enumerate() {
-                coll_fields.set_elem(i, eid);
-            }
-
-            coll_fields.set_coll_len((elems.len() as u32) as usize);
-            let coll_id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: crate::vm::intern_class_name("Ljava/util/ArrayList;"),
-                fields: coll_fields,
-            });
-
-            let id = ctx.vm.heap.alloc_with_class_id(DalvikObject::Instance {
-                class_name: crate::vm::intern_class_name(iterator_class),
-                fields: crate::vm::InstanceFields::iterator(coll_id, 0, 0, false),
-            }, crate::vm::iterator_class_id());
-            Some(Ok(Some(id as u64)))
-        }
-
         ("java/util/stream/Stream", "spliterator")
         | ("java/util/stream/BaseStream", "spliterator")
         | ("java/util/Collection", "spliterator")
@@ -4422,7 +4345,16 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
         | ("java/lang/Iterable", "spliterator") => {
             let this_id = ctx.this();
             let elems = if matches!(ctx.vm.heap.get(this_id), Some(DalvikObject::Native(NativeResource::Stream(_)))) {
-                stream_elems(ctx.vm, this_id)
+                match drain_stream(ctx.vm, this_id) {
+                    Ok((kind, vals)) => {
+                        if kind == 3 {
+                            vals.into_iter().map(|v| v as u32).collect()
+                        } else {
+                            vals.into_iter().map(|v| box_value(ctx.vm, kind, v)).collect()
+                        }
+                    }
+                    Err(e) => return Some(Err(e)),
+                }
             } else if let Some(elems) = ctx.vm.heap.coll_elems(resolve_view(ctx.vm, this_id)) {
                 elems
             } else {
@@ -5947,7 +5879,7 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
                     };
 
                     let slice = obj_ids.get(from..to).unwrap_or(&[]).to_vec();
-                    let id = ctx.vm.heap.alloc(DalvikObject::Native(NativeResource::Stream(slice)));
+                    let id = alloc_stream(ctx.vm, slice);
                     Some(Ok(Some(id as u64)))
                 }
 
@@ -5988,7 +5920,7 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
                 }
 
                 _ => {
-                    let id = ctx.vm.heap.alloc(DalvikObject::Native(NativeResource::Stream(Vec::new())));
+                    let id = alloc_stream(ctx.vm, Vec::new());
                     Some(Ok(Some(id as u64)))
                 }
             }
@@ -6577,7 +6509,7 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
 
         ("java/util/Locale", _) | ("java/util/ResourceBundle", _) | ("java/util/ResourceBundle$KeyEnumeration", _) => locale_invoke(clean, ctx),
 
-        ("java/util/Spliterator", _) | ("java/util/Spliterators", _) | ("java/util/stream/Collectors", _) | ("java/util/stream/DoubleStream", _) | ("java/util/stream/IntStream", _) | ("java/util/stream/LongStream", _) | ("java/util/stream/Stream", _) | ("java/util/stream/StreamSupport", _) => stream_invoke(clean, ctx),
+        ("java/util/Spliterator", _) | ("java/util/Spliterators", _) | ("java/util/IntSummaryStatistics", _) | ("java/util/LongSummaryStatistics", _) | ("java/util/DoubleSummaryStatistics", _) | ("java/util/stream/BaseStream", _) | ("java/util/stream/Collectors", _) | ("java/util/stream/DoubleStream", _) | ("java/util/stream/DoubleStream$Builder", _) | ("java/util/stream/IntStream", _) | ("java/util/stream/IntStream$Builder", _) | ("java/util/stream/LongStream", _) | ("java/util/stream/LongStream$Builder", _) | ("java/util/stream/Stream", _) | ("java/util/stream/Stream$Builder", _) | ("java/util/stream/StreamSupport", _) => stream_invoke(clean, ctx),
 
         _ => None,
     }

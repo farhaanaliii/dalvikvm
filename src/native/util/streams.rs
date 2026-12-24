@@ -1,9 +1,17 @@
 use super::*;
-pub(super) fn stream_elems(vm: &Vm, id: u32) -> Vec<u32> {
-    match vm.heap.get(id) {
-        Some(DalvikObject::Native(NativeResource::Stream(e))) => e.clone(),
-        _ => Vec::new(),
-    }
+use crate::vm::{StreamData, StreamOp, StreamSource};
+
+pub(super) const KIND_OBJECT: u8 = 3;
+pub(super) const STREAM_USED: &str = "java.lang.IllegalStateException:stream has already been operated upon or closed";
+
+pub(super) fn alloc_data(vm: &mut Vm, data: StreamData) -> u32 {
+    vm.heap.alloc(DalvikObject::Native(NativeResource::Stream(data)))
+}
+pub(super) fn alloc_stream(vm: &mut Vm, elems: Vec<u32>) -> u32 {
+    alloc_data(vm, StreamData::objects(elems))
+}
+pub(super) fn alloc_prim(vm: &mut Vm, kind: u8, vals: Vec<u64>) -> u32 {
+    alloc_data(vm, StreamData::elems(kind, vals))
 }
 pub(super) fn prim_kind(clean: &str) -> Option<u8> {
     match clean {
@@ -13,21 +21,8 @@ pub(super) fn prim_kind(clean: &str) -> Option<u8> {
         _ => None,
     }
 }
-// Primitive stream storage is one Vec<u64> plus a kind tag: 0 int
-// (zero-extended u32 bits), 1 long, 2 double (f64 bits). A receiver
-// of the wrong kind, a non-stream receiver, or null reads as empty,
-// exactly as a mismatched storage variant did before.
-pub(super) fn prim_vals(vm: &Vm, id: u32, kind: u8) -> Vec<u64> {
-    match vm.heap.get(id) {
-        Some(DalvikObject::Native(NativeResource::PrimStream(k, v))) if *k == kind => v.clone(),
-        _ => Vec::new(),
-    }
-}
-pub(super) fn alloc_stream(vm: &mut Vm, elems: Vec<u32>) -> u32 {
-    vm.heap.alloc(DalvikObject::Native(NativeResource::Stream(elems)))
-}
-pub(super) fn alloc_prim(vm: &mut Vm, kind: u8, vals: Vec<u64>) -> u32 {
-    vm.heap.alloc(DalvikObject::Native(NativeResource::PrimStream(kind, vals)))
+pub(super) fn stream_kind(clean: &str) -> Option<u8> {
+    if clean == "java/util/stream/Stream" { Some(KIND_OBJECT) } else { prim_kind(clean) }
 }
 
 pub(super) fn prim_apply(kind: u8) -> &'static str {
@@ -42,10 +37,10 @@ pub(super) fn prim_mask(kind: u8, v: u64) -> u64 {
     if kind == 0 { v as u32 as u64 } else { v }
 }
 
-// Callback argument arity is exact: int callbacks take one word,
-// long and double callbacks take two words, low first.
-pub(super) fn prim_call(vm: &mut Vm, func_id: u32, name: &str, kind: u8, v: u64) -> Result<u64, String> {
-    if kind == 0 {
+// Callback argument arity is exact: object and int callbacks take
+// one word, long and double callbacks take two words, low first.
+pub(super) fn call_value(vm: &mut Vm, func_id: u32, name: &str, kind: u8, v: u64) -> Result<u64, String> {
+    if kind == 0 || kind == KIND_OBJECT {
         invoke_instance_method(vm, func_id, name, &[v as u32])
     } else {
         invoke_instance_method(vm, func_id, name, &[v as u32, (v >> 32) as u32])
@@ -66,6 +61,427 @@ pub(super) fn make_prim_optional(vm: &mut Vm, kind: u8, val: Option<u64>) -> u32
         1 => make_optional_long(vm, val.map(|v| v as i64)),
         _ => make_optional_double(vm, val.map(f64::from_bits)),
     }
+}
+
+pub(super) fn box_value(vm: &mut Vm, kind: u8, v: u64) -> u32 {
+    let class = match kind {
+        0 => "Ljava/lang/Integer;",
+        1 => "Ljava/lang/Long;",
+        _ => "Ljava/lang/Double;",
+    };
+    let mut fields = crate::hash::InternalMap::default();
+    fields.insert(crate::vm::FIELD_VALUE.to_string(), v as u32);
+    if kind != 0 {
+        fields.insert(crate::vm::FIELD_VALUE_HIGH.to_string(), (v >> 32) as u32);
+    }
+    vm.heap.alloc(DalvikObject::Instance { class_name: crate::vm::intern_class_name(class), fields: fields.into() })
+}
+
+// Map with function id 0 is a built-in conversion: boxed, or a
+// primitive widening (asLongStream, asDoubleStream). A null mapper
+// from guest code is rejected before the op is appended, so 0 is
+// unambiguous here.
+fn convert_value(vm: &mut Vm, v: u64, from: u8, to: u8) -> u64 {
+    if to == KIND_OBJECT {
+        return box_value(vm, from, v) as u64;
+    }
+    match (from, to) {
+        (0, 1) => v as u32 as i32 as i64 as u64,
+        (0, 2) => (v as u32 as i32 as f64).to_bits(),
+        (1, 2) => (v as i64 as f64).to_bits(),
+        _ => v,
+    }
+}
+
+fn data_of(vm: &Vm, id: u32) -> Option<StreamData> {
+    match vm.heap.get(id) {
+        Some(DalvikObject::Native(NativeResource::Stream(data))) => Some(data.clone()),
+        _ => None,
+    }
+}
+
+// Clone the pipeline and mark the stream operated upon. Every
+// intermediate and terminal operation goes through here, which is
+// what makes reuse throw instead of silently re-running.
+fn mark_used(vm: &mut Vm, id: u32) -> Result<StreamData, String> {
+    match vm.heap.get_mut(id) {
+        Some(DalvikObject::Native(NativeResource::Stream(data))) => {
+            if data.used {
+                return Err(STREAM_USED.to_string());
+            }
+            data.used = true;
+            Ok(data.clone())
+        }
+        _ => Ok(StreamData::objects(Vec::new())),
+    }
+}
+
+fn intermediate(ctx: &mut NativeCall, op: StreamOp, new_kind: u8) -> Result<u64, String> {
+    let this_id = ctx.this();
+    let mut data = mark_used(ctx.vm, this_id)?;
+    data.kind = new_kind;
+    data.ops.push(op);
+    let id = alloc_data(ctx.vm, data);
+    if ctx.vm.parallel_streams.contains(&this_id) {
+        ctx.vm.parallel_streams.insert(id);
+    }
+    Ok(id as u64)
+}
+
+// Exact size when the JDK can know it without traversing: a sized
+// source through size-preserving ops. count() uses this and skips
+// intermediate side effects, matching the JDK.
+fn known_size(vm: &mut Vm, data: &StreamData, depth: u32) -> Option<u64> {
+    if depth > 16 {
+        return None;
+    }
+    let mut size = match &data.source {
+        StreamSource::Elems(elems) => Some(elems.len() as u64),
+        StreamSource::Collection(id) => {
+            let resolved = resolve_view(vm, *id);
+            vm.heap.coll_elems(resolved).map(|elems| elems.len() as u64)
+        }
+        StreamSource::Range(start, end, inclusive) => {
+            let span = if *inclusive { end.wrapping_sub(*start).wrapping_add(1) } else { end.wrapping_sub(*start) };
+            Some(if span <= 0 { 0 } else { span as u64 })
+        }
+        StreamSource::Concat(a, b) => {
+            let left = data_of(vm, *a).and_then(|d| known_size(vm, &d, depth + 1))?;
+            let right = data_of(vm, *b).and_then(|d| known_size(vm, &d, depth + 1))?;
+            Some(left + right)
+        }
+        _ => None,
+    }?;
+    for op in &data.ops {
+        match op {
+            StreamOp::Map(..) | StreamOp::Peek(..) | StreamOp::Sorted(..) => {}
+            StreamOp::Limit(n) => size = size.min(*n),
+            StreamOp::Skip(n) => size = size.saturating_sub(*n),
+            _ => return None,
+        }
+    }
+    Some(size)
+}
+
+enum SourcePull {
+    Elems(std::vec::IntoIter<u64>),
+    Iterate { cur: Option<u64>, next_fn: u32, pred: u32, kind: u8, started: bool },
+    Generate(u32, u8),
+    Range { cur: i64, end: i64, inclusive: bool, kind: u8 },
+    Concat(Box<Pull>, Option<u32>),
+}
+
+struct Stage {
+    op: StreamOp,
+    up: Pull,
+    seen: Vec<u64>,
+    buffer: Option<std::vec::IntoIter<u64>>,
+    inner: Option<Box<Pull>>,
+    remaining: u64,
+    done: bool,
+}
+
+enum Pull {
+    Source(SourcePull),
+    Stage(Box<Stage>),
+}
+
+impl Pull {
+    fn next(&mut self, vm: &mut Vm) -> Result<Option<u64>, String> {
+        match self {
+            Pull::Source(source) => source.next(vm),
+            Pull::Stage(stage) => stage.next(vm),
+        }
+    }
+}
+
+impl SourcePull {
+    fn next(&mut self, vm: &mut Vm) -> Result<Option<u64>, String> {
+        match self {
+            SourcePull::Elems(iter) => Ok(iter.next()),
+            SourcePull::Generate(supplier, kind) => {
+                let name = match kind {
+                    0 => "getAsInt",
+                    1 => "getAsLong",
+                    2 => "getAsDouble",
+                    _ => crate::vm::METHOD_GET,
+                };
+                let v = invoke_instance_method(vm, *supplier, name, &[])?;
+                Ok(Some(prim_mask(*kind, v)))
+            }
+            SourcePull::Iterate { cur, next_fn, pred, kind, started } => {
+                let value = if !*started {
+                    *started = true;
+                    match *cur {
+                        Some(seed) => seed,
+                        None => return Ok(None),
+                    }
+                } else {
+                    let prev = match *cur {
+                        Some(v) => v,
+                        None => return Ok(None),
+                    };
+                    let name = if *kind == KIND_OBJECT { "apply" } else { prim_apply(*kind) };
+                    prim_mask(*kind, call_value(vm, *next_fn, name, *kind, prev)?)
+                };
+                if *pred != 0 && call_value(vm, *pred, "test", *kind, value)? == 0 {
+                    *cur = None;
+                    return Ok(None);
+                }
+                *cur = Some(value);
+                Ok(Some(value))
+            }
+            SourcePull::Range { cur, end, inclusive, kind } => {
+                if if *inclusive { *cur > *end } else { *cur >= *end } {
+                    return Ok(None);
+                }
+                let value = prim_mask(*kind, *cur as u64);
+                if *inclusive && *cur == *end {
+                    *inclusive = false;
+                } else {
+                    *cur = cur.wrapping_add(1);
+                }
+                Ok(Some(value))
+            }
+            SourcePull::Concat(left, right_id) => {
+                if let Some(v) = left.next(vm)? {
+                    return Ok(Some(v));
+                }
+                match right_id.take() {
+                    Some(id) => {
+                        // Both sides were marked used when concat
+                        // linked them; open the right side only
+                        // once the left is exhausted.
+                        let data = data_of(vm, id).unwrap_or_else(|| StreamData::objects(Vec::new()));
+                        *self = SourcePull::Concat(Box::new(pull_from_data(vm, data)?), None);
+                        self.next(vm)
+                    }
+                    None => Ok(None),
+                }
+            }
+        }
+    }
+}
+
+impl Stage {
+    fn next(&mut self, vm: &mut Vm) -> Result<Option<u64>, String> {
+        match self.op.clone() {
+            StreamOp::Filter(f, kind) | StreamOp::TakeWhile(f, kind) => {
+                if self.done {
+                    return Ok(None);
+                }
+                loop {
+                    let Some(v) = self.up.next(vm)? else { return Ok(None) };
+                    if call_value(vm, f, "test", kind, v)? != 0 {
+                        return Ok(Some(v));
+                    }
+                    if matches!(self.op, StreamOp::TakeWhile(..)) {
+                        self.done = true;
+                        return Ok(None);
+                    }
+                }
+            }
+            StreamOp::DropWhile(f, kind) => loop {
+                let Some(v) = self.up.next(vm)? else { return Ok(None) };
+                if self.done || call_value(vm, f, "test", kind, v)? == 0 {
+                    self.done = true;
+                    return Ok(Some(v));
+                }
+            },
+            StreamOp::Map(f, from, to) => {
+                let Some(v) = self.up.next(vm)? else { return Ok(None) };
+                if f == 0 {
+                    return Ok(Some(convert_value(vm, v, from, to)));
+                }
+                let name = if to == KIND_OBJECT { "apply" } else { prim_apply(to) };
+                Ok(Some(prim_mask(to, call_value(vm, f, name, from, v)?)))
+            }
+            StreamOp::Peek(f, kind) => {
+                let Some(v) = self.up.next(vm)? else { return Ok(None) };
+                call_value(vm, f, crate::vm::METHOD_ACCEPT, kind, v)?;
+                Ok(Some(v))
+            }
+            StreamOp::FlatMap(f, from, _to) => loop {
+                if let Some(inner) = &mut self.inner {
+                    if let Some(v) = inner.next(vm)? {
+                        return Ok(Some(v));
+                    }
+                    self.inner = None;
+                }
+                let Some(v) = self.up.next(vm)? else { return Ok(None) };
+                let inner_id = call_value(vm, f, "apply", from, v)? as u32;
+                // A null stream from the mapper is an empty stream.
+                if inner_id != 0 {
+                    self.inner = Some(Box::new(open_pull(vm, inner_id)?));
+                }
+            },
+            StreamOp::Distinct(kind) => loop {
+                let Some(v) = self.up.next(vm)? else { return Ok(None) };
+                let duplicate = if kind == KIND_OBJECT {
+                    self.seen.iter().any(|&kept| stream_key_equal(vm, kept as u32, v as u32))
+                } else {
+                    let key = if kind == 2 { double_canonical_bits(f64::from_bits(v)) } else { v };
+                    self.seen.contains(&key)
+                };
+                if !duplicate {
+                    let key = if kind == 2 { double_canonical_bits(f64::from_bits(v)) } else { v };
+                    self.seen.push(key);
+                    return Ok(Some(v));
+                }
+            },
+            StreamOp::Sorted(comp, kind) => {
+                if self.buffer.is_none() {
+                    let mut vals = Vec::new();
+                    while let Some(v) = self.up.next(vm)? {
+                        vals.push(v);
+                    }
+                    sort_values(vm, comp, kind, &mut vals)?;
+                    self.buffer = Some(vals.into_iter());
+                }
+                Ok(self.buffer.as_mut().and_then(|iter| iter.next()))
+            }
+            StreamOp::Limit(_) => {
+                if self.remaining == 0 {
+                    return Ok(None);
+                }
+                let v = self.up.next(vm)?;
+                if v.is_some() {
+                    self.remaining -= 1;
+                } else {
+                    self.remaining = 0;
+                }
+                Ok(v)
+            }
+            StreamOp::Skip(_) => {
+                while self.remaining > 0 {
+                    self.remaining -= 1;
+                    if self.up.next(vm)?.is_none() {
+                        return Ok(None);
+                    }
+                }
+                self.up.next(vm)
+            }
+        }
+    }
+}
+
+fn sort_values(vm: &mut Vm, comp: u32, kind: u8, vals: &mut [u64]) -> Result<(), String> {
+    match kind {
+        0 => vals.sort_by_key(|v| *v as u32 as i32),
+        1 => vals.sort_by_key(|v| *v as i64),
+        2 => vals.sort_by(|a, b| f64::from_bits(*a).total_cmp(&f64::from_bits(*b))),
+        _ => {
+            // Stable insertion sort, as before, so comparator
+            // exceptions propagate instead of being swallowed.
+            for i in 1..vals.len() {
+                let mut j = i;
+                while j > 0 {
+                    let (a, b) = (vals[j - 1] as u32, vals[j] as u32);
+                    let cmp = if comp != 0 {
+                        (invoke_instance_method(vm, comp, "compare", &[a, b])? as i32).cmp(&0)
+                    } else if a == b {
+                        std::cmp::Ordering::Equal
+                    } else if let (Some(sa), Some(sb)) = (vm.heap.get_string(a), vm.heap.get_string(b)) {
+                        sa.cmp(sb)
+                    } else {
+                        (invoke_instance_method(vm, a, crate::vm::METHOD_COMPARE_TO, &[b])? as i32).cmp(&0)
+                    };
+                    if cmp == std::cmp::Ordering::Greater {
+                        vals.swap(j - 1, j);
+                        j -= 1;
+                    } else {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn pull_from_data(vm: &mut Vm, data: StreamData) -> Result<Pull, String> {
+    let kind = data.kind;
+    let source = match data.source {
+        StreamSource::Elems(elems) => SourcePull::Elems(elems.into_iter()),
+        StreamSource::Collection(id) => {
+            let items = get_collection_items(vm, id);
+            SourcePull::Elems(items.into_iter().map(|id| id as u64).collect::<Vec<_>>().into_iter())
+        }
+        StreamSource::Spliterator(id) => {
+            let items = collect_spliterator(vm, id)?;
+            SourcePull::Elems(items.into_iter().map(|id| id as u64).collect::<Vec<_>>().into_iter())
+        }
+        StreamSource::SpliteratorSupplier(supplier) => {
+            let spliterator_id = invoke_instance_method(vm, supplier, crate::vm::METHOD_GET, &[])? as u32;
+            let items = collect_spliterator(vm, spliterator_id)?;
+            SourcePull::Elems(items.into_iter().map(|id| id as u64).collect::<Vec<_>>().into_iter())
+        }
+        StreamSource::Range(start, end, inclusive) => SourcePull::Range { cur: start, end, inclusive, kind },
+        StreamSource::Iterate { seed, next_fn, pred } => SourcePull::Iterate { cur: Some(seed), next_fn, pred, kind, started: false },
+        StreamSource::Generate(supplier) => SourcePull::Generate(supplier, kind),
+        StreamSource::Concat(a, b) => {
+            let left_data = data_of(vm, a).unwrap_or_else(|| StreamData::objects(Vec::new()));
+            SourcePull::Concat(Box::new(pull_from_data(vm, left_data)?), Some(b))
+        }
+    };
+    let mut pull = Pull::Source(source);
+    for op in data.ops {
+        let remaining = match op {
+            StreamOp::Limit(n) | StreamOp::Skip(n) => n,
+            _ => 0,
+        };
+        pull = Pull::Stage(Box::new(Stage { op, up: pull, seen: Vec::new(), buffer: None, inner: None, remaining, done: false }));
+    }
+    Ok(pull)
+}
+
+fn open_pull(vm: &mut Vm, id: u32) -> Result<Pull, String> {
+    let data = mark_used(vm, id)?;
+    pull_from_data(vm, data)
+}
+
+// Run a terminal operation with the stream pinned as a GC root, so
+// pipeline elements and functions stay alive across callbacks.
+fn run_terminal<T>(vm: &mut Vm, id: u32, body: impl FnOnce(&mut Vm, &mut Pull) -> Result<T, String>) -> Result<T, String> {
+    vm.pin_root(id);
+    let result = open_pull(vm, id).and_then(|mut pull| body(vm, &mut pull));
+    vm.unpin_root(id);
+    result
+}
+
+pub(super) fn drain_stream(vm: &mut Vm, id: u32) -> Result<(u8, Vec<u64>), String> {
+    let kind = data_of(vm, id).map(|data| data.kind).unwrap_or(KIND_OBJECT);
+    let vals = run_terminal(vm, id, |vm, pull| {
+        let mut vals = Vec::new();
+        while let Some(v) = pull.next(vm)? {
+            vals.push(v);
+        }
+        Ok(vals)
+    })?;
+    Ok((kind, vals))
+}
+
+pub(super) fn make_stream_iterator(vm: &mut Vm, kind: u8, vals: Vec<u64>) -> u32 {
+    let (iterator_class, elems): (&str, Vec<u32>) = if kind == KIND_OBJECT {
+        ("Ljava/util/Iterator;", vals.into_iter().map(|v| v as u32).collect())
+    } else {
+        let class = match kind {
+            0 => "Ljava/util/PrimitiveIterator$OfInt;",
+            1 => "Ljava/util/PrimitiveIterator$OfLong;",
+            _ => "Ljava/util/PrimitiveIterator$OfDouble;",
+        };
+        (class, vals.into_iter().map(|v| box_value(vm, kind, v)).collect())
+    };
+    let mut coll_fields = crate::vm::InstanceFields::default();
+    for (i, &eid) in elems.iter().enumerate() {
+        coll_fields.set_elem(i, eid);
+    }
+    coll_fields.set_coll_len(elems.len());
+    let coll_id = vm.heap.alloc(DalvikObject::Instance { class_name: crate::vm::intern_class_name("Ljava/util/ArrayList;"), fields: coll_fields });
+    vm.heap.alloc_with_class_id(
+        DalvikObject::Instance { class_name: crate::vm::intern_class_name(iterator_class), fields: crate::vm::InstanceFields::iterator(coll_id, 0, 0, false) },
+        crate::vm::iterator_class_id(),
+    )
 }
 
 pub(super) const SPLITERATOR_ORDERED: u32 = 0x10;
@@ -394,219 +810,23 @@ pub(super) fn apply_collector(vm: &mut Vm, collector_id: u32, elems: &[u32]) -> 
 #[cold]
 #[inline(never)]
 pub(super) fn stream_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
+    // Spliterator and its factory keep their own arms.
     match (clean, ctx.method) {
-        ("java/util/stream/Stream", "filter") => {
-            let this_id = ctx.this();
-            let pred_id = ctx.arg(1);
-            let elems = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Native(NativeResource::Stream(e))) => e.clone(),
-                _ => Vec::new(),
-            };
-
-            let mut filtered = Vec::new();
-            for eid in elems {
-                let res = match invoke_instance_method(ctx.vm, pred_id, "test", &[eid]) {
-                    Ok(r) => r,
-                    Err(e) => return Some(Err(e)),
-                };
-
-                if res != 0 {
-                    filtered.push(eid);
-                }
-            }
-
-            let id = ctx
-                .vm
-                .heap
-                .alloc(DalvikObject::Native(NativeResource::Stream(filtered)));
-            Some(Ok(Some(id as u64)))
-        }
-
-        ("java/util/stream/Stream", "map") => {
-            let this_id = ctx.this();
-            let func_id = ctx.arg(1);
-            let elems = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Native(NativeResource::Stream(e))) => e.clone(),
-                _ => Vec::new(),
-            };
-
-            let mut mapped = Vec::with_capacity(elems.len());
-            for eid in elems {
-                let res = match invoke_instance_method(ctx.vm, func_id, "apply", &[eid]) {
-                    Ok(r) => r,
-                    Err(e) => return Some(Err(e)),
-                };
-
-                mapped.push(res as u32);
-            }
-
-            let id = ctx
-                .vm
-                .heap
-                .alloc(DalvikObject::Native(NativeResource::Stream(mapped)));
-            Some(Ok(Some(id as u64)))
-        }
-
-        ("java/util/stream/Stream", "flatMap") => {
-            let func_id = ctx.arg(1);
-            if func_id == 0 {
-                return Some(Err("java.lang.NullPointerException".to_string()));
-            }
-
-            let elems = stream_elems(ctx.vm, ctx.this());
-            let mut flattened = Vec::new();
-            for eid in elems {
-                let inner = match invoke_instance_method(ctx.vm, func_id, "apply", &[eid]) {
-                    Ok(r) => r as u32,
-                    Err(e) => return Some(Err(e)),
-                };
-
-                // A null stream from the mapper is an empty stream.
-                if inner != 0 {
-                    flattened.extend(stream_elems(ctx.vm, inner));
-                }
-            }
-
-            let id = alloc_stream(ctx.vm, flattened);
-            Some(Ok(Some(id as u64)))
-        }
-
-        ("java/util/stream/Stream", "mapToLong") => {
-            let this_id = ctx.this();
-            let func_id = ctx.arg(1);
-            let elems = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Native(NativeResource::Stream(e))) => e.clone(),
-                _ => Vec::new(),
-            };
-
-            let mut mapped = Vec::with_capacity(elems.len());
-            for eid in elems {
-                let res = match invoke_instance_method(ctx.vm, func_id, "applyAsLong", &[eid]) {
-                    Ok(r) => r,
-                    Err(e) => return Some(Err(e)),
-                };
-
-                mapped.push(res);
-            }
-
-            let id = alloc_prim(ctx.vm, 1, mapped);
-            Some(Ok(Some(id as u64)))
-        }
-
-        ("java/util/stream/Stream", "mapToInt") => {
-            let this_id = ctx.this();
-            let func_id = ctx.arg(1);
-            let elems = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Native(NativeResource::Stream(e))) => e.clone(),
-                _ => Vec::new(),
-            };
-
-            let mut mapped = Vec::with_capacity(elems.len());
-            for eid in elems {
-                let res = match invoke_instance_method(ctx.vm, func_id, "applyAsInt", &[eid]) {
-                    Ok(r) => r,
-                    Err(e) => return Some(Err(e)),
-                };
-
-                mapped.push(res as u32 as u64);
-            }
-
-            let id = alloc_prim(ctx.vm, 0, mapped);
-            Some(Ok(Some(id as u64)))
-        }
-
-        ("java/util/stream/Stream", "anyMatch") => {
-            let this_id = ctx.this();
-            let pred_id = ctx.arg(1);
-            let elems = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Native(NativeResource::Stream(e))) => e.clone(),
-                _ => Vec::new(),
-            };
-
-            for eid in elems {
-                let res = match invoke_instance_method(ctx.vm, pred_id, "test", &[eid]) {
-                    Ok(r) => r,
-                    Err(e) => return Some(Err(e)),
-                };
-
-                if res != 0 {
-                    return Some(Ok(Some(1)));
-                }
-            }
-
-            Some(Ok(Some(0)))
-        }
-
-        ("java/util/stream/Stream", crate::vm::METHOD_FOR_EACH) | ("java/util/stream/Stream", "forEachOrdered") => {
-            let this_id = ctx.this();
-            let consumer_id = ctx.arg(1);
-            let elems = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Native(NativeResource::Stream(e))) => e.clone(),
-                _ => Vec::new(),
-            };
-
-            for eid in elems {
-                if let Err(e) = invoke_instance_method(ctx.vm, consumer_id, crate::vm::METHOD_ACCEPT, &[eid]) {
-                    return Some(Err(e));
-                }
-            }
-
-            Some(ctx.ok_void())
-        }
-
-        ("java/util/stream/Stream", "count") => {
-            let this_id = ctx.this();
-            let len = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Native(NativeResource::Stream(e))) => e.len() as u64,
-                _ => 0,
-            };
-
-            Some(Ok(Some(len)))
-        }
-
-        ("java/util/stream/Stream", "sorted") => {
-            let this_id = ctx.this();
-            let mut elems = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Native(NativeResource::Stream(e))) => e.clone(),
-                _ => Vec::new(),
-            };
-
-            let comp_id = if ctx.args.len() > 1 { ctx.arg(1) } else { 0 };
-            for i in 1..elems.len() {
-                let mut j = i;
-                while j > 0 {
-                    let cmp = compare_objects(ctx.vm, comp_id, elems[j - 1], elems[j]);
-                    if cmp == std::cmp::Ordering::Greater {
-                        elems.swap(j - 1, j);
-                        j -= 1;
-                    } else {
-                        break;
-                    }
-                }
-            }
-
-            let id = ctx.vm.heap.alloc(DalvikObject::Native(NativeResource::Stream(elems)));
-            Some(Ok(Some(id as u64)))
-        }
-
         ("java/util/Spliterator", "characteristics") => {
             let (_, _, characteristics) = spliterator_parts(ctx.vm, ctx.this());
-            Some(Ok(Some(characteristics as u64)))
+            return Some(Ok(Some(characteristics as u64)));
         }
-
         ("java/util/Spliterator", "hasCharacteristics") => {
             let (_, _, characteristics) = spliterator_parts(ctx.vm, ctx.this());
-            Some(Ok(Some(if characteristics & ctx.arg(1) == ctx.arg(1) { 1 } else { 0 })))
+            return Some(Ok(Some(if characteristics & ctx.arg(1) == ctx.arg(1) { 1 } else { 0 })));
         }
-
         ("java/util/Spliterator", "estimateSize") | ("java/util/Spliterator", "getExactSizeIfKnown") => {
             let (elems, cursor, characteristics) = spliterator_parts(ctx.vm, ctx.this());
             if ctx.method == "getExactSizeIfKnown" && characteristics & SPLITERATOR_SIZED == 0 {
                 return Some(Ok(Some(u64::MAX)));
             }
-            Some(Ok(Some(elems.len().saturating_sub(cursor as usize) as u64)))
+            return Some(Ok(Some(elems.len().saturating_sub(cursor as usize) as u64)));
         }
-
         ("java/util/Spliterator", "tryAdvance") => {
             let this_id = ctx.this();
             let consumer_id = ctx.arg(1);
@@ -624,12 +844,11 @@ pub(super) fn stream_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Result<
             let accepted = invoke_instance_method(ctx.vm, consumer_id, crate::vm::METHOD_ACCEPT, &[item]);
             ctx.vm.unpin_root(item);
             ctx.vm.unpin_root(this_id);
-            Some(match accepted {
+            return Some(match accepted {
                 Ok(_) => Ok(Some(1)),
                 Err(e) => Err(e),
-            })
+            });
         }
-
         ("java/util/Spliterator", "forEachRemaining") => {
             let this_id = ctx.this();
             let consumer_id = ctx.arg(1);
@@ -651,12 +870,11 @@ pub(super) fn stream_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Result<
                 }
             }
             ctx.vm.unpin_to(checkpoint);
-            Some(match result {
+            return Some(match result {
                 Ok(()) => ctx.ok_void(),
                 Err(e) => Err(e),
-            })
+            });
         }
-
         ("java/util/Spliterator", "trySplit") => {
             let this_id = ctx.this();
             let (elems, cursor, characteristics) = spliterator_parts(ctx.vm, this_id);
@@ -667,804 +885,822 @@ pub(super) fn stream_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Result<
             let split = cursor as usize + remaining / 2;
             spliterator_set_cursor(ctx.vm, this_id, split as u32);
             let id = alloc_spliterator(ctx.vm, elems[cursor as usize..split].to_vec(), characteristics);
-            Some(Ok(Some(id as u64)))
+            return Some(Ok(Some(id as u64)));
         }
-
-        ("java/util/Spliterator", "getComparator") => Some(Ok(Some(0))),
-
-        ("java/util/stream/StreamSupport", "stream") => {
-            let spliterator_id = ctx.arg(0);
-            // Supplier overload: stream(Supplier, characteristics, parallel)
-            let spliterator_id = if ctx.sig.is_some_and(|sig| sig.starts_with("(Ljava/util/function/Supplier;")) {
-                match invoke_instance_method(ctx.vm, spliterator_id, crate::vm::METHOD_GET, &[]) {
-                    Ok(id) => id as u32,
-                    Err(e) => return Some(Err(e)),
-                }
-            } else {
-                spliterator_id
-            };
-            match collect_spliterator(ctx.vm, spliterator_id) {
-                Ok(elems) => {
-                    let id = alloc_stream(ctx.vm, elems);
-                    Some(Ok(Some(id as u64)))
-                }
-                Err(e) => Some(Err(e)),
-            }
-        }
-
+        ("java/util/Spliterator", "getComparator") => return Some(Ok(Some(0))),
         ("java/util/Spliterators", crate::vm::METHOD_ITERATOR) => {
-            match collect_spliterator(ctx.vm, ctx.arg(0)) {
-                Ok(elems) => {
-                    let mut coll_fields = crate::vm::InstanceFields::default();
-                    for (i, &eid) in elems.iter().enumerate() {
-                        coll_fields.set_elem(i, eid);
-                    }
-                    coll_fields.set_coll_len(elems.len());
-                    let coll_id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                        class_name: crate::vm::intern_class_name("Ljava/util/ArrayList;"),
-                        fields: coll_fields,
-                    });
-                    let id = ctx.vm.heap.alloc_with_class_id(DalvikObject::Instance {
-                        class_name: crate::vm::intern_class_name("Ljava/util/Iterator;"),
-                        fields: crate::vm::InstanceFields::iterator(coll_id, 0, 0, false),
-                    }, crate::vm::iterator_class_id());
-                    Some(Ok(Some(id as u64)))
-                }
-                Err(e) => Some(Err(e)),
-            }
+            return Some(match collect_spliterator(ctx.vm, ctx.arg(0)) {
+                Ok(elems) => Ok(Some(make_stream_iterator(ctx.vm, KIND_OBJECT, elems.into_iter().map(|id| id as u64).collect()) as u64)),
+                Err(e) => Err(e),
+            });
         }
-
         ("java/util/Spliterators", "emptySpliterator") => {
             let id = alloc_spliterator(ctx.vm, Vec::new(), SPLITERATOR_SIZED | SPLITERATOR_SUBSIZED);
-            Some(Ok(Some(id as u64)))
+            return Some(Ok(Some(id as u64)));
         }
+        _ => {}
+    }
 
-        ("java/util/stream/Stream", "of") => {
-            let elems = if ctx.sig.unwrap_or("").starts_with("([") {
-                object_array_elems(ctx.vm, ctx.arg(0))
-            } else {
-                let single = ctx.arg(0);
-                if single == 0 {
-                    return Some(Err("java.lang.NullPointerException".to_string()));
+    if clean == "java/util/stream/Collectors" {
+        return collectors_invoke(ctx);
+    }
+    if clean == "java/util/stream/StreamSupport" {
+        return stream_support_invoke(ctx);
+    }
+    if let Some(builder_kind) = builder_kind(clean) {
+        return builder_invoke(builder_kind, ctx);
+    }
+    if let Some(stats_kind) = summary_kind(clean) {
+        return summary_invoke(stats_kind, ctx);
+    }
+
+    // BaseStream operations apply to whichever kind the receiver is.
+    let kind = if clean == "java/util/stream/BaseStream" {
+        data_of(ctx.vm, ctx.this()).map(|data| data.kind).unwrap_or(KIND_OBJECT)
+    } else {
+        match stream_kind(clean) {
+            Some(kind) => kind,
+            None => return None,
+        }
+    };
+    let this_id = ctx.this();
+    let sig = ctx.sig.unwrap_or("");
+
+    match ctx.method {
+        // Factories. Static calls carry the first argument in slot 0.
+        "of" => {
+            let vals: Vec<u64> = if sig.starts_with("([") {
+                match kind {
+                    0 => int_array_vals(ctx.vm, ctx.arg(0)).into_iter().map(|v| v as u64).collect(),
+                    1 => long_array_vals(ctx.vm, ctx.arg(0)),
+                    2 => double_array_vals(ctx.vm, ctx.arg(0)),
+                    _ => object_array_elems(ctx.vm, ctx.arg(0)).into_iter().map(|id| id as u64).collect(),
                 }
-
-                vec![single]
+            } else if kind == 1 || kind == 2 {
+                vec![ctx.arg_u64(0)]
+            } else {
+                vec![ctx.arg(0) as u64]
             };
-
-            let id = alloc_stream(ctx.vm, elems);
-            Some(Ok(Some(id as u64)))
+            Some(Ok(Some(alloc_data(ctx.vm, StreamData::elems(kind, vals)) as u64)))
         }
-
-        ("java/util/stream/Stream", "ofNullable") => {
+        "empty" => Some(Ok(Some(alloc_data(ctx.vm, StreamData::elems(kind, Vec::new())) as u64))),
+        "ofNullable" if kind == KIND_OBJECT => {
             let single = ctx.arg(0);
-            let id = alloc_stream(ctx.vm, if single == 0 { Vec::new() } else { vec![single] });
+            let elems = if single == 0 { Vec::new() } else { vec![single as u64] };
+            Some(Ok(Some(alloc_data(ctx.vm, StreamData::elems(kind, elems)) as u64)))
+        }
+        "concat" => {
+            let (a, b) = (ctx.arg(0), ctx.arg(1));
+            if a == 0 || b == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            // Linking both sides operates upon them at once.
+            if let Err(e) = mark_used(ctx.vm, a).and_then(|_| mark_used(ctx.vm, b)) {
+                return Some(Err(e));
+            }
+            let data = StreamData { kind, source: StreamSource::Concat(a, b), ops: Vec::new(), used: false, close_handlers: Vec::new() };
+            let id = alloc_data(ctx.vm, data);
+            if ctx.vm.parallel_streams.contains(&a) || ctx.vm.parallel_streams.contains(&b) {
+                ctx.vm.parallel_streams.insert(id);
+            }
             Some(Ok(Some(id as u64)))
         }
-
-        ("java/util/stream/Stream", "concat") => {
-            let mut elems = stream_elems(ctx.vm, ctx.arg(0));
-            elems.extend(stream_elems(ctx.vm, ctx.arg(1)));
-            let id = alloc_stream(ctx.vm, elems);
-            Some(Ok(Some(id as u64)))
-        }
-
-        ("java/util/stream/Stream", "empty") => {
-            let id = alloc_stream(ctx.vm, Vec::new());
-            Some(Ok(Some(id as u64)))
-        }
-
-        ("java/util/stream/Stream", "reduce") => {
-            let elems = stream_elems(ctx.vm, ctx.this());
-            let sig = ctx.sig.unwrap_or("");
-            if sig.starts_with("(Ljava/util/function/BinaryOperator;") {
-                let op_id = ctx.arg(1);
-                let mut iter = elems.into_iter();
-                let mut acc = match iter.next() {
-                    Some(v) => v,
-
-                    None => {
-                        let id = make_optional(ctx.vm, None);
-                        return Some(Ok(Some(id as u64)));
-                    }
-                };
-
-                for e in iter {
-                    acc = match invoke_instance_method(ctx.vm, op_id, "apply", &[acc, e]) {
-                        Ok(r) => r as u32,
-                        Err(e) => return Some(Err(e)),
-                    };
-                }
-
-                let id = make_optional(ctx.vm, Some(acc));
-                Some(Ok(Some(id as u64)))
+        "iterate" => {
+            let (seed, pred, next_fn) = if kind == KIND_OBJECT && sig.contains("Predicate") {
+                (ctx.arg(0) as u64, ctx.arg(1), ctx.arg(2))
+            } else if kind == 1 || kind == 2 {
+                (ctx.arg_u64(0), 0, ctx.arg(2))
             } else {
-                let mut acc = ctx.arg(1);
-                let op_id = ctx.arg(2);
-                for e in elems {
-                    acc = match invoke_instance_method(ctx.vm, op_id, "apply", &[acc, e]) {
-                        Ok(r) => r as u32,
-                        Err(e) => return Some(Err(e)),
-                    };
-                }
-
-                Some(Ok(Some(acc as u64)))
+                (ctx.arg(0) as u64, 0, ctx.arg(1))
+            };
+            if next_fn == 0 || (sig.contains("Predicate") && pred == 0) {
+                return Some(Err("java.lang.NullPointerException".to_string()));
             }
+            let data = StreamData { kind, source: StreamSource::Iterate { seed, next_fn, pred }, ops: Vec::new(), used: false, close_handlers: Vec::new() };
+            Some(Ok(Some(alloc_data(ctx.vm, data) as u64)))
         }
-
-        ("java/util/stream/Stream", "findFirst") | ("java/util/stream/Stream", "findAny") => {
-            let elems = stream_elems(ctx.vm, ctx.this());
-            let id = make_optional(ctx.vm, elems.into_iter().next());
+        "generate" => {
+            let supplier = ctx.arg(0);
+            if supplier == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let data = StreamData { kind, source: StreamSource::Generate(supplier), ops: Vec::new(), used: false, close_handlers: Vec::new() };
+            Some(Ok(Some(alloc_data(ctx.vm, data) as u64)))
+        }
+        "builder" => {
+            let stream_id = alloc_data(ctx.vm, StreamData::elems(kind, Vec::new()));
+            let class = match kind {
+                0 => "Ljava/util/stream/IntStream$Builder;",
+                1 => "Ljava/util/stream/LongStream$Builder;",
+                2 => "Ljava/util/stream/DoubleStream$Builder;",
+                _ => "Ljava/util/stream/Stream$Builder;",
+            };
+            let mut fields = crate::hash::InternalMap::default();
+            fields.insert(crate::vm::FIELD_TARGET.to_string(), stream_id);
+            let id = ctx.vm.heap.alloc(DalvikObject::Instance { class_name: crate::vm::intern_class_name(class), fields: fields.into() });
             Some(Ok(Some(id as u64)))
         }
+        "range" | "rangeClosed" if kind == 0 || kind == 1 => {
+            let inclusive = ctx.method == "rangeClosed";
+            let (start, end) = if kind == 0 {
+                (ctx.arg(0) as i32 as i64, ctx.arg(1) as i32 as i64)
+            } else {
+                (ctx.arg_u64(0) as i64, ctx.arg_u64(2) as i64)
+            };
+            let data = StreamData { kind, source: StreamSource::Range(start, end, inclusive), ops: Vec::new(), used: false, close_handlers: Vec::new() };
+            Some(Ok(Some(alloc_data(ctx.vm, data) as u64)))
+        }
 
-        ("java/util/stream/Stream", "distinct") => {
-            let elems = stream_elems(ctx.vm, ctx.this());
-            let mut out: Vec<u32> = Vec::new();
-            'outer: for e in elems {
-                for &kept in &out {
-                    if stream_key_equal(ctx.vm, kept, e) {
-                        continue 'outer;
+        // Intermediate operations: append an op, run nothing.
+        "filter" | "peek" | "takeWhile" | "dropWhile" => {
+            let f = ctx.arg(1);
+            if f == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let op = match ctx.method {
+                "filter" => StreamOp::Filter(f, kind),
+                "peek" => StreamOp::Peek(f, kind),
+                "takeWhile" => StreamOp::TakeWhile(f, kind),
+                _ => StreamOp::DropWhile(f, kind),
+            };
+            Some(intermediate(ctx, op, kind).map(Some))
+        }
+        "map" | "mapToInt" | "mapToLong" | "mapToDouble" | "mapToObj" => {
+            let to = match ctx.method {
+                "map" => kind,
+                "mapToInt" => 0,
+                "mapToLong" => 1,
+                "mapToDouble" => 2,
+                _ => KIND_OBJECT,
+            };
+            if (to == kind && ctx.method != "map") || (kind == KIND_OBJECT && ctx.method == "mapToObj") {
+                return None;
+            }
+            let f = ctx.arg(1);
+            if f == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            Some(intermediate(ctx, StreamOp::Map(f, kind, to), to).map(Some))
+        }
+        "flatMap" | "flatMapToInt" | "flatMapToLong" | "flatMapToDouble" => {
+            let to = match ctx.method {
+                "flatMap" => kind,
+                "flatMapToInt" => 0,
+                "flatMapToLong" => 1,
+                _ => 2,
+            };
+            if to == kind && ctx.method != "flatMap" {
+                return None;
+            }
+            let f = ctx.arg(1);
+            if f == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            Some(intermediate(ctx, StreamOp::FlatMap(f, kind, to), to).map(Some))
+        }
+        "boxed" if kind != KIND_OBJECT => Some(intermediate(ctx, StreamOp::Map(0, kind, KIND_OBJECT), KIND_OBJECT).map(Some)),
+        "asLongStream" if kind == 0 => Some(intermediate(ctx, StreamOp::Map(0, kind, 1), 1).map(Some)),
+        "asDoubleStream" if kind == 0 || kind == 1 => Some(intermediate(ctx, StreamOp::Map(0, kind, 2), 2).map(Some)),
+        "distinct" => Some(intermediate(ctx, StreamOp::Distinct(kind), kind).map(Some)),
+        "sorted" => {
+            let comp = if kind == KIND_OBJECT && ctx.args.len() > 1 { ctx.arg(1) } else { 0 };
+            Some(intermediate(ctx, StreamOp::Sorted(comp, kind), kind).map(Some))
+        }
+        "limit" | "skip" => {
+            let n = ctx.arg_u64(1) as i64;
+            if n < 0 {
+                return Some(Err("java.lang.IllegalArgumentException".to_string()));
+            }
+            let op = if ctx.method == "limit" { StreamOp::Limit(n as u64) } else { StreamOp::Skip(n as u64) };
+            Some(intermediate(ctx, op, kind).map(Some))
+        }
+        "sequential" | "parallel" | "unordered" => {
+            if ctx.method == "parallel" {
+                ctx.vm.parallel_streams.insert(this_id);
+            } else if ctx.method == "sequential" {
+                ctx.vm.parallel_streams.remove(&this_id);
+            }
+            Some(Ok(Some(this_id as u64)))
+        }
+        "isParallel" => Some(Ok(Some(ctx.vm.parallel_streams.contains(&this_id) as u64))),
+        "onClose" => {
+            let handler = ctx.arg(1);
+            if handler == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            match ctx.vm.heap.get_mut(this_id) {
+                Some(DalvikObject::Native(NativeResource::Stream(data))) => {
+                    if data.used {
+                        return Some(Err(STREAM_USED.to_string()));
+                    }
+                    data.close_handlers.push(handler);
+                }
+                _ => {}
+            }
+            Some(Ok(Some(this_id as u64)))
+        }
+        "close" => {
+            let handlers = match ctx.vm.heap.get_mut(this_id) {
+                Some(DalvikObject::Native(NativeResource::Stream(data))) => {
+                    data.used = true;
+                    std::mem::take(&mut data.close_handlers)
+                }
+                _ => Vec::new(),
+            };
+            let mut first_err = None;
+            for handler in handlers {
+                if let Err(e) = invoke_instance_method(ctx.vm, handler, "run", &[]) {
+                    first_err.get_or_insert(e);
+                }
+            }
+            Some(match first_err {
+                Some(e) => Err(e),
+                None => ctx.ok_void(),
+            })
+        }
+
+        // Terminal operations: pull, stopping early where the JDK
+        // short-circuits.
+        "count" => {
+            let data = match mark_used(ctx.vm, this_id) {
+                Ok(data) => data,
+                Err(e) => return Some(Err(e)),
+            };
+            if let Some(size) = known_size(ctx.vm, &data, 0) {
+                return Some(Ok(Some(size)));
+            }
+            ctx.vm.pin_root(this_id);
+            let result = pull_from_data(ctx.vm, data).and_then(|mut pull| {
+                let mut n = 0u64;
+                while pull.next(ctx.vm)?.is_some() {
+                    n += 1;
+                }
+                Ok(n)
+            });
+            ctx.vm.unpin_root(this_id);
+            Some(result.map(Some))
+        }
+        "forEach" | "forEachOrdered" => {
+            let consumer = ctx.arg(1);
+            if consumer == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let result = run_terminal(ctx.vm, this_id, |vm, pull| {
+                while let Some(v) = pull.next(vm)? {
+                    call_value(vm, consumer, crate::vm::METHOD_ACCEPT, kind, v)?;
+                }
+                Ok(())
+            });
+            Some(match result {
+                Ok(()) => ctx.ok_void(),
+                Err(e) => Err(e),
+            })
+        }
+        "anyMatch" | "allMatch" | "noneMatch" => {
+            let pred = ctx.arg(1);
+            if pred == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let method = ctx.method;
+            let result = run_terminal(ctx.vm, this_id, |vm, pull| {
+                while let Some(v) = pull.next(vm)? {
+                    let matched = call_value(vm, pred, "test", kind, v)? != 0;
+                    match (method, matched) {
+                        ("anyMatch", true) => return Ok(true),
+                        ("allMatch", false) => return Ok(false),
+                        ("noneMatch", true) => return Ok(false),
+                        _ => {}
                     }
                 }
-
-                out.push(e);
-            }
-
-            let id = alloc_stream(ctx.vm, out);
-            Some(Ok(Some(id as u64)))
+                Ok(method != "anyMatch")
+            });
+            Some(result.map(|b| Some(b as u64)))
         }
-
-        ("java/util/stream/Stream", "limit") => {
-            let n = ctx.arg_u64(1) as i64;
-            if n < 0 {
-                return Some(Err("java.lang.IllegalArgumentException".to_string()));
-            }
-
-            let elems = stream_elems(ctx.vm, ctx.this());
-            let id = alloc_stream(ctx.vm, elems.into_iter().take(n as usize).collect());
-            Some(Ok(Some(id as u64)))
+        "findFirst" | "findAny" => {
+            let result = run_terminal(ctx.vm, this_id, |vm, pull| pull.next(vm));
+            Some(match result {
+                Ok(found) => {
+                    let id = if kind == KIND_OBJECT { make_optional(ctx.vm, found.map(|v| v as u32)) } else { make_prim_optional(ctx.vm, kind, found) };
+                    Ok(Some(id as u64))
+                }
+                Err(e) => Err(e),
+            })
         }
-
-        ("java/util/stream/Stream", "skip") => {
-            let n = ctx.arg_u64(1) as i64;
-            if n < 0 {
-                return Some(Err("java.lang.IllegalArgumentException".to_string()));
+        "reduce" => {
+            let binary_form = sig.starts_with("(Ljava/util/function/BinaryOperator;")
+                || sig.starts_with("(Ljava/util/function/IntBinaryOperator;")
+                || sig.starts_with("(Ljava/util/function/LongBinaryOperator;")
+                || sig.starts_with("(Ljava/util/function/DoubleBinaryOperator;");
+            if binary_form {
+                let op = ctx.arg(1);
+                let result = run_terminal(ctx.vm, this_id, |vm, pull| {
+                    let mut acc = pull.next(vm)?;
+                    while let Some(v) = pull.next(vm)? {
+                        let a = acc.unwrap_or(0);
+                        acc = Some(if kind == KIND_OBJECT {
+                            invoke_instance_method(vm, op, "apply", &[a as u32, v as u32])? as u32 as u64
+                        } else {
+                            prim_mask(kind, prim_binary(vm, op, kind, a, v)?)
+                        });
+                    }
+                    Ok(acc)
+                });
+                return Some(match result {
+                    Ok(found) => {
+                        let id = if kind == KIND_OBJECT { make_optional(ctx.vm, found.map(|v| v as u32)) } else { make_prim_optional(ctx.vm, kind, found) };
+                        Ok(Some(id as u64))
+                    }
+                    Err(e) => Err(e),
+                });
             }
-
-            let elems = stream_elems(ctx.vm, ctx.this());
-            let id = alloc_stream(ctx.vm, elems.into_iter().skip(n as usize).collect());
-            Some(Ok(Some(id as u64)))
+            // Identity forms: reduce(identity, accumulator) and the
+            // three-argument object form, whose combiner a
+            // sequential pull never needs.
+            let (identity, op) = if kind == 1 || kind == 2 {
+                (ctx.arg_u64(1), ctx.arg(3))
+            } else {
+                (ctx.arg(1) as u64, ctx.arg(2))
+            };
+            let result = run_terminal(ctx.vm, this_id, |vm, pull| {
+                let mut acc = identity;
+                while let Some(v) = pull.next(vm)? {
+                    acc = if kind == KIND_OBJECT {
+                        invoke_instance_method(vm, op, "apply", &[acc as u32, v as u32])? as u32 as u64
+                    } else {
+                        prim_mask(kind, prim_binary(vm, op, kind, acc, v)?)
+                    };
+                }
+                Ok(acc)
+            });
+            Some(result.map(Some))
         }
-
-        ("java/util/stream/Stream", "min") | ("java/util/stream/Stream", "max") => {
-            let want_min = ctx.method == "min";
-            let elems = stream_elems(ctx.vm, ctx.this());
-            let comp_id = ctx.arg(1);
-            let mut best: Option<u32> = None;
-
-            for e in elems {
-                match best {
-                    None => best = Some(e),
-
-                    Some(b) => {
-                        let cmp = compare_objects(ctx.vm, comp_id, e, b);
-                        if (want_min && cmp == std::cmp::Ordering::Less) || (!want_min && cmp == std::cmp::Ordering::Greater) {
-                            best = Some(e);
+        "collect" => {
+            if sig.contains("Supplier") {
+                // collect(supplier, accumulator, combiner)
+                let (supplier, accumulator) = (ctx.arg(1), ctx.arg(2));
+                let result = run_terminal(ctx.vm, this_id, |vm, pull| {
+                    let container = invoke_instance_method(vm, supplier, crate::vm::METHOD_GET, &[])? as u32;
+                    while let Some(v) = pull.next(vm)? {
+                        if kind == KIND_OBJECT || kind == 0 {
+                            invoke_instance_method(vm, accumulator, crate::vm::METHOD_ACCEPT, &[container, v as u32])?;
+                        } else {
+                            invoke_instance_method(vm, accumulator, crate::vm::METHOD_ACCEPT, &[container, v as u32, (v >> 32) as u32])?;
                         }
                     }
-                }
+                    Ok(container)
+                });
+                return Some(result.map(|id| Some(id as u64)));
             }
-
-            let id = make_optional(ctx.vm, best);
-            Some(Ok(Some(id as u64)))
+            if kind != KIND_OBJECT {
+                return None;
+            }
+            let collector_id = ctx.arg(1);
+            let result = drain_stream(ctx.vm, this_id).and_then(|(_, vals)| {
+                let elems: Vec<u32> = vals.into_iter().map(|v| v as u32).collect();
+                apply_collector(ctx.vm, collector_id, &elems)
+            });
+            Some(result.map(|id| Some(id as u64)))
         }
-
-        ("java/util/stream/Stream", "toArray") => {
-            let elems = stream_elems(ctx.vm, ctx.this());
-            if ctx.sig.unwrap_or("").contains("IntFunction") {
-                let gen_id = ctx.arg(1);
-                let arr_id = match invoke_instance_method(ctx.vm, gen_id, "apply", &[elems.len() as u32]) {
+        "min" | "max" => {
+            let want_min = ctx.method == "min";
+            let comp = if kind == KIND_OBJECT { ctx.arg(1) } else { 0 };
+            if kind == KIND_OBJECT && comp == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let result = run_terminal(ctx.vm, this_id, |vm, pull| {
+                let mut best: Option<u64> = None;
+                while let Some(v) = pull.next(vm)? {
+                    best = Some(match best {
+                        None => v,
+                        Some(b) => {
+                            let cmp = match kind {
+                                0 => (v as u32 as i32).cmp(&(b as u32 as i32)),
+                                1 => (v as i64).cmp(&(b as i64)),
+                                2 => {
+                                    let (x, y) = (f64::from_bits(v), f64::from_bits(b));
+                                    if x.is_nan() || y.is_nan() {
+                                        // Math.min/max propagate NaN.
+                                        return Ok(Some(f64::NAN.to_bits()));
+                                    }
+                                    x.total_cmp(&y)
+                                }
+                                _ => (invoke_instance_method(vm, comp, "compare", &[v as u32, b as u32])? as i32).cmp(&0),
+                            };
+                            if (want_min && cmp == std::cmp::Ordering::Less) || (!want_min && cmp == std::cmp::Ordering::Greater) { v } else { b }
+                        }
+                    });
+                }
+                Ok(best)
+            });
+            Some(match result {
+                Ok(found) => {
+                    let id = if kind == KIND_OBJECT { make_optional(ctx.vm, found.map(|v| v as u32)) } else { make_prim_optional(ctx.vm, kind, found) };
+                    Ok(Some(id as u64))
+                }
+                Err(e) => Err(e),
+            })
+        }
+        "sum" if kind != KIND_OBJECT => {
+            let result = run_terminal(ctx.vm, this_id, |vm, pull| {
+                let mut int_sum = 0i32;
+                let mut long_sum = 0i64;
+                let mut double_sum = 0f64;
+                while let Some(v) = pull.next(vm)? {
+                    match kind {
+                        0 => int_sum = int_sum.wrapping_add(v as u32 as i32),
+                        1 => long_sum = long_sum.wrapping_add(v as i64),
+                        _ => double_sum += f64::from_bits(v),
+                    }
+                }
+                Ok(match kind {
+                    0 => int_sum as u32 as u64,
+                    1 => long_sum as u64,
+                    _ => double_sum.to_bits(),
+                })
+            });
+            Some(result.map(Some))
+        }
+        "average" if kind != KIND_OBJECT => {
+            let result = run_terminal(ctx.vm, this_id, |vm, pull| {
+                let mut sum = 0f64;
+                let mut n = 0u64;
+                while let Some(v) = pull.next(vm)? {
+                    sum += match kind {
+                        0 => v as u32 as i32 as f64,
+                        1 => v as i64 as f64,
+                        _ => f64::from_bits(v),
+                    };
+                    n += 1;
+                }
+                Ok(if n == 0 { None } else { Some(sum / n as f64) })
+            });
+            Some(match result {
+                Ok(avg) => Ok(Some(make_optional_double(ctx.vm, avg) as u64)),
+                Err(e) => Err(e),
+            })
+        }
+        "summaryStatistics" if kind != KIND_OBJECT => {
+            let result = drain_stream(ctx.vm, this_id);
+            Some(match result {
+                Ok((_, vals)) => Ok(Some(make_summary(ctx.vm, kind, &vals) as u64)),
+                Err(e) => Err(e),
+            })
+        }
+        "toArray" => {
+            let generator = if kind == KIND_OBJECT && sig.contains("IntFunction") { ctx.arg(1) } else { 0 };
+            let result = drain_stream(ctx.vm, this_id);
+            let vals = match result {
+                Ok((_, vals)) => vals,
+                Err(e) => return Some(Err(e)),
+            };
+            if generator != 0 {
+                let arr_id = match invoke_instance_method(ctx.vm, generator, "apply", &[vals.len() as u32]) {
                     Ok(r) => r as u32,
                     Err(e) => return Some(Err(e)),
                 };
-
                 if arr_id != 0 {
                     if let Some(DalvikObject::Array { data: ArrayData::Object(data), .. }) = ctx.vm.heap.get_mut(arr_id) {
-                        for (i, &e) in elems.iter().enumerate() {
+                        for (i, &v) in vals.iter().enumerate() {
                             if i < data.len() {
-                                data[i] = e;
+                                data[i] = v as u32;
                             }
                         }
                     }
-
                     return Some(Ok(Some(arr_id as u64)));
                 }
+                return Some(Ok(Some(0)));
             }
-
-            let id = ctx.vm.heap.alloc(DalvikObject::Array { element_type: crate::vm::intern_class_name("Ljava/lang/Object;"), data: ArrayData::Object(elems) });
+            let (element_type, data) = match kind {
+                0 => ("I", ArrayData::Int(vals.into_iter().map(|v| v as u32 as i32).collect())),
+                1 => ("J", ArrayData::Long(vals.into_iter().map(|v| v as i64).collect())),
+                2 => ("D", ArrayData::Double(vals.into_iter().map(f64::from_bits).collect())),
+                _ => ("Ljava/lang/Object;", ArrayData::Object(vals.into_iter().map(|v| v as u32).collect())),
+            };
+            let id = ctx.vm.heap.alloc(DalvikObject::Array { element_type: crate::vm::intern_class_name(element_type), data });
             Some(Ok(Some(id as u64)))
         }
-
-        ("java/util/stream/Stream", "allMatch") | ("java/util/stream/Stream", "noneMatch") => {
-            let pred_id = ctx.arg(1);
-            let elems = stream_elems(ctx.vm, ctx.this());
-            let mut seen_match = false;
-            let mut seen_nonmatch = false;
-
-            for e in elems {
-                let res = match invoke_instance_method(ctx.vm, pred_id, "test", &[e]) {
-                    Ok(r) => r,
-                    Err(e) => return Some(Err(e)),
-                };
-
-                if res != 0 {
-                    seen_match = true;
-                } else {
-                    seen_nonmatch = true;
+        "iterator" => {
+            let result = drain_stream(ctx.vm, this_id);
+            Some(match result {
+                Ok((kind, vals)) => Ok(Some(make_stream_iterator(ctx.vm, kind, vals) as u64)),
+                Err(e) => Err(e),
+            })
+        }
+        "spliterator" => {
+            let result = drain_stream(ctx.vm, this_id);
+            Some(match result {
+                Ok((kind, vals)) => {
+                    let elems: Vec<u32> = if kind == KIND_OBJECT {
+                        vals.into_iter().map(|v| v as u32).collect()
+                    } else {
+                        vals.into_iter().map(|v| box_value(ctx.vm, kind, v)).collect()
+                    };
+                    Ok(Some(alloc_spliterator(ctx.vm, elems, SPLITERATOR_ORDERED | SPLITERATOR_SIZED | SPLITERATOR_SUBSIZED) as u64))
                 }
-            }
-
-            let result = if ctx.method == "allMatch" { !seen_nonmatch } else { !seen_match };
-            Some(Ok(Some(result as u64)))
+                Err(e) => Err(e),
+            })
         }
+        _ => None,
+    }
+}
 
-        ("java/util/stream/Stream", "mapToDouble") => {
-            let func_id = ctx.arg(1);
-            let elems = stream_elems(ctx.vm, ctx.this());
-            let mut mapped = Vec::with_capacity(elems.len());
+fn builder_kind(clean: &str) -> Option<u8> {
+    match clean {
+        "java/util/stream/IntStream$Builder" => Some(0),
+        "java/util/stream/LongStream$Builder" => Some(1),
+        "java/util/stream/DoubleStream$Builder" => Some(2),
+        "java/util/stream/Stream$Builder" => Some(KIND_OBJECT),
+        _ => None,
+    }
+}
 
-            for e in elems {
-                let res = match invoke_instance_method(ctx.vm, func_id, "applyAsDouble", &[e]) {
-                    Ok(r) => r,
-                    Err(e) => return Some(Err(e)),
-                };
-
-                mapped.push(res);
+fn builder_invoke(kind: u8, ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
+    let this_id = ctx.this();
+    let stream_id = field_u32(ctx.vm, this_id, crate::vm::FIELD_TARGET);
+    let built = field_u32(ctx.vm, this_id, "built") != 0;
+    match ctx.method {
+        "add" | "accept" => {
+            if built {
+                return Some(Err("java.lang.IllegalStateException".to_string()));
             }
-
-            let id = alloc_prim(ctx.vm, 2, mapped);
-            Some(Ok(Some(id as u64)))
+            let value = if kind == 1 || kind == 2 { ctx.arg_u64(1) } else { ctx.arg(1) as u64 };
+            if let Some(DalvikObject::Native(NativeResource::Stream(data))) = ctx.vm.heap.get_mut(stream_id)
+                && let StreamSource::Elems(elems) = &mut data.source {
+                elems.push(value);
+            }
+            if ctx.method == "add" {
+                Some(Ok(Some(this_id as u64)))
+            } else {
+                Some(ctx.ok_void())
+            }
         }
+        "build" => {
+            if built {
+                return Some(Err("java.lang.IllegalStateException".to_string()));
+            }
+            set_field(ctx.vm, this_id, "built", 1);
+            Some(Ok(Some(stream_id as u64)))
+        }
+        _ => None,
+    }
+}
 
-        ("java/util/stream/Collectors", "joining") => {
+fn stream_support_invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
+    let kind = match ctx.method {
+        "stream" => KIND_OBJECT,
+        "intStream" => 0,
+        "longStream" => 1,
+        "doubleStream" => 2,
+        _ => return None,
+    };
+    let sig = ctx.sig.unwrap_or("");
+    let (source, parallel) = if sig.starts_with("(Ljava/util/function/Supplier;") {
+        (StreamSource::SpliteratorSupplier(ctx.arg(0)), ctx.arg(3) != 0)
+    } else {
+        (StreamSource::Spliterator(ctx.arg(0)), ctx.arg(1) != 0)
+    };
+    let data = StreamData { kind, source, ops: Vec::new(), used: false, close_handlers: Vec::new() };
+    let id = alloc_data(ctx.vm, data);
+    if parallel {
+        ctx.vm.parallel_streams.insert(id);
+    }
+    Some(Ok(Some(id as u64)))
+}
+
+fn summary_kind(clean: &str) -> Option<u8> {
+    match clean {
+        "java/util/IntSummaryStatistics" => Some(0),
+        "java/util/LongSummaryStatistics" => Some(1),
+        "java/util/DoubleSummaryStatistics" => Some(2),
+        _ => None,
+    }
+}
+
+// Summary statistics ride in instance fields: count and sum as wide
+// pairs, min and max as raw value words, present once count > 0.
+pub(super) fn make_summary(vm: &mut Vm, kind: u8, vals: &[u64]) -> u32 {
+    let class = match kind {
+        0 => "Ljava/util/IntSummaryStatistics;",
+        1 => "Ljava/util/LongSummaryStatistics;",
+        _ => "Ljava/util/DoubleSummaryStatistics;",
+    };
+    let mut fields = crate::hash::InternalMap::default();
+    let count = vals.len() as u64;
+    fields.insert("count".to_string(), count as u32);
+    fields.insert("countHigh".to_string(), (count >> 32) as u32);
+    let (sum, min, max) = summary_values(kind, vals);
+    fields.insert("sum".to_string(), sum as u32);
+    fields.insert("sumHigh".to_string(), (sum >> 32) as u32);
+    fields.insert("min".to_string(), min as u32);
+    fields.insert("minHigh".to_string(), (min >> 32) as u32);
+    fields.insert("max".to_string(), max as u32);
+    fields.insert("maxHigh".to_string(), (max >> 32) as u32);
+    vm.heap.alloc(DalvikObject::Instance { class_name: crate::vm::intern_class_name(class), fields: fields.into() })
+}
+
+fn summary_values(kind: u8, vals: &[u64]) -> (u64, u64, u64) {
+    if vals.is_empty() {
+        // JDK empty statistics: min is the type maximum, max the
+        // type minimum, sum zero.
+        return match kind {
+            0 => (0, i32::MAX as u32 as u64, i32::MIN as u32 as u64),
+            1 => (0, i64::MAX as u64, i64::MIN as u64),
+            _ => (0f64.to_bits(), f64::INFINITY.to_bits(), f64::NEG_INFINITY.to_bits()),
+        };
+    }
+    match kind {
+        0 => {
+            let sum: i64 = vals.iter().map(|&v| v as u32 as i32 as i64).sum();
+            let min = vals.iter().map(|&v| v as u32 as i32).min().unwrap_or(0);
+            let max = vals.iter().map(|&v| v as u32 as i32).max().unwrap_or(0);
+            (sum as u64, min as u32 as u64, max as u32 as u64)
+        }
+        1 => {
+            let sum: i64 = vals.iter().map(|&v| v as i64).sum();
+            let min = vals.iter().map(|&v| v as i64).min().unwrap_or(0);
+            let max = vals.iter().map(|&v| v as i64).max().unwrap_or(0);
+            (sum as u64, min as u64, max as u64)
+        }
+        _ => {
+            let sum: f64 = vals.iter().map(|&v| f64::from_bits(v)).sum();
+            let mut min = f64::INFINITY;
+            let mut max = f64::NEG_INFINITY;
+            for &v in vals {
+                let x = f64::from_bits(v);
+                min = min.min(x);
+                max = max.max(x);
+            }
+            (sum.to_bits(), min.to_bits(), max.to_bits())
+        }
+    }
+}
+
+fn summary_field(vm: &Vm, id: u32, name: &str, high: &str) -> u64 {
+    let low = field_u32(vm, id, name) as u64;
+    let high = field_u32(vm, id, high) as u64;
+    low | (high << 32)
+}
+
+fn summary_invoke(kind: u8, ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
+    let this_id = ctx.this();
+    match ctx.method {
+        "getCount" => Some(Ok(Some(summary_field(ctx.vm, this_id, "count", "countHigh")))),
+        "getSum" => {
+            let sum = summary_field(ctx.vm, this_id, "sum", "sumHigh");
+            Some(Ok(Some(sum)))
+        }
+        "getMin" => Some(Ok(Some(summary_field(ctx.vm, this_id, "min", "minHigh")))),
+        "getMax" => Some(Ok(Some(summary_field(ctx.vm, this_id, "max", "maxHigh")))),
+        "getAverage" => {
+            let count = summary_field(ctx.vm, this_id, "count", "countHigh");
+            let sum = summary_field(ctx.vm, this_id, "sum", "sumHigh");
+            let avg = if count == 0 {
+                0.0
+            } else if kind == 2 {
+                f64::from_bits(sum) / count as f64
+            } else {
+                sum as i64 as f64 / count as f64
+            };
+            Some(Ok(Some(avg.to_bits())))
+        }
+        "accept" => {
+            let value = if kind == 0 { ctx.arg(1) as u64 } else { ctx.arg_u64(1) };
+            let count = summary_field(ctx.vm, this_id, "count", "countHigh");
+            let vals = if count == 0 {
+                vec![value]
+            } else {
+                // Recompute from stored aggregates plus the new
+                // value: sum, min, and max fold exactly.
+                let sum = summary_field(ctx.vm, this_id, "sum", "sumHigh");
+                let min = summary_field(ctx.vm, this_id, "min", "minHigh");
+                let max = summary_field(ctx.vm, this_id, "max", "maxHigh");
+                let (new_sum, new_min, new_max) = fold_summary(kind, sum, min, max, value);
+                set_summary(ctx.vm, this_id, count + 1, new_sum, new_min, new_max);
+                return Some(ctx.ok_void());
+            };
+            let (sum, min, max) = summary_values(kind, &vals);
+            set_summary(ctx.vm, this_id, 1, sum, min, max);
+            Some(ctx.ok_void())
+        }
+        "combine" => {
+            let other = ctx.arg(1);
+            let other_count = summary_field(ctx.vm, other, "count", "countHigh");
+            if other_count == 0 {
+                return Some(ctx.ok_void());
+            }
+            let count = summary_field(ctx.vm, this_id, "count", "countHigh");
+            let other_sum = summary_field(ctx.vm, other, "sum", "sumHigh");
+            let other_min = summary_field(ctx.vm, other, "min", "minHigh");
+            let other_max = summary_field(ctx.vm, other, "max", "maxHigh");
+            if count == 0 {
+                set_summary(ctx.vm, this_id, other_count, other_sum, other_min, other_max);
+                return Some(ctx.ok_void());
+            }
+            let sum = summary_field(ctx.vm, this_id, "sum", "sumHigh");
+            let min = summary_field(ctx.vm, this_id, "min", "minHigh");
+            let max = summary_field(ctx.vm, this_id, "max", "maxHigh");
+            let (_, new_min, new_max) = fold_summary(kind, sum, min, max, other_min);
+            let (_, new_min, new_max) = fold_summary(kind, sum, new_min, new_max, other_max);
+            let total_sum = if kind == 2 {
+                (f64::from_bits(sum) + f64::from_bits(other_sum)).to_bits()
+            } else {
+                sum.wrapping_add(other_sum)
+            };
+            set_summary(ctx.vm, this_id, count + other_count, total_sum, new_min, new_max);
+            Some(ctx.ok_void())
+        }
+        crate::vm::METHOD_TO_STRING => {
+            let count = summary_field(ctx.vm, this_id, "count", "countHigh");
+            let sum = summary_field(ctx.vm, this_id, "sum", "sumHigh");
+            let min = summary_field(ctx.vm, this_id, "min", "minHigh");
+            let max = summary_field(ctx.vm, this_id, "max", "maxHigh");
+            let avg = if count == 0 {
+                0.0
+            } else if kind == 2 {
+                f64::from_bits(sum) / count as f64
+            } else {
+                sum as i64 as f64 / count as f64
+            };
+            let text = match kind {
+                0 => format!("IntSummaryStatistics{{count={}, sum={}, min={}, average={}, max={}}}", count, sum as i64, min as u32 as i32, avg, max as u32 as i32),
+                1 => format!("LongSummaryStatistics{{count={}, sum={}, min={}, average={}, max={}}}", count, sum as i64, min as i64, avg, max as i64),
+                _ => format!("DoubleSummaryStatistics{{count={}, sum={}, min={}, average={}, max={}}}", count, f64::from_bits(sum), f64::from_bits(min), avg, f64::from_bits(max)),
+            };
+            Some(Ok(Some(ctx.vm.heap.alloc_string(&text) as u64)))
+        }
+        _ => None,
+    }
+}
+
+fn fold_summary(kind: u8, sum: u64, min: u64, max: u64, value: u64) -> (u64, u64, u64) {
+    match kind {
+        0 => {
+            let v = value as u32 as i32;
+            ((sum as i64 + v as i64) as u64, (min as u32 as i32).min(v) as u32 as u64, (max as u32 as i32).max(v) as u32 as u64)
+        }
+        1 => {
+            let v = value as i64;
+            (sum.wrapping_add(value), (min as i64).min(v) as u64, (max as i64).max(v) as u64)
+        }
+        _ => {
+            let v = f64::from_bits(value);
+            ((f64::from_bits(sum) + v).to_bits(), f64::from_bits(min).min(v).to_bits(), f64::from_bits(max).max(v).to_bits())
+        }
+    }
+}
+
+fn set_summary(vm: &mut Vm, id: u32, count: u64, sum: u64, min: u64, max: u64) {
+    set_field(vm, id, "count", count as u32);
+    set_field(vm, id, "countHigh", (count >> 32) as u32);
+    set_field(vm, id, "sum", sum as u32);
+    set_field(vm, id, "sumHigh", (sum >> 32) as u32);
+    set_field(vm, id, "min", min as u32);
+    set_field(vm, id, "minHigh", (min >> 32) as u32);
+    set_field(vm, id, "max", max as u32);
+    set_field(vm, id, "maxHigh", (max >> 32) as u32);
+}
+
+fn alloc_collector(vm: &mut Vm, class: &str, fields: &[(&str, u32)]) -> u32 {
+    let mut map = crate::hash::InternalMap::default();
+    for &(name, value) in fields {
+        map.insert(name.to_string(), value);
+    }
+    vm.heap.alloc(DalvikObject::Instance { class_name: crate::vm::intern_class_name(class), fields: map.into() })
+}
+
+fn collectors_invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
+    let id = match ctx.method {
+        "joining" => {
             let (delim, prefix, suffix) = match ctx.args.len() {
                 0 => (String::new(), String::new(), String::new()),
                 1 => (ctx.string_arg(0), String::new(), String::new()),
                 _ => (ctx.string_arg(0), ctx.string_arg(1), ctx.string_arg(2)),
             };
-
-            let mut fields = crate::hash::InternalMap::default();
-            fields.insert("delimiter".to_string(), ctx.vm.heap.alloc_string(&delim));
-            fields.insert("prefix".to_string(), ctx.vm.heap.alloc_string(&prefix));
-            fields.insert("suffix".to_string(), ctx.vm.heap.alloc_string(&suffix));
-
-            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: crate::vm::intern_class_name("Ljava/util/stream/Collectors$Joining;"),
-                fields: fields.into(),
-            });
-
-            Some(Ok(Some(id as u64)))
+            let delim_id = ctx.vm.heap.alloc_string(&delim);
+            let prefix_id = ctx.vm.heap.alloc_string(&prefix);
+            let suffix_id = ctx.vm.heap.alloc_string(&suffix);
+            alloc_collector(ctx.vm, "Ljava/util/stream/Collectors$Joining;", &[("delimiter", delim_id), ("prefix", prefix_id), ("suffix", suffix_id)])
         }
-
-        ("java/util/stream/Collectors", "groupingBy") => {
-            let classifier = ctx.arg(0);
+        "groupingBy" => {
             let downstream = match ctx.args.len() {
                 0 | 1 => 0,
                 2 => ctx.arg(1),
                 _ => ctx.arg(2),
             };
-
-            let mut fields = crate::hash::InternalMap::default();
-            fields.insert("classifierFn".to_string(), classifier);
-            fields.insert("downstream".to_string(), downstream);
-
-            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: crate::vm::intern_class_name("Ljava/util/stream/Collectors$GroupingBy;"),
-                fields: fields.into(),
-            });
-
-            Some(Ok(Some(id as u64)))
+            alloc_collector(ctx.vm, "Ljava/util/stream/Collectors$GroupingBy;", &[("classifierFn", ctx.arg(0)), ("downstream", downstream)])
         }
-
-        ("java/util/stream/Collectors", "counting") => {
-            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: crate::vm::intern_class_name("Ljava/util/stream/Collectors$Counting;"),
-                fields: crate::hash::InternalMap::default().into(),
-            });
-
-            Some(Ok(Some(id as u64)))
-        }
-
-        ("java/util/stream/Collectors", "toList") => {
-            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: crate::vm::intern_class_name("Ljava/util/stream/Collectors$ToList;"),
-                fields: crate::hash::InternalMap::default().into(),
-            });
-
-            Some(Ok(Some(id as u64)))
-        }
-
-        ("java/util/stream/Collectors", "toSet") => {
-            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: crate::vm::intern_class_name("Ljava/util/stream/Collectors$ToSet;"),
-                fields: crate::hash::InternalMap::default().into(),
-            });
-
-            Some(Ok(Some(id as u64)))
-        }
-
-        ("java/util/stream/Collectors", "toCollection") => {
-            let supplier_id = ctx.arg(0);
-            let mut fields = crate::hash::InternalMap::default();
-            fields.insert("supplierFn".to_string(), supplier_id);
-            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: crate::vm::intern_class_name("Ljava/util/stream/Collectors$ToCollection;"),
-                fields: fields.into(),
-            });
-
-            Some(Ok(Some(id as u64)))
-        }
-
-        ("java/util/stream/Collectors", "toMap") => {
-            let key_fn = ctx.this();
-            let val_fn = ctx.arg(1);
-            let mut fields = crate::hash::InternalMap::default();
-            fields.insert("keyFn".to_string(), key_fn);
-            fields.insert("valFn".to_string(), val_fn);
-
-            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: crate::vm::intern_class_name("Ljava/util/stream/Collectors$ToMap;"),
-                fields: fields.into(),
-            });
-
-            Some(Ok(Some(id as u64)))
-        }
-
-        ("java/util/stream/Collectors", "mapping") => {
-            let mapper = ctx.arg(0);
-            let downstream = ctx.arg(1);
-            if mapper == 0 || downstream == 0 {
+        "counting" => alloc_collector(ctx.vm, "Ljava/util/stream/Collectors$Counting;", &[]),
+        "toList" => alloc_collector(ctx.vm, "Ljava/util/stream/Collectors$ToList;", &[]),
+        "toSet" => alloc_collector(ctx.vm, "Ljava/util/stream/Collectors$ToSet;", &[]),
+        "toCollection" => alloc_collector(ctx.vm, "Ljava/util/stream/Collectors$ToCollection;", &[("supplierFn", ctx.arg(0))]),
+        "toMap" => alloc_collector(ctx.vm, "Ljava/util/stream/Collectors$ToMap;", &[("keyFn", ctx.arg(0)), ("valFn", ctx.arg(1))]),
+        "mapping" => {
+            if ctx.arg(0) == 0 || ctx.arg(1) == 0 {
                 return Some(Err("java.lang.NullPointerException".to_string()));
             }
-
-            let mut fields = crate::hash::InternalMap::default();
-            fields.insert("mapperFn".to_string(), mapper);
-            fields.insert("downstream".to_string(), downstream);
-
-            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: crate::vm::intern_class_name("Ljava/util/stream/Collectors$Mapping;"),
-                fields: fields.into(),
-            });
-
-            Some(Ok(Some(id as u64)))
+            alloc_collector(ctx.vm, "Ljava/util/stream/Collectors$Mapping;", &[("mapperFn", ctx.arg(0)), ("downstream", ctx.arg(1))])
         }
-
-        ("java/util/stream/Stream", "collect") => {
-            let this_id = ctx.this();
-            let collector_id = ctx.arg(1);
-            let elems = stream_elems(ctx.vm, this_id);
-
-            match apply_collector(ctx.vm, collector_id, &elems) {
-                Ok(id) => Some(Ok(Some(id as u64))),
-                Err(e) => Some(Err(e)),
-            }
-        }
-
-        // sum/min/max/average stay separate per kind: their numeric
-        // semantics differ and are excluded from the consolidation.
-        ("java/util/stream/IntStream", "sum") => {
-            let vals = prim_vals(ctx.vm, ctx.this(), 0);
-            let sum: i32 = vals.into_iter().map(|v| v as u32 as i32).sum();
-            Some(Ok(Some(sum as u32 as u64)))
-        }
-
-        ("java/util/stream/IntStream", "min") => {
-            let vals = prim_vals(ctx.vm, ctx.this(), 0);
-            let id = make_optional_int(ctx.vm, vals.into_iter().map(|v| v as u32 as i32).min());
-            Some(Ok(Some(id as u64)))
-        }
-
-        ("java/util/stream/IntStream", "max") => {
-            let vals = prim_vals(ctx.vm, ctx.this(), 0);
-            let id = make_optional_int(ctx.vm, vals.into_iter().map(|v| v as u32 as i32).max());
-            Some(Ok(Some(id as u64)))
-        }
-
-        ("java/util/stream/IntStream", "average") => {
-            let vals = prim_vals(ctx.vm, ctx.this(), 0);
-            let avg = if vals.is_empty() {
-                None
-            } else {
-                let sum: i64 = vals.iter().map(|&v| v as u32 as i32 as i64).sum();
-                Some(sum as f64 / vals.len() as f64)
-            };
-
-            let id = make_optional_double(ctx.vm, avg);
-            Some(Ok(Some(id as u64)))
-        }
-
-        ("java/util/stream/LongStream", "sum") => {
-            let vals = prim_vals(ctx.vm, ctx.this(), 1);
-            let sum: i64 = vals.into_iter().map(|v| v as i64).sum();
-            Some(Ok(Some(sum as u64)))
-        }
-
-        ("java/util/stream/LongStream", "min") | ("java/util/stream/LongStream", "max") => {
-            let vals = prim_vals(ctx.vm, ctx.this(), 1);
-            let found = if ctx.method == "min" {
-                vals.into_iter().map(|v| v as i64).min()
-            } else {
-                vals.into_iter().map(|v| v as i64).max()
-            };
-
-            let id = make_optional_long(ctx.vm, found);
-            Some(Ok(Some(id as u64)))
-        }
-
-        ("java/util/stream/LongStream", "average") => {
-            let vals = prim_vals(ctx.vm, ctx.this(), 1);
-            let avg = if vals.is_empty() {
-                None
-            } else {
-                let sum: i64 = vals.iter().map(|&v| v as i64).sum();
-                Some(sum as f64 / vals.len() as f64)
-            };
-
-            let id = make_optional_double(ctx.vm, avg);
-            Some(Ok(Some(id as u64)))
-        }
-
-        ("java/util/stream/DoubleStream", "sum") => {
-            let vals = prim_vals(ctx.vm, ctx.this(), 2);
-            let sum: f64 = vals.into_iter().map(f64::from_bits).sum();
-            Some(Ok(Some(sum.to_bits())))
-        }
-
-        ("java/util/stream/DoubleStream", "min") | ("java/util/stream/DoubleStream", "max") => {
-            let vals = prim_vals(ctx.vm, ctx.this(), 2);
-            let mut best: Option<f64> = None;
-            for v in vals.into_iter().map(f64::from_bits) {
-                match best {
-                    None => best = Some(v),
-
-                    Some(b) => {
-                        let cmp = v.total_cmp(&b);
-                        if (ctx.method == "min" && cmp == std::cmp::Ordering::Less) || (ctx.method == "max" && cmp == std::cmp::Ordering::Greater) {
-                            best = Some(v);
-                        }
-                    }
-                }
-            }
-
-            let id = make_optional_double(ctx.vm, best);
-            Some(Ok(Some(id as u64)))
-        }
-
-        ("java/util/stream/DoubleStream", "average") => {
-            let vals = prim_vals(ctx.vm, ctx.this(), 2);
-            let avg = if vals.is_empty() {
-                None
-            } else {
-                let sum: f64 = vals.iter().map(|&v| f64::from_bits(v)).sum();
-                Some(sum / vals.len() as f64)
-            };
-
-            let id = make_optional_double(ctx.vm, avg);
-            Some(Ok(Some(id as u64)))
-        }
-
-        (c, _) => match prim_kind(c) {
-            Some(kind) => prim_stream_invoke(kind, ctx),
-            None => None,
-        },
-    }
-}
-
-
-#[cold]
-#[inline(never)]
-pub(super) fn prim_stream_invoke(kind: u8, ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
-    match ctx.method {
-        "of" => {
-            let vals = if ctx.sig.unwrap_or("").starts_with("([") {
-                match kind {
-                    0 => int_array_vals(ctx.vm, ctx.arg(0)).into_iter().map(|v| v as u64).collect(),
-                    1 => long_array_vals(ctx.vm, ctx.arg(0)),
-                    _ => double_array_vals(ctx.vm, ctx.arg(0)),
-                }
-            } else if kind == 0 {
-                vec![ctx.arg(0) as u64]
-            } else {
-                vec![ctx.arg_u64(0)]
-            };
-
-            let id = alloc_prim(ctx.vm, kind, vals);
-            Some(Ok(Some(id as u64)))
-        }
-
-        "empty" => {
-            let id = alloc_prim(ctx.vm, kind, Vec::new());
-            Some(Ok(Some(id as u64)))
-        }
-
-        "range" | "rangeClosed" => {
-            let inclusive = ctx.method == "rangeClosed";
-            let mut vals = Vec::new();
-
-            match kind {
-                0 => {
-                    let mut i = ctx.this() as i32;
-                    let end = ctx.arg(1) as i32;
-                    while if inclusive { i <= end } else { i < end } {
-                        vals.push(i as u32 as u64);
-                        i += 1;
-                    }
-                }
-
-                1 => {
-                    let mut i = ctx.arg_u64(0) as i64;
-                    let end = ctx.arg_u64(2) as i64;
-                    while if inclusive { i <= end } else { i < end } {
-                        vals.push(i as u64);
-                        i += 1;
-                    }
-                }
-
-                _ => return None,
-            }
-
-            let id = alloc_prim(ctx.vm, kind, vals);
-            Some(Ok(Some(id as u64)))
-        }
-
-        "map" | "mapToObj" | "mapToInt" | "mapToLong" | "mapToDouble" => {
-            let target = match ctx.method {
-                "map" => kind,
-                "mapToObj" => 3,
-                "mapToInt" => 0,
-                "mapToLong" => 1,
-                _ => 2,
-            };
-
-            if target == kind && ctx.method != "map" {
-                return None;
-            }
-
-            let func_id = ctx.arg(1);
-            let vals = prim_vals(ctx.vm, ctx.this(), kind);
-            let name = if target == 3 { "apply" } else { prim_apply(target) };
-            let mut mapped = Vec::with_capacity(vals.len());
-
-            for v in vals {
-                let res = match prim_call(ctx.vm, func_id, name, kind, v) {
-                    Ok(r) => r,
-                    Err(e) => return Some(Err(e)),
-                };
-
-                mapped.push(prim_mask(target, res));
-            }
-
-            let id = if target == 3 {
-                alloc_stream(ctx.vm, mapped.into_iter().map(|v| v as u32).collect())
-            } else {
-                alloc_prim(ctx.vm, target, mapped)
-            };
-
-            Some(Ok(Some(id as u64)))
-        }
-
-        "filter" => {
-            let pred_id = ctx.arg(1);
-            let vals = prim_vals(ctx.vm, ctx.this(), kind);
-            let mut filtered = Vec::new();
-
-            for v in vals {
-                let res = match prim_call(ctx.vm, pred_id, "test", kind, v) {
-                    Ok(r) => r,
-                    Err(e) => return Some(Err(e)),
-                };
-
-                if res != 0 {
-                    filtered.push(v);
-                }
-            }
-
-            let id = alloc_prim(ctx.vm, kind, filtered);
-            Some(Ok(Some(id as u64)))
-        }
-
-        "skip" | "limit" => {
-            let n = ctx.arg_u64(1) as i64;
-            if n < 0 {
-                return Some(Err("java.lang.IllegalArgumentException".to_string()));
-            }
-
-            let vals = prim_vals(ctx.vm, ctx.this(), kind);
-            let out: Vec<u64> = if ctx.method == "skip" {
-                vals.into_iter().skip(n as usize).collect()
-            } else {
-                vals.into_iter().take(n as usize).collect()
-            };
-
-            let id = alloc_prim(ctx.vm, kind, out);
-            Some(Ok(Some(id as u64)))
-        }
-
-        "count" => {
-            let vals = prim_vals(ctx.vm, ctx.this(), kind);
-            Some(Ok(Some(vals.len() as u64)))
-        }
-
-        "sorted" => {
-            let mut vals = prim_vals(ctx.vm, ctx.this(), kind);
-            match kind {
-                0 => vals.sort_by_key(|v| *v as u32 as i32),
-                1 => vals.sort_by_key(|v| *v as i64),
-                _ => vals.sort_by(|a, b| f64::from_bits(*a).total_cmp(&f64::from_bits(*b))),
-            }
-
-            let id = alloc_prim(ctx.vm, kind, vals);
-            Some(Ok(Some(id as u64)))
-        }
-
-        "distinct" => {
-            let vals = prim_vals(ctx.vm, ctx.this(), kind);
-            let mut seen: Vec<u64> = Vec::new();
-            let mut out: Vec<u64> = Vec::new();
-
-            for v in vals {
-                let key = if kind == 2 { double_canonical_bits(f64::from_bits(v)) } else { v };
-                if !seen.contains(&key) {
-                    seen.push(key);
-                    out.push(v);
-                }
-            }
-
-            let id = alloc_prim(ctx.vm, kind, out);
-            Some(Ok(Some(id as u64)))
-        }
-
-        crate::vm::METHOD_FOR_EACH | "forEachOrdered" => {
-            let consumer_id = ctx.arg(1);
-            let vals = prim_vals(ctx.vm, ctx.this(), kind);
-
-            for v in vals {
-                if let Err(e) = prim_call(ctx.vm, consumer_id, crate::vm::METHOD_ACCEPT, kind, v) {
-                    return Some(Err(e));
-                }
-            }
-
-            Some(ctx.ok_void())
-        }
-
-        "anyMatch" | "allMatch" | "noneMatch" => {
-            let pred_id = ctx.arg(1);
-            let vals = prim_vals(ctx.vm, ctx.this(), kind);
-            let mut seen_match = false;
-            let mut seen_nonmatch = false;
-
-            for v in vals {
-                let res = match prim_call(ctx.vm, pred_id, "test", kind, v) {
-                    Ok(r) => r,
-                    Err(e) => return Some(Err(e)),
-                };
-
-                if res != 0 {
-                    seen_match = true;
-                    // Only IntStream.anyMatch stopped at the first
-                    // match before; long and double scanned every
-                    // element. Keep that difference exact.
-                    if kind == 0 && ctx.method == "anyMatch" {
-                        return Some(Ok(Some(1)));
-                    }
-                } else {
-                    seen_nonmatch = true;
-                }
-            }
-
-            let result = match ctx.method {
-                "anyMatch" => seen_match,
-                "allMatch" => !seen_nonmatch,
-                _ => !seen_match,
-            };
-
-            Some(Ok(Some(result as u64)))
-        }
-
-        "findFirst" | "findAny" => {
-            let vals = prim_vals(ctx.vm, ctx.this(), kind);
-            let id = make_prim_optional(ctx.vm, kind, vals.into_iter().next());
-            Some(Ok(Some(id as u64)))
-        }
-
-        "reduce" => {
-            let vals = prim_vals(ctx.vm, ctx.this(), kind);
-            let sig_prefix = match kind {
-                0 => "(Ljava/util/function/IntBinaryOperator;",
-                1 => "(Ljava/util/function/LongBinaryOperator;",
-                _ => "(Ljava/util/function/DoubleBinaryOperator;",
-            };
-
-            if ctx.sig.unwrap_or("").starts_with(sig_prefix) {
-                let op_id = ctx.arg(1);
-                let mut iter = vals.into_iter();
-                let mut acc = match iter.next() {
-                    Some(v) => v,
-
-                    None => {
-                        let id = make_prim_optional(ctx.vm, kind, None);
-                        return Some(Ok(Some(id as u64)));
-                    }
-                };
-
-                for v in iter {
-                    acc = match prim_binary(ctx.vm, op_id, kind, acc, v) {
-                        Ok(r) => prim_mask(kind, r),
-                        Err(e) => return Some(Err(e)),
-                    };
-                }
-
-                let id = make_prim_optional(ctx.vm, kind, Some(acc));
-                Some(Ok(Some(id as u64)))
-            } else {
-                let mut acc = if kind == 0 { ctx.arg(1) as u64 } else { ctx.arg_u64(1) };
-                let op_id = if kind == 0 { ctx.arg(2) } else { ctx.arg(3) };
-
-                for v in vals {
-                    acc = match prim_binary(ctx.vm, op_id, kind, acc, v) {
-                        Ok(r) => prim_mask(kind, r),
-                        Err(e) => return Some(Err(e)),
-                    };
-                }
-
-                Some(Ok(Some(acc)))
-            }
-        }
-
-        "toArray" => {
-            let vals = prim_vals(ctx.vm, ctx.this(), kind);
-            let (element_type, data) = match kind {
-                0 => ("I", ArrayData::Int(vals.into_iter().map(|v| v as u32 as i32).collect())),
-                1 => ("J", ArrayData::Long(vals.into_iter().map(|v| v as i64).collect())),
-                _ => ("D", ArrayData::Double(vals.into_iter().map(f64::from_bits).collect())),
-            };
-
-            let id = ctx.vm.heap.alloc(DalvikObject::Array {
-                element_type: crate::vm::intern_class_name(element_type),
-                data,
-            });
-
-            Some(Ok(Some(id as u64)))
-        }
-
-        "boxed" => {
-            let vals = prim_vals(ctx.vm, ctx.this(), kind);
-            let boxed_class = match kind {
-                0 => "Ljava/lang/Integer;",
-                1 => "Ljava/lang/Long;",
-                _ => "Ljava/lang/Double;",
-            };
-
-            let mut elems = Vec::with_capacity(vals.len());
-            for v in vals {
-                let mut fields = crate::hash::InternalMap::default();
-                fields.insert(crate::vm::FIELD_VALUE.to_string(), v as u32);
-                if kind != 0 {
-                    fields.insert(crate::vm::FIELD_VALUE_HIGH.to_string(), (v >> 32) as u32);
-                }
-
-                let id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                    class_name: crate::vm::intern_class_name(boxed_class),
-                    fields: fields.into(),
-                });
-
-                elems.push(id);
-            }
-
-            let id = alloc_stream(ctx.vm, elems);
-            Some(Ok(Some(id as u64)))
-        }
-
-        _ => None,
-    }
+        _ => return None,
+    };
+    Some(Ok(Some(id as u64)))
 }

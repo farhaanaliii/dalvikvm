@@ -467,10 +467,8 @@ impl Vm {
                         }
                     }
 
-                    DalvikObject::Native(NativeResource::Stream(ids)) => {
-                        for &child in ids {
-                            push!(child, &mut stack, &mut marked);
-                        }
+                    DalvikObject::Native(NativeResource::Stream(data)) => {
+                        data.mark_ids(&mut |child| push!(child, &mut stack, &mut marked));
                     }
 
                     _ => {}

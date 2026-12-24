@@ -2254,7 +2254,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 points
             };
 
-            let id = ctx.vm.heap.alloc(DalvikObject::Native(NativeResource::PrimStream(0, vals.into_iter().map(|v| v as u64).collect())));
+            let id = ctx.vm.heap.alloc(DalvikObject::Native(NativeResource::Stream(crate::vm::StreamData::elems(0, vals.into_iter().map(|v| v as u64).collect()))));
             Some(Ok(Some(id as u64)))
         }
 

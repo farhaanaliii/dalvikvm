@@ -116,12 +116,99 @@ impl ArrayData {
 // Zip stream entry: name, data, method, time millis, comment.
 pub type ZipEntry = (String, Vec<u8>, i32, i64, Option<String>);
 
+// One lazy stream pipeline for object and primitive streams. Kind
+// tags: 0 int, 1 long, 2 double, 3 object. Values ride as u64 words:
+// int zero-extended, long and double raw bits, object heap ids.
+// Intermediate operations only append an op; nothing runs until a
+// terminal operation pulls, so laziness and short-circuit counts
+// match the JDK. `used` enforces the operated-upon rule.
+#[derive(Debug, Clone)]
+pub enum StreamOp {
+    Filter(u32, u8),
+    Map(u32, u8, u8),
+    Peek(u32, u8),
+    FlatMap(u32, u8, u8),
+    Distinct(u8),
+    Sorted(u32, u8),
+    Limit(u64),
+    Skip(u64),
+    TakeWhile(u32, u8),
+    DropWhile(u32, u8),
+}
+
+#[derive(Debug, Clone)]
+pub enum StreamSource {
+    Elems(Vec<u64>),
+    Collection(u32),
+    Spliterator(u32),
+    SpliteratorSupplier(u32),
+    Range(i64, i64, bool),
+    Iterate { seed: u64, next_fn: u32, pred: u32 },
+    Generate(u32),
+    Concat(u32, u32),
+}
+
+#[derive(Debug, Clone)]
+pub struct StreamData {
+    pub kind: u8,
+    pub source: StreamSource,
+    pub ops: Vec<StreamOp>,
+    pub used: bool,
+    pub close_handlers: Vec<u32>,
+}
+
+impl StreamData {
+    pub fn elems(kind: u8, elems: Vec<u64>) -> Self {
+        Self { kind, source: StreamSource::Elems(elems), ops: Vec::new(), used: false, close_handlers: Vec::new() }
+    }
+
+    pub fn objects(elems: Vec<u32>) -> Self {
+        Self::elems(3, elems.into_iter().map(|id| id as u64).collect())
+    }
+
+    // Every heap id this pipeline keeps alive: source elements and
+    // suppliers, operation functions, concat sides, close handlers.
+    pub fn mark_ids(&self, push: &mut impl FnMut(u32)) {
+        match &self.source {
+            StreamSource::Elems(elems) => {
+                if self.kind == 3 {
+                    for &id in elems {
+                        push(id as u32);
+                    }
+                }
+            }
+            StreamSource::Collection(id) | StreamSource::Spliterator(id) | StreamSource::SpliteratorSupplier(id) | StreamSource::Generate(id) => push(*id),
+            StreamSource::Range(..) => {}
+            StreamSource::Iterate { seed, next_fn, pred } => {
+                if self.kind == 3 {
+                    push(*seed as u32);
+                }
+                push(*next_fn);
+                push(*pred);
+            }
+            StreamSource::Concat(a, b) => {
+                push(*a);
+                push(*b);
+            }
+        }
+        for op in &self.ops {
+            match op {
+                StreamOp::Filter(f, _) | StreamOp::Map(f, _, _) | StreamOp::Peek(f, _) | StreamOp::FlatMap(f, _, _)
+                | StreamOp::Sorted(f, _) | StreamOp::TakeWhile(f, _) | StreamOp::DropWhile(f, _) => push(*f),
+                StreamOp::Distinct(_) | StreamOp::Limit(_) | StreamOp::Skip(_) => {}
+            }
+        }
+        for &handler in &self.close_handlers {
+            push(handler);
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum NativeResource {
     Hasher(String, Vec<u8>),
     Buffer(Vec<u8>),
-    Stream(Vec<u32>),
-    PrimStream(u8, Vec<u64>),
+    Stream(StreamData),
     Crc32(crc32fast::Hasher),
     Deflater(std::sync::Arc<std::sync::Mutex<flate2::Compress>>),
     Inflater(std::sync::Arc<std::sync::Mutex<flate2::Decompress>>),

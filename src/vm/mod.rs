@@ -1471,8 +1471,10 @@ fn approx_object_bytes(obj: &DalvikObject) -> usize {
 
         DalvikObject::Native(resource) => 32 + match resource {
             NativeResource::Hasher(_, buf) | NativeResource::Buffer(buf) => buf.len(),
-            NativeResource::Stream(ids) => ids.len() * 4,
-            NativeResource::PrimStream(kind, ids) => ids.len() * if *kind == 0 { 4 } else { 8 },
+            NativeResource::Stream(data) => match &data.source {
+                StreamSource::Elems(elems) => elems.len() * 8,
+                _ => 64,
+            },
             NativeResource::Crc32(_) | NativeResource::Deflater(_) | NativeResource::Inflater(_) => 256,
             NativeResource::ZipArchive(entries) => entries.iter().map(|e| e.0.len() + e.1.len() + 64).sum(),
         },

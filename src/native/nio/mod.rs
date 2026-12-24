@@ -3117,7 +3117,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             }
 
             let elems = lines.iter().map(|line| ctx.vm.heap.alloc_string(line)).collect();
-            let id = ctx.vm.heap.alloc(DalvikObject::Native(NativeResource::Stream(elems)));
+            let id = ctx.vm.heap.alloc(DalvikObject::Native(NativeResource::Stream(crate::vm::StreamData::objects(elems))));
             Some(Ok(Some(id as u64)))
         }
 
@@ -3372,7 +3372,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 paths.push(id);
             }
 
-            let stream_id = ctx.vm.heap.alloc(DalvikObject::Native(NativeResource::Stream(paths)));
+            let stream_id = ctx.vm.heap.alloc(DalvikObject::Native(NativeResource::Stream(crate::vm::StreamData::objects(paths))));
             Some(Ok(Some(stream_id as u64)))
         }
 
