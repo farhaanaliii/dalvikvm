@@ -179,7 +179,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             let der = read_byte_array(ctx.vm, key_bytes_id);
             let canonical = match crate::crypto::canonical_rsa_private_der(&der) {
                 Some(canonical) => canonical,
-                None => return Some(Err("java.security.spec.InvalidKeySpecException: invalid PKCS#8 RSA private key".to_string())),
+                None => return Some(Err("java.security.spec.InvalidKeySpecException: java.security.InvalidKeyException: IOException : null".to_string())),
             };
             let canonical_id = alloc_byte_array(ctx.vm, &canonical);
 
@@ -209,7 +209,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             let der = read_byte_array(ctx.vm, key_bytes_id);
             let canonical = match crate::crypto::canonical_rsa_public_der(&der) {
                 Some(canonical) => canonical,
-                None => return Some(Err("java.security.spec.InvalidKeySpecException: invalid X.509 RSA public key".to_string())),
+                None => return Some(Err("java.security.spec.InvalidKeySpecException: java.security.InvalidKeyException: IOException: null".to_string())),
             };
             let canonical_id = alloc_byte_array(ctx.vm, &canonical);
 
@@ -866,7 +866,9 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             let algo_id = ctx.arg(0);
             let algo = ctx.vm.heap.get_string(algo_id).unwrap_or("").to_string();
             if !digest_state::is_supported_digest(&algo) {
-                return Some(Err(no_such_algorithm(&algo)));
+                return Some(Err(format!(
+                    "java.security.NoSuchAlgorithmException: {algo} MessageDigest not available"
+                )));
             }
 
             let id = ctx
@@ -1374,7 +1376,10 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 return Some(Ok(None));
             }
             if !matches!(key_bytes.len(), 16 | 24 | 32) {
-                return Some(Err("java.security.InvalidKeyException: Invalid AES key length".to_string()));
+                return Some(Err(format!(
+                    "java.security.InvalidKeyException: Invalid AES key length: {} bytes",
+                    key_bytes.len()
+                )));
             }
 
             let iv_bytes = if param_id != 0 {
@@ -1652,7 +1657,9 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             let algo_id = ctx.arg(0);
             let algo = ctx.vm.heap.get_string(algo_id).unwrap_or("").to_string();
             if mac_digest_algo(&algo).is_none() {
-                return Some(Err(no_such_algorithm(&algo)));
+                return Some(Err(format!(
+                    "java.security.NoSuchAlgorithmException: Algorithm {algo} not available"
+                )));
             }
 
             let mut fields = crate::hash::InternalMap::default();
@@ -2410,7 +2417,10 @@ impl AesCipher {
             16 => Ok(Self::Aes128(aes::Aes128::new_from_slice(key).map_err(|e| e.to_string())?)),
             24 => Ok(Self::Aes192(aes::Aes192::new_from_slice(key).map_err(|e| e.to_string())?)),
             32 => Ok(Self::Aes256(aes::Aes256::new_from_slice(key).map_err(|e| e.to_string())?)),
-            _ => Err("java.security.InvalidKeyException: Invalid AES key length".to_string()),
+            _ => Err(format!(
+                "java.security.InvalidKeyException: Invalid AES key length: {} bytes",
+                key.len()
+            )),
         }
     }
 
@@ -2502,7 +2512,7 @@ fn pkcs7_unpad(data: &[u8], block_size: usize) -> Result<Vec<u8>, String> {
     }
 
     if diff != 0 {
-        return Err("javax.crypto.BadPaddingException: Invalid padding".to_string());
+        return Err("javax.crypto.BadPaddingException: Given final block not properly padded. Such issues can arise if a bad key is used during decryption.".to_string());
     }
     Ok(data[..data.len() - pad_len].to_vec())
 }
@@ -2880,6 +2890,12 @@ fn keygenerator_byte_count(algo: &str, keysize: u32) -> Result<usize, String> {
     };
 
     if !valid {
+        if upper == "AES" {
+            return Err(
+                "java.security.InvalidParameterException: Wrong keysize: must be equal to 128, 192 or 256"
+                    .to_string(),
+            );
+        }
         return Err(format!("java.security.InvalidParameterException: invalid key size {bits} for {algo}"));
     }
 
@@ -3109,14 +3125,19 @@ struct Transformation {
 }
 
 fn validate_cipher_transformation(t: &str) -> Result<Transformation, String> {
+    // The JDK names the whole transformation in this message, not
+    // just the unsupported part.
+    let no_provider = || {
+        format!("java.security.NoSuchAlgorithmException: Cannot find any provider supporting {t}")
+    };
     let parts: Vec<&str> = t.split('/').collect();
     if parts.len() > 3 || parts.iter().any(|part| part.is_empty()) {
-        return Err(no_such_algorithm(t));
+        return Err(no_provider());
     }
 
     let algorithm = parts[0].to_ascii_uppercase();
     if algorithm != "AES" && algorithm != "RSA" {
-        return Err(no_such_algorithm(t));
+        return Err(no_provider());
     }
 
     let mode = parts.get(1).copied().unwrap_or("ECB").to_ascii_uppercase();
@@ -3126,7 +3147,7 @@ fn validate_cipher_transformation(t: &str) -> Result<Transformation, String> {
         mode == "ECB" || mode == "CBC"
     };
     if !mode_ok {
-        return Err(no_such_algorithm(t));
+        return Err(no_provider());
     }
 
     let default_padding = if algorithm == "RSA" { "PKCS1Padding" } else { "PKCS5Padding" };
