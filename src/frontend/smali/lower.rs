@@ -1755,6 +1755,9 @@ mod tests {
     fn unknown_mnemonic_fails_by_name() {
         let classes = parse_all(".class Lx;\n.super Ljava/lang/Object;\n.method public static main()V\n.registers 1\npacked-switch v0, :x\nreturn-void\n.end method\n").unwrap();
         assert!(lower(&classes).unwrap_err().contains("packed-switch"));
+    }
+
+    #[test]
     fn access_flag_bits_are_pinned_exactly() {
         // All 19 words, exact bit each. No smali or dex writer
         // exists, so round-trip stops at smali to IR bits, named.
