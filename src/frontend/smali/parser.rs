@@ -124,6 +124,8 @@ pub struct Method {
     pub params: Vec<Param>,
     pub debug_lines: Vec<(usize, u32)>,
     pub debug_locals: Vec<Local>,
+    pub debug_prologue: Option<usize>,
+    pub debug_epilogue: Option<usize>,
     pub annotations: Vec<Annotation>,
 }
 
@@ -136,6 +138,7 @@ pub struct Class {
     pub interfaces: Vec<String>,
     pub fields: Vec<Vec<String>>,
     pub field_annotations: Vec<Vec<Annotation>>,
+    pub field_initial_values: Vec<Option<AnnotationValue>>,
     pub methods: Vec<Method>,
     pub annotations: Vec<Annotation>,
 }
@@ -425,6 +428,17 @@ fn payload_finish(payload: PendingPayload, method: &mut Method) -> Result<(), Pa
 }
 
 
+fn parse_field_initial(tokens: &[Token], line: u32) -> Result<Option<AnnotationValue>, ParseError> {
+    let parts = annotation_tokens(&tokens[1..]);
+    let Some(at) = parts.iter().position(|part| part == "=") else { return Ok(None) };
+    if at == 0 || !parts[at - 1].contains(':') { return Err(err(line, &format!("malformed .field initial value, expected .field <access> <name>:<type> = <value>, got '{}'", parts.join(" ")))); }
+    if !parts[..at].iter().any(|part| part == "static") { return Err(err(line, "malformed .field initial value, only a static field can have an initial value")); }
+    let mut index = at + 1;
+    if index >= parts.len() { return Err(err(line, "malformed .field initial value, expected a value after '='")); }
+    let value = annotation_value(&parts, &mut index, line).map_err(|_| err(line, &format!("unknown .field initial value '{}'", parts[at + 1])))?;
+    if index != parts.len() { return Err(err(line, &format!("unexpected tokens after .field initial value '{}'", parts[index]))); }
+    Ok(Some(value))
+}
 
 fn parse_param(tokens: &[Token], line: u32, method: &Method) -> Result<Param, ParseError> {
     if !method.insns.is_empty() { return Err(err(line, ".param must come before the first instruction")); }
@@ -583,6 +597,12 @@ pub fn parse(source: &str) -> Result<Class, ParseError> {
                     current.debug_locals[index].end = current.insns.len();
                     if current.debug_locals[index].start >= current.debug_locals[index].end { return Err(err(line, &format!(".local {register} has an empty range"))); }
                 }
+                ".prologue" | ".epilogue" => {
+                    if tokens.len() != 1 { return Err(err(line, &format!("malformed {head}, expected {head} with no arguments, got '{}'", texts(&tokens[1..]).join(" ")))); }
+                    let slot = if head == ".prologue" { &mut current.debug_prologue } else { &mut current.debug_epilogue };
+                    if slot.is_some() { return Err(err(line, &format!("duplicate {head} in this method"))); }
+                    *slot = Some(current.insns.len());
+                }
                 ".param" => {
                     let param = parse_param(tokens, line, current)?;
                     param_open = Some((line, false));
@@ -604,7 +624,7 @@ pub fn parse(source: &str) -> Result<Class, ParseError> {
                     current.labels.push((head[1..].into(), current.insns.len()))
                 }
                 _ if head.starts_with('.') => {
-                    return Err(err(line, "unsupported directive in method"));
+                    return Err(err(line, &format!("unsupported directive {head} in method")));
                 }
                 _ => current.insns.push(Insn {
                     mnemonic: head.into(),
@@ -652,6 +672,7 @@ pub fn parse(source: &str) -> Result<Class, ParseError> {
             ".annotation" => annotations.push(annotation_start(head, tokens, line, Some(if field_open { AnnotationTarget::Field } else { AnnotationTarget::Class }))?),
             ".end" if tokens.get(1).is_some_and(|t| t.text == "field") => field_open = false,
             ".field" => {
+                class.field_initial_values.push(parse_field_initial(tokens, line)?);
                 class.fields.push(texts(&tokens[1..]));
                 class.field_annotations.push(Vec::new());
                 field_open = true;
@@ -674,10 +695,12 @@ pub fn parse(source: &str) -> Result<Class, ParseError> {
                     params: Vec::new(),
                     debug_lines: Vec::new(),
                     debug_locals: Vec::new(),
+                    debug_prologue: None,
+                    debug_epilogue: None,
                     annotations: Vec::new(),
                 });
             }
-            _ => return Err(err(line, "unsupported directive outside method")),
+            _ => return Err(err(line, &format!("unsupported directive {head} outside method"))),
         }
     }
 
@@ -865,6 +888,28 @@ mod tests {
         assert_eq!(stray.message, ".end local v0 has no active .local");
         let malformed = parse(".class Lx;\n.method public static f()V\n.registers 1\n.local x0\nreturn-void\n.end method\n").unwrap_err();
         assert_eq!(malformed.message, "malformed .local register 'x0', expected v<N> or p<N>");
+    }
+
+    #[test]
+    fn field_initial_values_and_debug_markers_parse() {
+        let class = parse(".class Lx;\n.field public static final X:I = 0x2a\n.field public static final NAME:Ljava/lang/String; = \"hi\"\n.field public count:I\n.method public static f()V\n.registers 1\n.prologue\nnop\n.epilogue\nreturn-void\n.end method\n").unwrap();
+        assert_eq!(class.field_initial_values, [Some(AnnotationValue::Int(42)), Some(AnnotationValue::String("\"hi\"".into())), None]);
+        assert_eq!(class.fields[0].last().map(String::as_str), Some("0x2a"));
+        assert_eq!((class.methods[0].debug_prologue, class.methods[0].debug_epilogue), (Some(0), Some(1)));
+    }
+
+    #[test]
+    fn field_initial_and_marker_errors_name_the_problem() {
+        let instance = parse(".class Lx;\n.field public X:I = 0x1\n").unwrap_err();
+        assert_eq!((instance.line, instance.message.as_str()), (2, "malformed .field initial value, only a static field can have an initial value"));
+        let unknown = parse(".class Lx;\n.field public static X:I = mystery\n").unwrap_err();
+        assert_eq!(unknown.message, "unknown .field initial value 'mystery'");
+        let duplicate = parse(".class Lx;\n.method public static f()V\n.registers 1\n.prologue\n.prologue\nreturn-void\n.end method\n").unwrap_err();
+        assert_eq!(duplicate.message, "duplicate .prologue in this method");
+        let malformed = parse(".class Lx;\n.method public static f()V\n.registers 1\n.epilogue now\nreturn-void\n.end method\n").unwrap_err();
+        assert_eq!(malformed.message, "malformed .epilogue, expected .epilogue with no arguments, got 'now'");
+        let unsupported = parse(".class Lx;\n.method public static f()V\n.registers 1\n.bogus\nreturn-void\n.end method\n").unwrap_err();
+        assert_eq!(unsupported.message, "unsupported directive .bogus in method");
     }
 
     #[test]
