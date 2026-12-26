@@ -15,8 +15,8 @@
   512 MiB total across bootclasspath and classpath) fail
   over-cap inputs by name before they are read whole.
   Try/catch ranges, class, field, and method annotations,
-  parameter names, and referenced payloads lower into the
-  IR; debug info is partial, and parameter annotations,
+  parameter names, referenced payloads, and debug info
+  lower into the IR; parameter annotations,
   static field initial values, and method handle and method
   type annotation values fail by name as having no IR home
   yet. One

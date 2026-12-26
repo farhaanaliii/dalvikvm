@@ -37,8 +37,8 @@ statement. Smali is a minimal frontend slice: unsupported
 directives and mnemonics fail by name, several classes
 per file is a local extension. Try/catch ranges, class,
 field, and method annotations, parameter names, and
-referenced payloads lower into the IR; debug info is
-partial, and parameter annotations, static field initial
+referenced payloads, and debug info lower into the IR;
+parameter annotations, static field initial
 values, and method handle and method type annotation
 values fail by name as having no IR home yet. A `.smali`
 class argument and `.class` or `.java` classpath entries

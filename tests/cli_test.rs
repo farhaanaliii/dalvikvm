@@ -559,6 +559,26 @@ fn cli_multi_class_smali_file_directory_archive() {
 }
 
 #[test]
+fn cli_smali_debug_info_executes_and_invalid_local_names_line() {
+    let base = std::env::temp_dir().join(format!("dalvikvm-cli-debug-{}", std::process::id()));
+    std::fs::remove_dir_all(&base).ok();
+    std::fs::create_dir_all(&base).expect("debug dir");
+    let main = ".class public LMain;\n.super Ljava/lang/Object;\n.method public static main([Ljava/lang/String;)V\n.registers 3\n.param p0, \"args\"\n.prologue\n.line 10\n.local v0, \"out\":Ljava/io/PrintStream;\nsget-object v0, Ljava/lang/System;->out:Ljava/io/PrintStream;\n.line 11\nconst-string v1, \"debug\"\ninvoke-virtual {v0, v1}, Ljava/io/PrintStream;->println(Ljava/lang/String;)V\n.end local v0\n.epilogue\nreturn-void\n.end method\n";
+    let file = base.join("Main.smali");
+    std::fs::write(&file, main).expect("write debug main");
+    let out = run(&["-cp", file.to_str().expect("debug path"), "Main"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stdout(&out), "debug\n");
+    let bad = base.join("Bad.smali");
+    std::fs::write(&bad, ".class public LBad;\n.super Ljava/lang/Object;\n.method public static main([Ljava/lang/String;)V\n.registers 2\n.local v9, \"x\":I\nnop\n.end local v9\nreturn-void\n.end method\n").expect("write bad debug");
+    let out = run(&["-cp", bad.to_str().expect("bad path"), "Bad"]);
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains(&format!("'{}': LBad;: line 5: .local v9 is out of range (2 registers)", bad.display())), "{}", stderr(&out));
+    assert!(stdout(&out).is_empty());
+    std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
 fn cli_smali_amplification_guard_names_file_and_split_cannot_dodge() {
     let base = std::env::temp_dir().join(format!("dalvikvm-cli-amplification-{}", std::process::id()));
     std::fs::remove_dir_all(&base).ok();
