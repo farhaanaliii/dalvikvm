@@ -1942,4 +1942,76 @@ mod tests {
             assert!(err.contains("class_idx 9999"), "threads {}: {}", threads, err);
         }
     }
+
+    fn annotation_strings() -> Vec<String> {
+        ["LMeta;", "value", "other", "LInner;"].iter().map(|s| s.to_string()).collect()
+    }
+
+    fn annotation_item(bytes: &[u8], budget: usize) -> Result<EncodedAnnotation, String> {
+        parse_annotation_item(bytes, 0, &annotation_strings(), &[0, 3], &[], &AtomicUsize::new(0), budget)
+    }
+
+    #[test]
+    fn nested_annotation_visibility_and_elements_are_pinned() {
+        // Item: visibility 2, type 0, one element "value" holding a
+        // nested annotation type 1 with one element "value" = int 7.
+        let item = annotation_item(&[2, 0, 1, 1, 0x1d, 1, 1, 1, 0x04, 7], usize::MAX).unwrap();
+        assert_eq!((item.visibility, item.type_name.as_str()), (2, "LMeta;"));
+        let AnnotationValue::Annotation(nested) = &item.elements["value"] else { panic!("nested annotation missing") };
+        assert_eq!((nested.visibility, nested.type_name.as_str()), (0, "LInner;"));
+        assert!(matches!(nested.elements["value"], AnnotationValue::Int(7)));
+
+        // Same nested annotation inside a 0x1c array element.
+        let item = annotation_item(&[1, 0, 1, 1, 0x1c, 2, 0x1d, 1, 1, 2, 0x3f, 0x04, 9], usize::MAX).unwrap();
+        let AnnotationValue::Array(values) = &item.elements["value"] else { panic!("array missing") };
+        let AnnotationValue::Annotation(nested) = &values[0] else { panic!("nested annotation missing") };
+        assert_eq!((nested.visibility, nested.type_name.as_str()), (0, "LInner;"));
+        assert!(matches!(nested.elements["other"], AnnotationValue::Boolean(true)));
+        assert!(matches!(values[1], AnnotationValue::Int(9)));
+    }
+
+    #[test]
+    fn annotation_duplicate_and_out_of_range_indexes_are_pinned() {
+        let item = annotation_item(&[0, 0, 2, 1, 0x04, 1, 1, 0x04, 2], usize::MAX).unwrap();
+        assert_eq!(item.elements.len(), 1);
+        assert!(matches!(item.elements["value"], AnnotationValue::Int(2)));
+
+        let item = annotation_item(&[0, 99, 1, 99, 0x1e], usize::MAX).unwrap();
+        assert_eq!(item.type_name, "");
+        assert!(matches!(item.elements[""], AnnotationValue::Null));
+    }
+
+    #[test]
+    fn annotation_depth_cap_is_pinned() {
+        let chain = |wraps: usize| {
+            let mut bytes = Vec::new();
+            for _ in 0..wraps {
+                bytes.extend_from_slice(&[0x1d, 0, 1, 1]);
+            }
+            bytes.extend_from_slice(&[0x04, 7]);
+            bytes
+        };
+        let read = |bytes: &[u8]| parse_encoded_value(&mut BinaryReader::new(bytes), &annotation_strings(), &[0, 3], &[], 0, &AtomicUsize::new(0), usize::MAX);
+
+        assert!(read(&chain(64)).is_ok());
+        assert_eq!(read(&chain(65)).unwrap_err(), "DEX encoded annotation nesting exceeds depth 64");
+    }
+
+    #[test]
+    fn annotation_hostile_counts_and_truncation_are_pinned() {
+        assert_eq!(annotation_item(&[0, 0, 100, 1, 0x04, 1], usize::MAX).unwrap_err(), "DEX annotation elements count 100 exceeds 3 remaining bytes");
+        assert_eq!(annotation_item(&[0, 0, 1, 1, 0x1d, 0, 100, 1, 0x04, 1], usize::MAX).unwrap_err(), "DEX annotation elements count 100 exceeds 3 remaining bytes");
+        assert_eq!(annotation_item(&[0, 0, 1, 1, 0x04], usize::MAX).unwrap_err(), "Unexpected end of data");
+    }
+
+    #[test]
+    fn annotation_budget_labels_and_order_are_pinned() {
+        let nested = [2, 0, 1, 1, 0x1d, 1, 1, 1, 0x04, 7];
+        // Outer charges: type 6, elements 64, name 5. Nested type
+        // charge 7 under "annotations" crosses a budget of 80.
+        assert_eq!(annotation_item(&nested, 80).unwrap_err(), "DEX annotations materialized size exceeds amplification budget 80");
+        // Nested element count charge 64 under "annotation elements"
+        // crosses a budget of 100 after the nested type charge.
+        assert_eq!(annotation_item(&nested, 100).unwrap_err(), "DEX annotation elements materialized size exceeds amplification budget 100");
+    }
 }
