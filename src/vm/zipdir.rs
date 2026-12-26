@@ -164,7 +164,7 @@ enum ZipEntryInner {
 // allocating and initialising fresh state per entry. The pool
 // is bounded; concurrent readers past it allocate as before.
 thread_local! {
-    static DECODER_POOL: std::cell::RefCell<Vec<Box<flate2::read::DeflateDecoder<EntryFile>>>> =
+    static DECODER_POOL: std::cell::RefCell<Vec<flate2::read::DeflateDecoder<EntryFile>>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
@@ -172,7 +172,7 @@ fn take_decoder(entry_file: EntryFile) -> Box<flate2::read::DeflateDecoder<Entry
     DECODER_POOL.with(|pool| match pool.borrow_mut().pop() {
         Some(mut decoder) => {
             decoder.reset(entry_file);
-            decoder
+            Box::new(decoder)
         }
         None => Box::new(flate2::read::DeflateDecoder::new_with_buf(
             entry_file,
@@ -185,7 +185,7 @@ fn return_decoder(decoder: Box<flate2::read::DeflateDecoder<EntryFile>>) {
     DECODER_POOL.with(|pool| {
         let mut pool = pool.borrow_mut();
         if pool.len() < 4 {
-            pool.push(decoder);
+            pool.push(*decoder);
         }
     });
 }
