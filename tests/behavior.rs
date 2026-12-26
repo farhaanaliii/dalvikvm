@@ -14,6 +14,11 @@ fn check(name: &str) {
     assert!(output.status.success(), "{name} exited with {}", output.status);
 
     let actual = String::from_utf8(output.stdout).unwrap().replace("\r\n", "\n");
+    // FileNotFoundException messages embed the OS error text, which the
+    // JDK also takes from the host: Windows says "The system cannot find
+    // the file/path specified." where Linux says "No such file or
+    // directory". Normalize the Windows wording to the fixture wording.
+    let actual = actual.replace("The system cannot find the file specified.", "No such file or directory").replace("The system cannot find the path specified.", "No such file or directory");
     let expected = expected.replace("\r\n", "\n");
     assert_eq!(actual, expected, "{name} output diverged from the JDK");
 }
