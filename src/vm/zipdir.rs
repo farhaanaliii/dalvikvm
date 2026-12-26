@@ -446,7 +446,7 @@ impl ZipEntryReader {
                 return_decoder(decoder);
             }
         }
-        self.buffer = Vec::new();
+        return_buffer(std::mem::take(&mut self.buffer));
         self.buf_pos = 0;
         self.buf_len = 0;
     }
@@ -471,6 +471,7 @@ impl ZipEntryReader {
 
     fn fill(&mut self) -> std::io::Result<()> {
         if self.buffer.is_empty() {
+            self.buffer = take_buffer();
             self.buffer.resize(self.buffer_capacity(), 0);
         }
         // One byte past the declared size is enough to prove the
