@@ -499,6 +499,7 @@ pub struct ClassDef {
     pub annotations: Vec<EncodedAnnotation>,
     pub field_annotations: HashMap<String, Vec<EncodedAnnotation>>,
     pub method_annotations: HashMap<u32, Vec<EncodedAnnotation>>,
+    pub parameter_annotations: HashMap<u32, Vec<Vec<EncodedAnnotation>>>,
 }
 
 
@@ -587,7 +588,7 @@ fn parse_class_defs(bytes: &[u8], class_defs_off: u32, class_defs_size: u32, tab
     parse_class_defs_workers(bytes, class_defs_off, count, tables, ClassDefWorkers { workers, spawn_budget: workers }, materialized, budget)
 }
 
-type ClassDefTables<'a> = (&'a [String], &'a [u32], &'a [FieldId], &'a [MethodId]);
+type ClassDefTables<'a> = (&'a [String], &'a [u32], &'a [FieldId], &'a [MethodId], &'a [ProtoId]);
 
 #[derive(Clone, Copy)]
 struct ClassDefWorkers {
@@ -636,7 +637,7 @@ fn parse_class_defs_workers(bytes: &[u8], class_defs_off: u32, count: usize, tab
 }
 
 fn parse_class_def(bytes: &[u8], class_defs_off: u32, i: usize, tables: ClassDefTables<'_>, materialized: &AtomicUsize, budget: usize) -> Result<ClassDef, String> {
-    let (strings, types, fields, methods) = tables;
+    let (strings, types, fields, methods, protos) = tables;
     let offset_pos = class_defs_off as usize + i * 32;
     let mut def_reader = BinaryReader::at(bytes, offset_pos);
     let class_idx = def_reader.read_u32()?;
@@ -690,18 +691,16 @@ fn parse_class_def(bytes: &[u8], class_defs_off: u32, i: usize, tables: ClassDef
         virtual_methods = read_encoded_methods(bytes, &mut data_reader, virtual_methods_size, methods.len(), materialized, budget)?;
     }
 
-    let (annotations, field_annotations, method_annotations) = if annotations_off != 0 {
-        parse_annotations_directory(
-            bytes,
-            annotations_off as usize,
-            strings,
-            types,
-            fields,
-            materialized,
-            budget,
-        )?
+    let mut declared_parameters = HashMap::new();
+    for method in direct_methods.iter().chain(&virtual_methods) {
+        let proto_idx = methods[method.method_idx as usize].proto_idx as usize;
+        let proto = protos.get(proto_idx).ok_or_else(|| format!("DEX method {} proto_idx {} out of bounds ({} protos)", method.method_idx, proto_idx, protos.len()))?;
+        declared_parameters.entry(method.method_idx).or_insert(proto.parameters.len());
+    }
+    let (annotations, field_annotations, method_annotations, parameter_annotations) = if annotations_off != 0 {
+        parse_annotations_directory(bytes, annotations_off as usize, &declared_parameters, methods.len(), &AnnotationContext { strings, types, fields, materialized, budget })?
     } else {
-        (Vec::new(), HashMap::new(), HashMap::new())
+        (Vec::new(), HashMap::new(), HashMap::new(), HashMap::new())
     };
 
     Ok(ClassDef {
@@ -720,6 +719,7 @@ fn parse_class_def(bytes: &[u8], class_defs_off: u32, i: usize, tables: ClassDef
         annotations,
         field_annotations,
         method_annotations,
+        parameter_annotations,
     })
 }
 
@@ -944,7 +944,7 @@ impl DexFile {
             methods.push(method);
         }
 
-        let class_defs = parse_class_defs(bytes, class_defs_off, class_defs_size, (&strings, &types, &fields, &methods), threads, &materialized, budget)?;
+        let class_defs = parse_class_defs(bytes, class_defs_off, class_defs_size, (&strings, &types, &fields, &methods, &protos), threads, &materialized, budget)?;
 
         let mut class_map = HashMap::new();
         for (i, def) in class_defs.iter().enumerate() {
@@ -1369,6 +1369,7 @@ impl DexFile {
                 annotations: Vec::new(),
                 field_annotations: HashMap::new(),
                 method_annotations: HashMap::new(),
+                parameter_annotations: HashMap::new(),
             });
         }
         let header = DexHeader {
@@ -1568,29 +1569,39 @@ fn parse_annotation_set(
     Ok(list)
 }
 
-type AnnotationMaps = (Vec<EncodedAnnotation>, HashMap<String, Vec<EncodedAnnotation>>, HashMap<u32, Vec<EncodedAnnotation>>);
+struct AnnotationContext<'a> { strings: &'a [String], types: &'a [u32], fields: &'a [FieldId], materialized: &'a AtomicUsize, budget: usize }
 
-fn parse_annotations_directory(
-    bytes: &[u8],
-    offset: usize,
-    strings: &[String],
-    types: &[u32],
-    fields: &[FieldId],
-    materialized: &AtomicUsize,
-    budget: usize,
-) -> Result<AnnotationMaps, String> {
+type AnnotationMaps = (Vec<EncodedAnnotation>, HashMap<String, Vec<EncodedAnnotation>>, HashMap<u32, Vec<EncodedAnnotation>>, HashMap<u32, Vec<Vec<EncodedAnnotation>>>);
+
+fn parse_parameter_annotations(bytes: &[u8], offset: usize, expected: usize, ctx: &AnnotationContext<'_>) -> Result<Vec<Vec<EncodedAnnotation>>, String> {
+    if offset == 0 { return Ok(vec![Vec::new(); expected]); }
+    if offset >= bytes.len() { return Err(format!("DEX parameter annotations offset {} out of bounds ({} bytes)", offset, bytes.len())); }
+    let mut reader = BinaryReader::at(bytes, offset);
+    let size = reader.read_u32()? as usize;
+    check_count(size, reader.remaining(), 4, "parameter annotations")?;
+    if size != expected { return Err(format!("DEX parameter annotations has {} entries, expected {} parameters", size, expected)); }
+    charge_amplification(ctx.materialized, (size + 1) * 64, ctx.budget, "parameter annotations")?;
+    let mut list = Vec::with_capacity(size);
+    for _ in 0..size {
+        let set_off = reader.read_u32()? as usize;
+        if set_off == 0 { list.push(Vec::new()); continue; }
+        if set_off >= bytes.len() { return Err(format!("DEX parameter annotations set offset {} out of bounds ({} bytes)", set_off, bytes.len())); }
+        list.push(parse_annotation_set(bytes, set_off, ctx.strings, ctx.types, ctx.fields, ctx.materialized, ctx.budget)?);
+    }
+    Ok(list)
+}
+
+fn parse_annotations_directory(bytes: &[u8], offset: usize, declared_parameters: &HashMap<u32, usize>, methods_len: usize, ctx: &AnnotationContext<'_>) -> Result<AnnotationMaps, String> {
     let mut reader = BinaryReader::at(bytes, offset);
     let class_ann_off = reader.read_u32()? as usize;
     let fields_size = reader.read_u32()? as usize;
     let methods_size = reader.read_u32()? as usize;
     let params_size = reader.read_u32()? as usize;
-    check_count(fields_size, reader.remaining(), 8, "field annotations")?;
-    check_count(methods_size, reader.remaining(), 8, "method annotations")?;
-    check_count(params_size, reader.remaining(), 8, "parameter annotations")?;
-    charge_amplification(materialized, (fields_size + methods_size) * 64, budget, "annotation directory")?;
+    check_count(fields_size + methods_size + params_size, reader.remaining(), 8, "annotation directory")?;
+    charge_amplification(ctx.materialized, (fields_size + methods_size + params_size) * 64, ctx.budget, "annotation directory")?;
 
     let class_annotations = if class_ann_off != 0 {
-        parse_annotation_set(bytes, class_ann_off, strings, types, fields, materialized, budget)?
+        parse_annotation_set(bytes, class_ann_off, ctx.strings, ctx.types, ctx.fields, ctx.materialized, ctx.budget)?
     } else {
         Vec::new()
     };
@@ -1599,15 +1610,15 @@ fn parse_annotations_directory(
     for _ in 0..fields_size {
         let field_idx = reader.read_u32()? as usize;
         let ann_off = reader.read_u32()? as usize;
-        let fname = if let Some(f) = fields.get(field_idx) {
-            strings.get(f.name_idx as usize).cloned().unwrap_or_default()
+        let fname = if let Some(f) = ctx.fields.get(field_idx) {
+            ctx.strings.get(f.name_idx as usize).cloned().unwrap_or_default()
         } else {
             String::new()
         };
 
-        charge_amplification(materialized, fname.len(), budget, "annotation directory")?;
+        charge_amplification(ctx.materialized, fname.len(), ctx.budget, "annotation directory")?;
         if ann_off != 0 && !fname.is_empty() {
-            let list = parse_annotation_set(bytes, ann_off, strings, types, fields, materialized, budget)?;
+            let list = parse_annotation_set(bytes, ann_off, ctx.strings, ctx.types, ctx.fields, ctx.materialized, ctx.budget)?;
             field_annotations.insert(fname, list);
         }
     }
@@ -1617,12 +1628,23 @@ fn parse_annotations_directory(
         let method_idx = reader.read_u32()?;
         let ann_off = reader.read_u32()? as usize;
         if ann_off != 0 {
-            let list = parse_annotation_set(bytes, ann_off, strings, types, fields, materialized, budget)?;
+            let list = parse_annotation_set(bytes, ann_off, ctx.strings, ctx.types, ctx.fields, ctx.materialized, ctx.budget)?;
             method_annotations.insert(method_idx, list);
         }
     }
 
-    Ok((class_annotations, field_annotations, method_annotations))
+    let mut parameter_annotations = HashMap::new();
+    for _ in 0..params_size {
+        let method_idx = reader.read_u32()?;
+        let ann_off = reader.read_u32()? as usize;
+        if method_idx as usize >= methods_len { return Err(format!("DEX parameter annotations method_idx {} out of bounds ({} methods)", method_idx, methods_len)); }
+        let expected = *declared_parameters.get(&method_idx).ok_or_else(|| format!("DEX parameter annotations method_idx {} is not declared in this class", method_idx))?;
+        if parameter_annotations.contains_key(&method_idx) { return Err(format!("DEX parameter annotations duplicate method_idx {}", method_idx)); }
+        let list = parse_parameter_annotations(bytes, ann_off, expected, ctx).map_err(|err| format!("DEX parameter annotations method_idx {}: {}", method_idx, err.strip_prefix("DEX ").unwrap_or(&err)))?;
+        parameter_annotations.insert(method_idx, list);
+    }
+
+    Ok((class_annotations, field_annotations, method_annotations, parameter_annotations))
 }
 
 fn parse_annotation_item(
@@ -1901,7 +1923,7 @@ mod tests {
         // them at budget zero. Order and first error must not change.
         let (bytes, types) = synthetic_class_defs(600);
         for spawn_budget in [0, 1, 3] {
-            let defs = parse_class_defs_workers(&bytes, 0, 600, (&[], &types, &[], &[]), ClassDefWorkers { workers: 4, spawn_budget }, &AtomicUsize::new(0), usize::MAX).unwrap();
+            let defs = parse_class_defs_workers(&bytes, 0, 600, (&[], &types, &[], &[], &[]), ClassDefWorkers { workers: 4, spawn_budget }, &AtomicUsize::new(0), usize::MAX).unwrap();
             assert_eq!(defs.len(), 600);
             for (i, def) in defs.iter().enumerate() {
                 assert_eq!(def.class_idx as usize, i, "spawn_budget {}", spawn_budget);
@@ -1912,7 +1934,7 @@ mod tests {
         bad[10 * 32..10 * 32 + 4].copy_from_slice(&9999u32.to_le_bytes());
         bad[500 * 32..500 * 32 + 4].copy_from_slice(&8888u32.to_le_bytes());
         for spawn_budget in [0, 1] {
-            let err = match parse_class_defs_workers(&bad, 0, 600, (&[], &types, &[], &[]), ClassDefWorkers { workers: 4, spawn_budget }, &AtomicUsize::new(0), usize::MAX) {
+            let err = match parse_class_defs_workers(&bad, 0, 600, (&[], &types, &[], &[], &[]), ClassDefWorkers { workers: 4, spawn_budget }, &AtomicUsize::new(0), usize::MAX) {
                 Ok(_) => panic!("bad class defs must fail"),
                 Err(err) => err,
             };
@@ -1920,11 +1942,76 @@ mod tests {
         }
     }
 
+    fn param_directory(entries: &[(u32, Option<Vec<Option<u8>>>)]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let push = |bytes: &mut Vec<u8>, value: u32| bytes.extend(value.to_le_bytes());
+        push(&mut bytes, 0); push(&mut bytes, 0); push(&mut bytes, 0); push(&mut bytes, entries.len() as u32);
+        let entry_pos = bytes.len();
+        for _ in entries { push(&mut bytes, 0); push(&mut bytes, 0); }
+        for (i, (method_idx, refs)) in entries.iter().enumerate() {
+            bytes[entry_pos + i * 8..entry_pos + i * 8 + 4].copy_from_slice(&method_idx.to_le_bytes());
+            let Some(refs) = refs else { continue };
+            let ref_off = bytes.len() as u32;
+            bytes[entry_pos + i * 8 + 4..entry_pos + i * 8 + 8].copy_from_slice(&ref_off.to_le_bytes());
+            push(&mut bytes, refs.len() as u32);
+            let refs_pos = bytes.len();
+            for _ in refs { push(&mut bytes, 0); }
+            for (j, visibility) in refs.iter().enumerate() {
+                let Some(visibility) = visibility else { continue };
+                let set_off = bytes.len() as u32;
+                bytes[refs_pos + j * 4..refs_pos + j * 4 + 4].copy_from_slice(&set_off.to_le_bytes());
+                push(&mut bytes, 1);
+                let item_off = (bytes.len() + 4) as u32;
+                push(&mut bytes, item_off);
+                bytes.extend([*visibility, 0, 0]);
+            }
+        }
+        bytes
+    }
+
+    fn parse_params(bytes: &[u8], budget: usize) -> Result<HashMap<u32, Vec<Vec<EncodedAnnotation>>>, String> {
+        let strings = vec!["LAnn;".to_string()];
+        let declared = HashMap::from([(0, 2)]);
+        parse_annotations_directory(bytes, 0, &declared, 4, &AnnotationContext { strings: &strings, types: &[0], fields: &[], materialized: &AtomicUsize::new(0), budget }).map(|maps| maps.3)
+    }
+
+    #[test]
+    fn parameter_annotations_directory_is_strict_and_aligned() {
+        let valid = param_directory(&[(0, Some(vec![Some(1), Some(2)]))]);
+        let parsed = parse_params(&valid, usize::MAX).unwrap();
+        assert_eq!(parsed[&0].iter().map(|inner| inner[0].visibility).collect::<Vec<_>>(), [1, 2]);
+        assert_eq!(parsed[&0][0][0].type_name, "LAnn;");
+        let empty = parse_params(&param_directory(&[(0, None)]), usize::MAX).unwrap();
+        assert_eq!(empty[&0].iter().map(|inner| inner.len()).collect::<Vec<_>>(), [0, 0]);
+        let empty_ref = parse_params(&param_directory(&[(0, Some(vec![None, Some(0)]))]), usize::MAX).unwrap();
+        assert_eq!((empty_ref[&0][0].len(), empty_ref[&0][1][0].visibility), (0, 0));
+
+        let cases: Vec<(Vec<u8>, &str)> = vec![
+            (param_directory(&[(0, None), (0, None)]), "DEX parameter annotations duplicate method_idx 0"),
+            (param_directory(&[(1, None)]), "DEX parameter annotations method_idx 1 is not declared in this class"),
+            (param_directory(&[(9, None)]), "DEX parameter annotations method_idx 9 out of bounds (4 methods)"),
+            (param_directory(&[(0, Some(vec![None]))]), "DEX parameter annotations method_idx 0: parameter annotations has 1 entries, expected 2 parameters"),
+            (param_directory(&[(0, Some(vec![None, None, None]))]), "DEX parameter annotations method_idx 0: parameter annotations has 3 entries, expected 2 parameters"),
+        ];
+        for (bytes, expected) in cases { assert_eq!(parse_params(&bytes, usize::MAX).unwrap_err(), expected); }
+
+        let mut short_directory = Vec::new();
+        for value in [0u32, 0, 0, 2, 0, 0] { short_directory.extend(value.to_le_bytes()); }
+        assert_eq!(parse_params(&short_directory, usize::MAX).unwrap_err(), "DEX annotation directory count 2 exceeds 8 remaining bytes");
+        let mut short_refs = Vec::new();
+        for value in [0u32, 0, 0, 1, 0, 24, 10] { short_refs.extend(value.to_le_bytes()); }
+        assert_eq!(parse_params(&short_refs, usize::MAX).unwrap_err(), "DEX parameter annotations method_idx 0: parameter annotations count 10 exceeds 0 remaining bytes");
+        let mut bad_offset = Vec::new();
+        for value in [0u32, 0, 0, 1, 0, 9999] { bad_offset.extend(value.to_le_bytes()); }
+        assert_eq!(parse_params(&bad_offset, usize::MAX).unwrap_err(), "DEX parameter annotations method_idx 0: parameter annotations offset 9999 out of bounds (24 bytes)");
+        assert!(parse_params(&valid, 63).unwrap_err().contains("materialized size exceeds amplification budget 63"));
+    }
+
     #[test]
     fn thread_count_keeps_order_and_first_error() {
         let (bytes, types) = synthetic_class_defs(600);
         for threads in [1, 2, 4, 64] {
-            let defs = parse_class_defs(&bytes, 0, 600, (&[], &types, &[], &[]), threads, &AtomicUsize::new(0), usize::MAX).unwrap();
+            let defs = parse_class_defs(&bytes, 0, 600, (&[], &types, &[], &[], &[]), threads, &AtomicUsize::new(0), usize::MAX).unwrap();
             assert_eq!(defs.len(), 600);
             for (i, def) in defs.iter().enumerate() {
                 assert_eq!(def.class_idx as usize, i, "threads {}", threads);
@@ -1935,7 +2022,7 @@ mod tests {
         bad[10 * 32..10 * 32 + 4].copy_from_slice(&9999u32.to_le_bytes());
         bad[500 * 32..500 * 32 + 4].copy_from_slice(&8888u32.to_le_bytes());
         for threads in [1, 4, 64] {
-            let err = match parse_class_defs(&bad, 0, 600, (&[], &types, &[], &[]), threads, &AtomicUsize::new(0), usize::MAX) {
+            let err = match parse_class_defs(&bad, 0, 600, (&[], &types, &[], &[], &[]), threads, &AtomicUsize::new(0), usize::MAX) {
                 Ok(_) => panic!("bad class defs must fail"),
                 Err(err) => err,
             };

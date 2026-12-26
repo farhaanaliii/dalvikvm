@@ -17,8 +17,8 @@
   Try/catch ranges, class, field, method, and parameter
   annotations, parameter names, referenced payloads, and
   debug info lower into the IR; dex parameter annotations
-  are not read yet and parameter annotations do not reach
-  reflection yet. Static field initial values and method
+  read into the same aligned IR home and parameter
+  annotations do not reach reflection yet. Static field initial values and method
   handle and method type annotation values fail by name
   as having no IR home yet. One
   `.smali` file may define several classes in sequence, a

@@ -372,11 +372,10 @@ fn emit_class(
                         .map(|list| annotations(list, dex, builder))
                         .unwrap_or_default()
                         .into_boxed_slice(),
-                    parameter_annotations: empty_parameter_annotations(
-                        dex.protos[dex.methods[method.method_idx as usize].proto_idx as usize]
-                            .parameters
-                            .len(),
-                    ),
+                    parameter_annotations: match def.parameter_annotations.get(&method.method_idx) {
+                        Some(list) => list.iter().map(|inner| annotations(inner, dex, builder).into_boxed_slice()).collect(),
+                        None => empty_parameter_annotations(dex.protos[dex.methods[method.method_idx as usize].proto_idx as usize].parameters.len()),
+                    },
                 })
             })
             .collect()
@@ -1084,5 +1083,33 @@ mod tests {
             assert_eq!(program_method.proto.0, dex_method.proto_idx as u32);
             assert_eq!(program_method.name.0, dex_method.name_idx);
         }
+    fn dex_parameter_annotations_emit_aligned() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
+        let mut files: Vec<_> = std::fs::read_dir(dir).unwrap().filter_map(|entry| entry.ok().map(|entry| entry.path())).filter(|path| path.extension().is_some_and(|ext| ext == "dex")).collect();
+        files.sort();
+        let mut found = None;
+        for path in &files {
+            let mut dex = DexFile::parse(&std::fs::read(path).unwrap()).unwrap();
+            let target = dex.class_defs.iter().enumerate().find_map(|(class, def)| {
+                def.direct_methods.iter().chain(&def.virtual_methods).enumerate().find_map(|(pos, method)| {
+                    let parameters = dex.protos[dex.methods[method.method_idx as usize].proto_idx as usize].parameters.len();
+                    (parameters >= 2).then_some((class, pos, method.method_idx, parameters, pos < def.direct_methods.len()))
+                })
+            });
+            if let Some((class, pos, method_idx, parameters, direct)) = target {
+                let ann = |visibility| EncodedAnnotation { visibility, type_name: "Ljava/lang/Deprecated;".to_string(), elements: HashMap::new() };
+                let mut list = vec![vec![ann(1)], vec![ann(2)]];
+                list.resize_with(parameters, Vec::new);
+                dex.class_defs[class].parameter_annotations.insert(method_idx, list);
+                found = Some((dex, class, pos, parameters, direct));
+                break;
+            }
+        }
+        let (dex, class, pos, parameters, direct) = found.expect("fixture method with two parameters");
+        let program = emit(&dex).unwrap();
+        let method = if direct { &program.classes[class].direct_methods[pos] } else { &program.classes[class].virtual_methods[pos - dex.class_defs[class].direct_methods.len()] };
+        assert_eq!(method.parameter_annotations.len(), parameters);
+        assert_eq!((method.parameter_annotations[0][0].visibility, method.parameter_annotations[1][0].visibility), (1, 2));
+        assert!(method.parameter_annotations[2..].iter().all(|inner| inner.is_empty()));
     }
 }
