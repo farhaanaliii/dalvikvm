@@ -1599,7 +1599,6 @@ type AnnotationMaps = (
     HashMap<u32, Vec<Vec<EncodedAnnotation>>>,
 );
 
-type AnnotationMaps = (Vec<EncodedAnnotation>, HashMap<String, Vec<EncodedAnnotation>>, HashMap<u32, Vec<EncodedAnnotation>>, HashMap<u32, Vec<Vec<EncodedAnnotation>>>);
 
 fn parse_parameter_annotations(bytes: &[u8], offset: usize, expected: usize, ctx: &AnnotationContext<'_>) -> Result<Vec<Vec<EncodedAnnotation>>, String> {
     if offset == 0 { return Ok(vec![Vec::new(); expected]); }
@@ -1630,7 +1629,6 @@ fn parse_annotations_directory(bytes: &[u8], offset: usize, declared_parameters:
     check_count(fields_size, reader.remaining(), 8, "field annotations")?;
     check_count(methods_size, reader.remaining(), 8, "method annotations")?;
     check_count(params_size, reader.remaining(), 8, "parameter annotations")?;
-    charge_amplification(materialized, (fields_size + methods_size + params_size) * 64, budget, "annotation directory")?;
 
     let class_annotations = if class_ann_off != 0 {
         parse_annotation_set(bytes, class_ann_off, ctx.strings, ctx.types, ctx.fields, ctx.materialized, ctx.budget)?
