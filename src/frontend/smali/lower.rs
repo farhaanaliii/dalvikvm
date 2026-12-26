@@ -1798,4 +1798,28 @@ mod tests {
         assert_eq!(empty, (Vec::<&str>::new(), ""));
         assert!(std::panic::catch_unwind(|| shorty_of("")).is_err());
     }
+
+    #[test]
+    fn escape_decoding_edges_are_pinned() {
+        assert_eq!(unescape(r#""\t\n\r\"\'\\A""#).unwrap(), "\t\n\r\"'\\A");
+        // Named gaps: backslash-b and backslash-f fail lowering
+        // today while the parser accepts them.
+        assert_eq!(unescape(r#""\b""#).unwrap_err(), r#"bad escape in string "\b""#);
+        assert_eq!(unescape(r#""\f""#).unwrap_err(), r#"bad escape in string "\f""#);
+        // Named gaps: short and signed unicode accepted today.
+        assert_eq!(unescape(r#""\u41""#).unwrap(), "A");
+        assert_eq!(unescape(r#""\u+041""#).unwrap(), "A");
+        assert_eq!(unescape(r#""\ud800""#).unwrap_err(), "bad unicode escape");
+        assert_eq!(unescape(r#""\ud83d\ude00""#).unwrap_err(), "bad unicode escape");
+        for text in [r#""\q""#, r#""\x41""#, r#""\101""#] {
+            assert_eq!(unescape(text).unwrap_err(), format!("bad escape in string {text}"), "{text}");
+        }
+        assert_eq!(unescape("\"abc\\\"").unwrap_err(), "bad escape in string \"abc\\\"");
+        assert_eq!(unescape("abc").unwrap_err(), "bad string literal abc");
+        let long = format!("\"{}\"", r"\n".repeat(10_000));
+        assert_eq!(unescape(&long).unwrap().len(), 10_000);
+        // Decoded value end to end through const-string lowering.
+        let program = lower(&parse_all(".class Lx;\n.super Ljava/lang/Object;\n.method public static f()V\n.registers 1\nconst-string v0, \"a\\tb\\u0041\"\nreturn-void\n.end method\n").unwrap()).unwrap();
+        assert!(program.strings.iter().any(|s| s.as_ref() == "a\tbA"));
+    }
 }

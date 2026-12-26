@@ -1515,4 +1515,38 @@ mod tests {
         let ok_field = format!(".class Lx;\n.field public x:{}I\n", "[".repeat(255));
         assert!(parse_one(&ok_field).is_ok());
     }
+
+    #[test]
+    fn escape_validation_edges_are_pinned() {
+        // Parser accepts backslash-b and backslash-f today;
+        // lowering rejects both. Drift pinned both sides, cut 5
+        // flips only under Farhan's unification decision.
+        assert!(check_string_token(r#""\b\f\t\n\r\"\'\\A""#, 3).is_ok());
+        // Named gap: lone surrogate passes parser validation.
+        assert!(check_string_token(r#""\ud800""#, 3).is_ok());
+        assert!(check_string_token(r#""\ud83d\ude00""#, 3).is_ok());
+        for (text, message) in [
+            (r#""\q""#, r#"malformed string escape '\q' in "\q""#),
+            (r#""\x41""#, r#"malformed string escape '\x' in "\x41""#),
+            (r#""\101""#, r#"malformed string escape '\1' in "\101""#),
+            (r#""\u41""#, r#"malformed string escape '\u41' in "\u41", expected \u followed by four hex digits"#),
+            (r#""\u+041""#, r#"malformed string escape '\u+041' in "\u+041", expected \u followed by four hex digits"#),
+            (r#""\uzzzz""#, r#"malformed string escape '\uzzzz' in "\uzzzz", expected \u followed by four hex digits"#),
+            ("abc", "malformed string abc, expected a quoted string"),
+        ] {
+            let err = check_string_token(text, 3).unwrap_err();
+            assert_eq!((err.line, err.message.as_str()), (3, message), "{text}");
+        }
+        let err = check_string_token("\"abc\\\"", 3).unwrap_err();
+        assert_eq!(err.message, "malformed string \"abc\\\", trailing backslash");
+        assert_eq!(annotation_char(r"'\b'"), Some(8));
+        assert_eq!(annotation_char(r"'\f'"), Some(12));
+        assert_eq!(annotation_char(r"'A'"), Some(65));
+        // Named gap: short unicode char accepted today.
+        assert_eq!(annotation_char(r"'\u41'"), Some(65));
+        assert_eq!(annotation_char(r"'\ud800'"), None);
+        assert_eq!(annotation_char(r"'\q'"), None);
+        let long = format!("\"{}\"", r"\n".repeat(10_000));
+        assert!(check_string_token(&long, 1).is_ok());
+    }
 }
