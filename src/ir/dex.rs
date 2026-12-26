@@ -888,7 +888,8 @@ fn emit_debug(builder: &mut Builder, code_builder: &CodeBuilder) -> DebugInfo {
                 reader
                     .read_uleb128()?
                     .checked_sub(1)
-                    .map(StringId),
+                    .and_then(|index| dex.strings.get(index as usize))
+                    .map(|name| builder.string(name)),
             );
         }
         let mut prologue_end = None;
@@ -968,12 +969,12 @@ fn emit_debug(builder: &mut Builder, code_builder: &CodeBuilder) -> DebugInfo {
                 0x08 => epilogue = code_builder.target(pc).ok().map(InsnId),
                 0x07 => {
                     prologue_end = Some(InsnId(
-                        builder.target(pc).unwrap_or(builder.index_of.len() as u32),
+                        code_builder.target(pc).unwrap_or(code_builder.index_of.len() as u32),
                     ));
                 }
                 0x08 => {
                     epilogue_begin = Some(InsnId(
-                        builder.target(pc).unwrap_or(builder.index_of.len() as u32),
+                        code_builder.target(pc).unwrap_or(code_builder.index_of.len() as u32),
                     ));
                 }
                 0x09 => {

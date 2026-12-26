@@ -990,6 +990,7 @@ fn lower_method(
     builder: &mut Builder,
     class_name: &str,
     method: &AstMethod,
+    annotation_default: Option<&AstValue>,
 ) -> Result<Method, String> {
     let open = method
         .signature
@@ -1016,6 +1017,10 @@ fn lower_method(
         ));
     }
     let annotations = builder.annotations(&method.annotations)?;
+    let annotation_default = match annotation_default {
+        Some(value) => Some(builder.ast_value(value)?),
+        None => None,
+    };
     let mut tries = Vec::new();
     for item in &method.tries {
         let mut handlers = Vec::new();
@@ -1043,6 +1048,56 @@ fn lower_method(
     }
     let debug = lower_debug(builder, method, registers, ins, &slots, flags & 0x500 == 0)?;
     let parameter_annotations = lower_parameter_annotations(builder, method, ins, &slots, params.len())?;
+    let mut locals = Vec::new();
+    let mut parameter_annotations: Vec<Vec<Annotation>> = vec![Vec::new(); params.len()];
+    let mut parameter_names: Vec<Option<StringId>> = vec![None; params.len()];
+    for param in &method.params {
+        let number: u16 = param.register[1..]
+            .parse()
+            .map_err(|_| format!("bad .param register '{}'", param.register))?;
+        let Some(slot) = slots.iter().position(|(slot, _)| *slot == number) else {
+            return Err(format!(
+                "line {}: .param {} does not name a parameter register",
+                param.line, param.register
+            ));
+        };
+        let index = if flags & 0x8 == 0 {
+            slot.checked_sub(1)
+        } else {
+            Some(slot)
+        };
+        if !param.annotations.is_empty() {
+            let Some(index) = index else {
+                return Err(format!(
+                    "line {}: parameter annotations on {} name the receiver, not a parameter",
+                    param.line, param.register
+                ));
+            };
+            parameter_annotations[index].extend(builder.annotations(&param.annotations)?);
+        }
+        let Some(name) = &param.name else {
+            continue;
+        };
+        let name = builder.string(&unescape(name)?);
+        if let Some(index) = index {
+            parameter_names[index] = Some(name);
+        }
+        locals.push(Local {
+            name: Some(name),
+            ty: Some(builder.ty(slots[slot].1)),
+            signature: None,
+            start: InsnId(0),
+            end: InsnId(method.insns.len() as u32),
+            register: registers - ins + number,
+        });
+    }
+    let debug = DebugInfo {
+        lines: Box::new([]),
+        locals: locals.into_boxed_slice(),
+        parameter_names: parameter_names.into_boxed_slice(),
+        prologue_end: method.debug_prologue.map(|index| InsnId(index as u32)),
+        epilogue_begin: method.debug_epilogue.map(|index| InsnId(index as u32)),
+    };
     let code = if flags & 0x500 != 0 {
         None
     } else {
@@ -1087,6 +1142,12 @@ fn lower_method(
         parameter_annotations,
         parameter_annotations: vec![Box::<[Annotation]>::default(); params.len()].into_boxed_slice(),
         annotation_default: None,
+        parameter_annotations: parameter_annotations
+            .into_iter()
+            .map(Vec::into_boxed_slice)
+            .collect::<Vec<_>>()
+            .into_boxed_slice(),
+        annotation_default,
     })
 }
 
@@ -1101,25 +1162,35 @@ fn lower_class(builder: &mut Builder, class: &AstClass) -> Result<Class, String>
         .transpose()?
         .map(|s| builder.string(&s));
     let annotations = builder.annotations(&class.annotations)?;
-    if class.field_annotations.len() != class.fields.len() {
+    if class.field_annotations.len() != class.fields.len()
+        || class.field_initial_values.len() != class.fields.len()
+    {
         return Err("field annotations do not align with fields".into());
     }
     let mut static_fields = Vec::new();
     let mut instance_fields = Vec::new();
     for (index, field) in class.fields.iter().enumerate() {
-        let (signature, access) = field
-            .split_last()
-            .ok_or_else(|| "empty .field".to_string())?;
-        if signature == "=" || access.iter().any(|word| word == "=") {
-            return Err("static field initial values have no IR home yet".into());
-        }
+        let (signature, access): (&str, &[String]) =
+            match field.iter().position(|word| word == "=") {
+                Some(at) if at > 0 => (&field[at - 1], &field[..at - 1]),
+                _ => {
+                    let (signature, access) = field
+                        .split_last()
+                        .ok_or_else(|| "empty .field".to_string())?;
+                    (signature, access)
+                }
+            };
         let flags = access_flags(access)?;
         let reference = builder.field(&format!("{}->{signature}", class.name))?;
+        let initial_value = match &class.field_initial_values[index] {
+            Some(value) => Some(builder.ast_value(value)?),
+            None => None,
+        };
         let field = Field {
             reference,
             access_flags: flags,
             annotations: builder.annotations(&class.field_annotations[index])?,
-            initial_value: None,
+            initial_value,
         };
         if flags & 0x8 != 0 {
             static_fields.push(field);
@@ -1129,10 +1200,43 @@ fn lower_class(builder: &mut Builder, class: &AstClass) -> Result<Class, String>
     }
     let mut direct_methods = Vec::new();
     let mut virtual_methods = Vec::new();
+    let defaults: HashMap<&str, &AstValue> = class
+        .annotations
+        .iter()
+        .find(|annotation| annotation.ty == "Ldalvik/annotation/AnnotationDefault;")
+        .and_then(|annotation| {
+            annotation
+                .elements
+                .iter()
+                .find(|(name, _)| name == "value")
+        })
+        .and_then(|(_, value)| match value {
+            AstValue::Annotation(defaults) => Some(
+                defaults
+                    .elements
+                    .iter()
+                    .map(|(name, value)| (name.as_str(), value))
+                    .collect(),
+            ),
+            _ => None,
+        })
+        .unwrap_or_default();
     for method in &class.methods {
         let lowered = lower_method(builder, &class.name, method)?;
         let name = &method.signature[..method.signature.find('(').unwrap()];
         if lowered.access_flags & 0xa != 0 || name.starts_with('<') { direct_methods.push(lowered); } else { virtual_methods.push(lowered); }
+        let name = &method.signature[..method.signature.find('(').unwrap()];
+        let lowered = lower_method(
+            &mut builder,
+            &class.name,
+            method,
+            defaults.get(name).copied(),
+        )?;
+        if lowered.access_flags & 0xa != 0 || name.starts_with('<') {
+            direct_methods.push(lowered);
+        } else {
+            virtual_methods.push(lowered);
+        }
     }
     Ok(Class {
         ty,
@@ -1829,5 +1933,41 @@ mod tests {
         // Decoded value end to end through const-string lowering.
         let program = lower(&parse_all(".class Lx;\n.super Ljava/lang/Object;\n.method public static f()V\n.registers 1\nconst-string v0, \"a\\tb\\u0041\"\nreturn-void\n.end method\n").unwrap()).unwrap();
         assert!(program.strings.iter().any(|s| s.as_ref() == "a\tbA"));
+        let class = parse(".class Lx;\n.super Ljava/lang/Object;\n.method public static f(I)V\n.registers 2\n.param p0\n.annotation runtime LMeta;\n.end annotation\n.end param\nreturn-void\n.end method\n").unwrap();
+        let program = lower(&class).unwrap();
+        let method = &program.classes[0].direct_methods[0];
+        assert_eq!(method.parameter_annotations.len(), 1);
+        assert_eq!(method.parameter_annotations[0][0].visibility, 1);
+    }
+
+    #[test]
+    fn smali_metadata_lowers_into_ir_homes() {
+        let class = parse(".class public abstract interface annotation Lx;\n.super Ljava/lang/Object;\n.annotation system Ldalvik/annotation/AnnotationDefault;\n    value = .subannotation Lx;\n        work = 0x7\n    .end subannotation\n.end annotation\n.field public static final X:I = 0x2a\n.method public abstract work()I\n.end method\n.method public static f(I)V\n.registers 2\n.param p0, \"count\"\n.annotation runtime LMark;\n.end annotation\n.end param\n.prologue\nnop\n.epilogue\nreturn-void\n.end method\n").unwrap();
+        let program = lower(&class).unwrap();
+        let class = &program.classes[0];
+        assert!(matches!(
+            class.static_fields[0].initial_value,
+            Some(AnnotationValue::Int(42))
+        ));
+        let work = class
+            .virtual_methods
+            .iter()
+            .find(|method| program.strings[program.methods[method.reference.index()].name.index()].as_ref() == "work")
+            .unwrap();
+        assert!(matches!(
+            work.annotation_default,
+            Some(AnnotationValue::Int(7))
+        ));
+        let f = &class.direct_methods[0];
+        let mark = f.parameter_annotations[0][0].ty;
+        assert_eq!(
+            program.strings[program.types[mark.index()].index()].as_ref(),
+            "LMark;"
+        );
+        let debug = &f.code.as_ref().unwrap().debug;
+        let name = debug.parameter_names[0].unwrap();
+        assert_eq!(program.strings[name.index()].as_ref(), "count");
+        assert_eq!(debug.prologue_end, Some(InsnId(0)));
+        assert_eq!(debug.epilogue_begin, Some(InsnId(1)));
     }
 }

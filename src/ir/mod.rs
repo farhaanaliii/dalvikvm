@@ -1627,7 +1627,7 @@ mod tests {
             Box::new(|p| p.classes[0].interfaces = vec![TypeId(0), TypeId(0)].into_boxed_slice()),
             Box::new(move |p| {
                 p.fields = vec![field].into_boxed_slice();
-                let member = Field { reference: FieldId(0), access_flags: 0, annotations: Box::new([]) };
+                let member = Field { reference: FieldId(0), access_flags: 0, annotations: Box::new([]), initial_value: None };
                 p.classes[0].static_fields = vec![member.clone()].into_boxed_slice();
                 p.classes[0].instance_fields = vec![member].into_boxed_slice();
             }),
@@ -1713,6 +1713,7 @@ mod tests {
             reference: FieldId(0),
             access_flags: 0,
             annotations: Box::new([]),
+            initial_value: None,
         }]
         .into_boxed_slice();
         let err = field_mismatch.validate().unwrap_err();
