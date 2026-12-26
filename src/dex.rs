@@ -1650,7 +1650,8 @@ fn parse_encoded_annotation(
 /// Raw encoded value with pool indexes unresolved. This is the one
 /// encoded-value reader: the dex frontend maps indexes to names
 /// with amplification charges, the IR frontend maps them to ids.
-/// Width, depth, and count checks are hostile-input checks and
+/// Enum arrives as both 0x1a and 0x1b in real dex; both read
+/// as Enum. Width, depth, and count checks are hostile-input checks and
 /// apply on both paths; charges apply only with a context.
 pub(crate) enum RawEncoded {
     Byte(i8),
@@ -1707,7 +1708,7 @@ pub(crate) fn parse_raw_encoded(reader: &mut BinaryReader, depth: usize, ctx: Op
     let max_size = match kind {
         0x00 => 1,
         0x02 | 0x03 => 2,
-        0x04 | 0x10 | 0x15 | 0x16 | 0x17 | 0x18 | 0x19 | 0x1a => 4,
+        0x04 | 0x10 | 0x15 | 0x16 | 0x17 | 0x18 | 0x19 | 0x1a | 0x1b => 4,
         0x06 | 0x11 => 8,
         0x1c..=0x1e => 1,
         0x1f => 2,
@@ -1742,7 +1743,7 @@ pub(crate) fn parse_raw_encoded(reader: &mut BinaryReader, depth: usize, ctx: Op
             if let Some(ctx) = ctx { ctx.charge(ctx.type_name(idx as usize).len(), "annotation values")?; }
             RawEncoded::Type(idx)
         }
-        0x19 | 0x1a => {
+        0x19 | 0x1a | 0x1b => {
             if let Some(ctx) = ctx && let Some((class, name)) = ctx.field_names(idx) {
                 ctx.charge(class.len() + name.len(), "annotation values")?;
             }
@@ -2077,7 +2078,7 @@ mod tests {
     fn raw_encoded_hostile_width_and_kind_are_pinned() {
         let read = |bytes: &[u8]| parse_raw_encoded(&mut BinaryReader::new(bytes), 0, None);
         assert!(matches!(read(&[0x1a, 3]).unwrap(), RawEncoded::Enum(3)));
-        assert_eq!(read(&[0x1b, 3]).err().unwrap(), "DEX encoded value has unknown type 0x1b");
+        assert!(matches!(read(&[0x1b, 3]).unwrap(), RawEncoded::Enum(3)));
         assert_eq!(read(&[0x20, 1, 2]).err().unwrap(), "DEX encoded value type 0x00 width 2 exceeds maximum 1");
         assert!(read(&[0x1c, 100, 0x04, 1]).is_err());
     }
