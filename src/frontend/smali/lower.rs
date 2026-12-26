@@ -999,6 +999,8 @@ fn lower_method(
     let debug = DebugInfo {
         lines: Box::new([]),
         locals: locals.into_boxed_slice(),
+        prologue: None,
+        epilogue: None,
     };
     let code = if flags & 0x500 != 0 {
         None

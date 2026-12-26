@@ -492,13 +492,17 @@ pub struct Local {
     pub register: u16,
 }
 
-/// Generic debug data: line table and locals, both keyed by
-/// instruction index. Absent debug info is empty tables, not a
+/// Generic debug data keyed by instruction index. Line,
+/// prologue, and epilogue positions may equal the instruction
+/// count, naming the end position after the last instruction.
+/// Absent debug info is empty tables and no markers, not a
 /// frontend-specific marker.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DebugInfo {
     pub lines: Box<[(InsnId, u32)]>,
     pub locals: Box<[Local]>,
+    pub prologue: Option<InsnId>,
+    pub epilogue: Option<InsnId>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1169,7 +1173,17 @@ impl Program {
             }
         }
         for (id, _) in &code.debug.lines {
-            target(*id, "debug line")?;
+            if id.index() > count {
+                return Err(format!(
+                    "debug line target {} out of range ({count} insns)",
+                    id.0
+                ));
+            }
+        }
+        for (id, what) in [(code.debug.prologue, "debug prologue"), (code.debug.epilogue, "debug epilogue")] {
+            if let Some(id) = id && id.index() > count {
+                return Err(format!("{what} target {} out of range ({count} insns)", id.0));
+            }
         }
         for local in &code.debug.locals {
             if local.start.index() > local.end.index() || local.end.index() > count {
@@ -1401,6 +1415,25 @@ mod tests {
                 .debug
                 .locals = vec![local].into_boxed_slice();
             assert!(program.validate().is_err());
+        }
+    }
+
+    #[test]
+    fn debug_positions_allow_end_and_reject_past_end() {
+        let mut valid = program(1);
+        let debug = &mut valid.classes[0].direct_methods[0].code.as_mut().unwrap().debug;
+        debug.lines = vec![(InsnId(2), 10)].into_boxed_slice();
+        debug.prologue = Some(InsnId(0));
+        debug.epilogue = Some(InsnId(2));
+        valid.validate().unwrap();
+        for set in [
+            |debug: &mut DebugInfo| debug.lines = vec![(InsnId(3), 10)].into_boxed_slice(),
+            |debug: &mut DebugInfo| debug.prologue = Some(InsnId(3)),
+            |debug: &mut DebugInfo| debug.epilogue = Some(InsnId(3)),
+        ] {
+            let mut bad = program(1);
+            set(&mut bad.classes[0].direct_methods[0].code.as_mut().unwrap().debug);
+            assert!(bad.validate().unwrap_err().contains("out of range (2 insns)"));
         }
     }
 

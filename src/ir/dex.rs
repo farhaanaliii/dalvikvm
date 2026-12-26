@@ -824,6 +824,8 @@ fn emit_debug(builder: &mut Builder, code_builder: &CodeBuilder) -> DebugInfo {
         let mut pc: i64 = 0;
         let mut lines = Vec::new();
         let mut locals: Vec<Local> = Vec::new();
+        let mut prologue = None;
+        let mut epilogue = None;
         let mut open: HashMap<u16, usize> = HashMap::new();
         let record = |lines: &mut Vec<(InsnId, u32)>, pc: i64, line: u32| {
             if let Ok(id) = code_builder.target(pc)
@@ -890,7 +892,8 @@ fn emit_debug(builder: &mut Builder, code_builder: &CodeBuilder) -> DebugInfo {
                         locals.push(local);
                     }
                 }
-                0x07 | 0x08 => {}
+                0x07 => prologue = code_builder.target(pc).ok().map(InsnId),
+                0x08 => epilogue = code_builder.target(pc).ok().map(InsnId),
                 0x09 => {
                     let _ = reader.read_uleb128()?;
                 }
@@ -905,6 +908,8 @@ fn emit_debug(builder: &mut Builder, code_builder: &CodeBuilder) -> DebugInfo {
         Ok(DebugInfo {
             lines: lines.into_boxed_slice(),
             locals: locals.into_boxed_slice(),
+            prologue,
+            epilogue,
         })
     })();
     parsed.unwrap_or_default()
