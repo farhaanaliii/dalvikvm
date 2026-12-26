@@ -617,15 +617,13 @@ pub fn parse(source: &str) -> Result<Class, ParseError> {
                 ".annotation" => annotations.push(annotation_start(head, tokens, line, Some(if param_open.is_some() { AnnotationTarget::Param } else { AnnotationTarget::Method }))?),
                 ".end" => return Err(stray_end_error(tokens, line)),
                 ".registers" | ".locals" => {
-                    let value = tokens
-                        .get(1)
-                        .and_then(|t| t.text.parse::<u16>().ok())
-                        .ok_or_else(|| err(line, "bad register count"))?;
-                    if head == ".registers" {
-                        current.registers = Some(value);
-                    } else {
-                        current.locals = Some(value);
+                    let value = tokens.get(1).filter(|_| tokens.len() == 2).and_then(|t| t.text.parse::<u16>().ok()).ok_or_else(|| err(line, &format!("malformed {head}, expected {head} <count>, got '{}'", texts(&tokens[1..]).join(" "))))?;
+                    if current.registers.is_some() || current.locals.is_some() {
+                        let previous = if current.registers.is_some() { ".registers" } else { ".locals" };
+                        let message = if previous == head { format!("duplicate {head} in this method") } else { format!("{head} conflicts with {previous} in this method, use only one register count directive") };
+                        return Err(err(line, &message));
                     }
+                    if head == ".registers" { current.registers = Some(value); } else { current.locals = Some(value); }
                 }
                 _ if head.starts_with(':') => {
                     current.labels.push((head[1..].into(), current.insns.len()))
@@ -979,6 +977,22 @@ mod tests {
         let malformed = parse(".class Lx;\n.end\n").unwrap_err();
         assert_eq!(malformed.message, "malformed .end, expected .end <kind>");
         assert!(parse(".class Lx;\n.field public count:I\n.end field\n").is_ok());
+    }
+
+    #[test]
+    fn register_count_directives_do_not_overwrite_each_other() {
+        let registers = parse(".class Lx;\n.method public static f(I)V\n.registers 2\nreturn-void\n.end method\n").unwrap();
+        assert_eq!((registers.methods[0].registers, registers.methods[0].locals), (Some(2), None));
+        let locals = parse(".class Lx;\n.method public static f(I)V\n.locals 1\nreturn-void\n.end method\n").unwrap();
+        assert_eq!((locals.methods[0].registers, locals.methods[0].locals), (None, Some(1)));
+        let duplicate = parse(".class Lx;\n.method public static f()V\n.registers 1\n.registers 2\nreturn-void\n.end method\n").unwrap_err();
+        assert_eq!((duplicate.line, duplicate.message.as_str()), (4, "duplicate .registers in this method"));
+        let both = parse(".class Lx;\n.method public static f(I)V\n.registers 2\n.locals 1\nreturn-void\n.end method\n").unwrap_err();
+        assert_eq!(both.message, ".locals conflicts with .registers in this method, use only one register count directive");
+        let reverse = parse(".class Lx;\n.method public static f(I)V\n.locals 1\n.registers 2\nreturn-void\n.end method\n").unwrap_err();
+        assert_eq!(reverse.message, ".registers conflicts with .locals in this method, use only one register count directive");
+        let malformed = parse(".class Lx;\n.method public static f()V\n.locals one two\nreturn-void\n.end method\n").unwrap_err();
+        assert_eq!(malformed.message, "malformed .locals, expected .locals <count>, got 'one two'");
     }
 
     #[test]
