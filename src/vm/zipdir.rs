@@ -237,7 +237,7 @@ impl ZipEntryReader {
             actual: 0,
             hasher: crc32fast::Hasher::new(),
             budget,
-            buffer: vec![0u8; ZIP_ENTRY_BUFFER_BYTES],
+            buffer: vec![0u8; meta.size.min(ZIP_ENTRY_BUFFER_BYTES as u64).max(1) as usize],
             buf_pos: 0,
             buf_len: 0,
             verified: false,

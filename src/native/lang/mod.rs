@@ -855,35 +855,6 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                         break;
                     }
 
-                    if let Some(mut archive) = ctx.vm.open_zip_archive(entry) {
-                        let clean_res = res_path.replace('\\', "/");
-                        if let Ok(mut zf) = archive.by_name(&clean_res) {
-                            use std::io::Read;
-                            let mut buf = Vec::new();
-                            if zf.by_ref().take(crate::vm::MAX_ZIP_ENTRY_BYTES + 1).read_to_end(&mut buf).is_ok()
-                                && buf.len() as u64 <= crate::vm::MAX_ZIP_ENTRY_BYTES
-                            {
-                                found_bytes = Some(buf);
-                                break;
-                            }
-                        }
-                    } else if let Ok(file) = std::fs::File::open(entry) {
-                        let reader = std::io::BufReader::new(file);
-                        if let Ok(mut archive) = zip::ZipArchive::new(reader) {
-                            let clean_res = res_path.replace('\\', "/");
-                            if let Ok(mut zf) = archive.by_name(&clean_res) {
-                                use std::io::Read;
-                                let mut buf = Vec::new();
-                                if zf.by_ref().take(crate::vm::MAX_ZIP_ENTRY_BYTES + 1).read_to_end(&mut buf).is_ok()
-                                    && buf.len() as u64 <= crate::vm::MAX_ZIP_ENTRY_BYTES
-                                {
-                                    found_bytes = Some(buf);
-                                    break;
-                                }
-                            }
-                        }
-                    }
-
                     let disk_path = std::path::Path::new(entry).join(&res_path);
                     if disk_path.exists()
                         && let Ok(data) = std::fs::read(disk_path) {

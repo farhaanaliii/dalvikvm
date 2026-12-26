@@ -1,6 +1,6 @@
 pub mod file;
 
-use crate::vm::{ArrayData, DalvikObject, Vm};
+use crate::vm::{ArrayData, DalvikObject, NativeResource, Vm};
 use super::common::{field_u32, file_not_found, format_arg, get_file_path};
 use super::call::NativeCall;
 
@@ -117,7 +117,7 @@ fn set_field_u32(fields: &mut crate::vm::InstanceFields, name: &str, value: u32)
 }
 
 fn is_unsupported_stream_class(clean: &str) -> bool {
-    matches!(clean, "java/io/PipedInputStream" | "java/io/PipedOutputStream" | "java/io/PipedReader" | "java/io/PipedWriter" | "java/io/ObjectInputStream" | "java/io/ObjectOutputStream" | "java/util/zip/GZIPInputStream" | "java/util/zip/GZIPOutputStream" | "java/util/zip/ZipInputStream" | "java/util/zip/ZipOutputStream" | "java/util/zip/InflaterInputStream" | "java/util/zip/DeflaterOutputStream" | "java/util/zip/CheckedInputStream" | "java/util/zip/CheckedOutputStream" | "java/security/DigestInputStream" | "java/security/DigestOutputStream" | "javax/crypto/CipherInputStream" | "javax/crypto/CipherOutputStream")
+    matches!(clean, "java/io/PipedInputStream" | "java/io/PipedOutputStream" | "java/io/PipedReader" | "java/io/PipedWriter" | "java/io/ObjectInputStream" | "java/io/ObjectOutputStream" | "java/util/zip/GZIPInputStream" | "java/util/zip/GZIPOutputStream" | "java/util/zip/ZipOutputStream" | "java/util/zip/InflaterInputStream" | "java/util/zip/DeflaterOutputStream" | "java/util/zip/CheckedInputStream" | "java/util/zip/CheckedOutputStream" | "java/security/DigestInputStream" | "java/security/DigestOutputStream" | "javax/crypto/CipherInputStream" | "javax/crypto/CipherOutputStream")
 }
 
 fn unsupported_stream_error(clean: &str) -> String {
@@ -146,6 +146,104 @@ fn check_node_open(vm: &Vm, id: u32) -> Result<&'static str, String> {
     }
 
     Ok(clean)
+}
+
+// Zip entry streams carry the central reader in a native resource;
+// every generic stream path reads through it in bounded chunks, so
+// a large entry never materialises behind a wrapper either.
+enum ZipStreamRef {
+    Entry(std::sync::Arc<std::sync::Mutex<crate::vm::ZipEntryReader>>),
+    Input(std::sync::Arc<std::sync::Mutex<crate::vm::ZipInputState>>),
+}
+
+fn zip_stream_ref(vm: &Vm, id: u32) -> Option<ZipStreamRef> {
+    let fields = match vm.heap.get(id) {
+        Some(DalvikObject::Instance { fields, .. }) => fields,
+        _ => return None,
+    };
+    if let Some(&native_id) = fields.get("zipStream")
+        && let Some(DalvikObject::Native(NativeResource::ZipStream(reader))) = vm.heap.get(native_id) {
+        return Some(ZipStreamRef::Entry(reader.clone()));
+    }
+    if let Some(&native_id) = fields.get("zipInput")
+        && let Some(DalvikObject::Native(NativeResource::ZipInput(state))) = vm.heap.get(native_id) {
+        return Some(ZipStreamRef::Input(state.clone()));
+    }
+    None
+}
+
+pub(crate) fn read_zip_stream_chunk(vm: &Vm, id: u32, out: &mut [u8]) -> Option<Result<usize, String>> {
+    let result = match zip_stream_ref(vm, id)? {
+        ZipStreamRef::Entry(reader) => reader.lock().unwrap().read(out),
+        ZipStreamRef::Input(state) => match state.lock().unwrap().current.as_mut() {
+            Some(reader) => reader.read(out),
+            None => Ok(0),
+        },
+    };
+    Some(result.map_err(|e| format!("java.util.zip.ZipException: {}", e)))
+}
+
+fn zip_stream_remaining(vm: &Vm, id: u32) -> Option<u64> {
+    Some(match zip_stream_ref(vm, id)? {
+        ZipStreamRef::Entry(reader) => reader.lock().unwrap().remaining(),
+        ZipStreamRef::Input(state) => state.lock().unwrap().current.as_ref().map(|reader| reader.remaining()).unwrap_or(0),
+    })
+}
+
+fn skip_zip_stream(vm: &Vm, id: u32, count: u64) -> Option<Result<u64, String>> {
+    let result = match zip_stream_ref(vm, id)? {
+        ZipStreamRef::Entry(reader) => reader.lock().unwrap().skip(count),
+        ZipStreamRef::Input(state) => match state.lock().unwrap().current.as_mut() {
+            Some(reader) => reader.skip(count),
+            None => Ok(0),
+        },
+    };
+    Some(result.map_err(|e| format!("java.util.zip.ZipException: {}", e)))
+}
+
+pub(crate) fn close_zip_stream(vm: &Vm, id: u32) {
+    if let Some(ZipStreamRef::Input(state)) = zip_stream_ref(vm, id) {
+        let mut state = state.lock().unwrap();
+        state.current = None;
+        let _ = std::fs::remove_file(&state.spool);
+    }
+}
+
+// Bounded chunk read from any guest stream, for spooling and other
+// consumers that must not pull byte by byte or materialise whole.
+pub(crate) fn read_stream_chunk(vm: &mut Vm, id: u32, out: &mut [u8]) -> Result<usize, String> {
+    if let Some(result) = read_zip_stream_chunk(vm, id, out) {
+        return result;
+    }
+    if let Ok(Some((cur, buf_id, pos, count))) = resolve_buf_stream(vm, id) {
+        let bytes = match vm.heap.get(buf_id) {
+            Some(DalvikObject::Array { data: ArrayData::Byte(bytes), .. }) => {
+                let total = count.min(bytes.len());
+                let start = pos.min(total);
+                let take = out.len().min(total - start);
+                for i in 0..take {
+                    out[i] = bytes[start + i] as u8;
+                }
+                take
+            }
+            _ => 0,
+        };
+        if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(cur) {
+            set_field_u32(fields, crate::vm::FIELD_POS, (pos + bytes) as u32);
+        }
+        return Ok(bytes);
+    }
+    let mut n = 0usize;
+    while n < out.len() {
+        match read_stream_byte(vm, id)? {
+            Some(b) if b >= 0 => {
+                out[n] = b as u8;
+                n += 1;
+            }
+            _ => break,
+        }
+    }
+    Ok(n)
 }
 
 pub(crate) fn read_stream_byte(vm: &mut Vm, id: u32) -> Result<Option<i32>, String> {
@@ -245,6 +343,14 @@ pub(crate) fn read_stream_byte(vm: &mut Vm, id: u32) -> Result<Option<i32>, Stri
             };
         }
 
+        let mut zip_byte = [0u8; 1];
+        if let Some(result) = read_zip_stream_chunk(vm, cur, &mut zip_byte) {
+            return match result? {
+                0 => Ok(Some(-1)),
+                _ => Ok(Some(zip_byte[0] as i32)),
+            };
+        }
+
         if has_buf {
             if buf_id == 0 {
                 return Err(unsupported_stream_error(clean));
@@ -331,6 +437,9 @@ fn available_stream(vm: &Vm, id: u32) -> Result<u64, String> {
         if socket {
             return Ok(total);
         }
+        if let Some(remaining) = zip_stream_remaining(vm, cur) {
+            return Ok(total + remaining);
+        }
 
         if buf_id != 0 {
             if let Some(DalvikObject::Array { data: ArrayData::Byte(bytes), .. }) = vm.heap.get(buf_id) {
@@ -410,6 +519,10 @@ fn skip_stream(vm: &mut Vm, id: u32, n: i64) -> Result<u64, String> {
 
         if remaining == 0 || socket {
             return Ok(skipped);
+        }
+
+        if let Some(result) = skip_zip_stream(vm, cur, remaining) {
+            return Ok(skipped + result?);
         }
 
         if buf_id != 0 {
@@ -1204,7 +1317,7 @@ fn dis_read_bytes(ctx: &mut NativeCall, n: usize) -> Result<Vec<u8>, String> {
 }
 
 fn resolve_buf_stream(vm: &Vm, id: u32) -> Result<Option<(u32, u32, usize, usize)>, String> {
-    if clean_class_name(vm, id) == "java/io/SequenceInputStream" {
+    if clean_class_name(vm, id) == "java/io/SequenceInputStream" || zip_stream_remaining(vm, id).is_some() {
         return Ok(None);
     }
 
@@ -1298,6 +1411,23 @@ fn bulk_read_stream(ctx: &mut NativeCall, this_id: u32) -> Result<Option<u64>, S
     let (off, len) = if ctx.args.len() >= 4 { check_stream_range(ctx.arg(2), ctx.arg(3), total)? } else { (0, total) };
     if len == 0 {
         return Ok(Some(0));
+    }
+
+    {
+        let mut chunk = [0u8; 8192];
+        let want = len.min(chunk.len());
+        if let Some(result) = read_zip_stream_chunk(ctx.vm, this_id, &mut chunk[..want]) {
+            let n = result?;
+            if n == 0 {
+                return Ok(Some(0xffffffff));
+            }
+            if let Some(DalvikObject::Array { data: ArrayData::Byte(dst), .. }) = ctx.vm.heap.get_mut(dst_id) {
+                for i in 0..n {
+                    dst[off + i] = chunk[i] as i8;
+                }
+            }
+            return Ok(Some(n as u64));
+        }
     }
 
     if let Some((cur, buf_id, pos, count)) = resolve_buf_stream(ctx.vm, this_id)?
@@ -2079,6 +2209,23 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                 return Some(Err(unsupported_stream_error(c)));
             }
 
+            if zip_stream_remaining(ctx.vm, this_id).is_some() {
+                let mut bytes: Vec<i8> = Vec::new();
+                let mut chunk = [0u8; 8192];
+                loop {
+                    let n = match read_zip_stream_chunk(ctx.vm, this_id, &mut chunk).unwrap() {
+                        Ok(n) => n,
+                        Err(e) => return Some(Err(e)),
+                    };
+                    if n == 0 {
+                        break;
+                    }
+                    bytes.extend(chunk[..n].iter().map(|&b| b as i8));
+                }
+                let id = ctx.vm.heap.alloc(DalvikObject::Array { element_type: crate::vm::intern_class_name("B"), data: ArrayData::Byte(bytes) });
+                return Some(Ok(Some(id as u64)));
+            }
+
             let bytes: Vec<i8> = match drain_buf_stream(ctx.vm, this_id, usize::MAX) {
                 Ok(Some(bytes)) => bytes,
                 Ok(None) => {
@@ -2212,6 +2359,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                     crate::native::net::close_socket_handle(handle);
                 }
 
+                close_zip_stream(ctx.vm, cur);
                 ctx.vm.open_files.remove(&cur);
                 let node_clean = clean_class_name(ctx.vm, cur);
                 if node_clean != "java/io/ByteArrayInputStream" && node_clean != "java/io/ByteArrayOutputStream" && node_clean != "java/io/StringWriter"

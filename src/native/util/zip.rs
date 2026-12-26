@@ -8,8 +8,7 @@ use super::super::common::{field_u32, file_not_found, get_file_path, get_file_pa
 use super::super::call::NativeCall;
 use super::{civil_from_days, days_from_civil};
 
-const MAX_ZIP_ENTRY_BYTES: u64 = crate::vm::MAX_ZIP_ENTRY_BYTES;
-const MAX_ZIP_ENTRIES: usize = 1_000_000;
+const MAX_ZIP_ENTRIES: usize = crate::vm::MAX_ZIP_ENTRIES;
 
 fn insert_entry_long(fields: &mut crate::hash::InternalMap<String, u32>, low_key: &str, high_key: &str, value: u64) {
     fields.insert(low_key.to_string(), value as u32);
@@ -421,59 +420,42 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             if in_id == 0 {
                 return Some(Err("java.lang.NullPointerException".to_string()));
             }
-            let mut bytes = Vec::new();
-            loop {
-                match crate::native::io::read_stream_byte(ctx.vm, in_id) {
-                    Ok(Some(b)) if b >= 0 => {
-                        bytes.push(b as u8);
-                        if bytes.len() as u64 > MAX_ZIP_ENTRY_BYTES {
-                            return Some(Err("java.lang.OutOfMemoryError: zip stream too large".to_string()));
-                        }
+
+            // Spool the guest stream to a temp file in bounded
+            // chunks; entries then stream from disk through the
+            // central reader instead of materialising in RAM.
+            static SPOOL_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let spool = std::env::temp_dir().join(format!("dalvikvm-zipinput-{}-{}", std::process::id(), SPOOL_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+            let spool_result = (|| -> Result<crate::vm::ZipDir, String> {
+                use std::io::Write;
+                let mut file = std::fs::File::create(&spool).map_err(|e| format!("java.io.IOException: {}", e))?;
+                let mut chunk = [0u8; crate::vm::ZIP_ENTRY_BUFFER_BYTES];
+                loop {
+                    let n = crate::native::io::read_stream_chunk(ctx.vm, in_id, &mut chunk)?;
+                    if n == 0 {
+                        break;
                     }
-                    Ok(_) => break,
-                    Err(e) => return Some(Err(e)),
+                    file.write_all(&chunk[..n]).map_err(|e| format!("java.io.IOException: {}", e))?;
                 }
-            }
-
-            let mut entries = Vec::new();
-            if !bytes.is_empty() {
-                let mut archive = match zip::ZipArchive::new(std::io::Cursor::new(bytes)) {
-                    Ok(archive) => archive,
-                    Err(e) => return Some(Err(format!("java.util.zip.ZipException: {}", e))),
-                };
-                if archive.len() > MAX_ZIP_ENTRIES {
-                    return Some(Err("java.util.zip.ZipException: too many entries".to_string()));
+                drop(file);
+                if std::fs::metadata(&spool).map(|m| m.len()).unwrap_or(0) == 0 {
+                    return Ok(crate::vm::ZipDir::default());
                 }
-
-                let mut total_expanded: u64 = 0;
-                for index in 0..archive.len() {
-                    use std::io::Read;
-                    let mut file = match archive.by_index(index) {
-                        Ok(file) => file,
-                        Err(e) => return Some(Err(format!("java.util.zip.ZipException: {}", e))),
-                    };
-                    let mut data = Vec::new();
-                    if let Err(e) = file.by_ref().take(MAX_ZIP_ENTRY_BYTES + 1).read_to_end(&mut data) {
-                        return Some(Err(format!("java.io.IOException: {}", e)));
-                    }
-
-                    total_expanded = total_expanded.saturating_add(data.len() as u64);
-                    if data.len() as u64 > MAX_ZIP_ENTRY_BYTES || total_expanded > MAX_ZIP_ENTRY_BYTES {
-                        return Some(Err("java.lang.OutOfMemoryError: zip entry too large".to_string()));
-                    }
-                    let method = match file.compression() {
-                        zip::CompressionMethod::Stored => 0,
-                        _ => 8,
-                    };
-                    let time = file.last_modified().map(dos_to_epoch_millis).unwrap_or(-1);
-                    entries.push((file.name().map(|n| n.into_owned()).unwrap_or_default(), data, method, time, None));
+                let mut file = std::fs::File::open(&spool).map_err(|e| format!("java.io.IOException: {}", e))?;
+                crate::vm::parse_zip_dir_file(&mut file).ok_or_else(|| "java.util.zip.ZipException: invalid zip stream".to_string())
+            })();
+            let dir = match spool_result {
+                Ok(dir) => dir,
+                Err(e) => {
+                    let _ = std::fs::remove_file(&spool);
+                    return Some(Err(e));
                 }
-            }
+            };
 
-            let archive_id = ctx.vm.heap.alloc(DalvikObject::Native(NativeResource::ZipArchive(entries)));
-            set_field(ctx.vm, this_id, "zipArchive", archive_id);
-            set_field(ctx.vm, this_id, "zipIndex", u32::MAX);
-            set_field(ctx.vm, this_id, "zipPos", 0);
+            let state = crate::vm::ZipInputState { spool, dir, index: 0, current: None, budget: crate::vm::ZipBudget::streaming() };
+            let state_id = ctx.vm.heap.alloc(DalvikObject::Native(NativeResource::ZipInput(Arc::new(Mutex::new(state)))));
+            set_field(ctx.vm, this_id, "zipInput", state_id);
+            set_field(ctx.vm, this_id, crate::vm::FIELD_IN, in_id);
             Some(Ok(None))
         }
 
@@ -482,47 +464,63 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             if field_u32(ctx.vm, this_id, crate::vm::FIELD_CLOSED) != 0 {
                 return Some(Err("java.io.IOException: Stream closed".to_string()));
             }
-            let next = field_u32(ctx.vm, this_id, "zipIndex").wrapping_add(1);
-            let entry = zip_entries_mut(ctx, this_id).and_then(|entries| entries.get(next as usize).cloned());
-            match entry {
-                Some((name, data, method, time, _)) => {
-                    let mut hasher = crc32fast::Hasher::new();
-                    hasher.update(&data);
-                    let crc = hasher.finalize() as u64;
-                    set_field(ctx.vm, this_id, "zipIndex", next);
-                    set_field(ctx.vm, this_id, "zipPos", 0);
-                    let id = zip_entry_object(ctx, &name, data.len() as u64, method, time, crc);
-                    Some(Ok(Some(id as u64)))
+            let state_id = field_u32(ctx.vm, this_id, "zipInput");
+            let state = match ctx.vm.heap.get(state_id) {
+                Some(DalvikObject::Native(NativeResource::ZipInput(state))) => state.clone(),
+                _ => return Some(Ok(Some(0))),
+            };
+            let entry = {
+                let mut state = state.lock().unwrap();
+                if let Some(current) = state.current.as_mut() {
+                    let remaining = current.remaining();
+                    if let Err(e) = current.skip(remaining) {
+                        return Some(Err(format!("java.util.zip.ZipException: {}", e)));
+                    }
                 }
-                None => Some(Ok(Some(0))),
-            }
+                state.current = None;
+                let Some(name) = state.dir.order().get(state.index).cloned() else {
+                    return Some(Ok(Some(0)));
+                };
+                let meta = state.dir.get(&name).unwrap().clone();
+                state.index += 1;
+                let reader = match crate::vm::ZipEntryReader::open(&state.spool.to_string_lossy(), &name, &meta, state.budget.clone()) {
+                    Ok(reader) => reader,
+                    Err(e) => return Some(Err(format!("java.util.zip.ZipException: {}", e))),
+                };
+                state.current = Some(reader);
+                (name, meta)
+            };
+            let (name, meta) = entry;
+            let id = zip_entry_object(ctx, &name, meta.size(), meta.method() as i32, meta.mod_time_ms(), meta.crc() as u64);
+            Some(Ok(Some(id as u64)))
         }
 
         ("java/util/zip/ZipInputStream", "closeEntry") => {
-            set_field(ctx.vm, ctx.this(), "zipPos", u32::MAX);
+            let state_id = field_u32(ctx.vm, ctx.this(), "zipInput");
+            if let Some(DalvikObject::Native(NativeResource::ZipInput(state))) = ctx.vm.heap.get(state_id) {
+                let state = state.clone();
+                let mut state = state.lock().unwrap();
+                if let Some(current) = state.current.as_mut() {
+                    let remaining = current.remaining();
+                    if let Err(e) = current.skip(remaining) {
+                        return Some(Err(format!("java.util.zip.ZipException: {}", e)));
+                    }
+                }
+                state.current = None;
+            }
             Some(Ok(None))
         }
 
         ("java/util/zip/ZipInputStream", "read") => {
             let this_id = ctx.this();
-            let index = field_u32(ctx.vm, this_id, "zipIndex");
-            let pos = field_u32(ctx.vm, this_id, "zipPos") as usize;
-            if index == u32::MAX || pos == u32::MAX as usize {
-                return Some(Ok(Some(u64::MAX)));
-            }
-            let data = zip_entries_mut(ctx, this_id)
-                .and_then(|entries| entries.get(index as usize))
-                .map(|e| e.1.clone())
-                .unwrap_or_default();
-            if pos >= data.len() {
-                return Some(Ok(Some(u64::MAX)));
-            }
-
             if ctx.args.len() == 1 {
-                set_field(ctx.vm, this_id, "zipPos", (pos + 1) as u32);
-                return Some(Ok(Some(data[pos] as u64)));
+                let mut byte = [0u8; 1];
+                return Some(match crate::native::io::read_zip_stream_chunk(ctx.vm, this_id, &mut byte) {
+                    Some(Ok(0)) | None => Ok(Some(u64::MAX)),
+                    Some(Ok(_)) => Ok(Some(byte[0] as u64)),
+                    Some(Err(e)) => Err(e),
+                });
             }
-
             let arr_id = ctx.arg(1);
             if arr_id == 0 {
                 return Some(Err("java.lang.NullPointerException".to_string()));
@@ -542,29 +540,36 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             if len == 0 {
                 return Some(Ok(Some(0)));
             }
-            let count = len.min(data.len() - pos);
+            let mut chunk = vec![0u8; len.min(crate::vm::ZIP_ENTRY_BUFFER_BYTES)];
+            let n = match crate::native::io::read_zip_stream_chunk(ctx.vm, this_id, &mut chunk) {
+                Some(Ok(0)) | None => return Some(Ok(Some(u64::MAX))),
+                Some(Ok(n)) => n,
+                Some(Err(e)) => return Some(Err(e)),
+            };
             if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = ctx.vm.heap.get_mut(arr_id) {
-                for i in 0..count {
-                    b[off + i] = data[pos + i] as i8;
+                for i in 0..n {
+                    b[off + i] = chunk[i] as i8;
                 }
             }
-            set_field(ctx.vm, this_id, "zipPos", (pos + count) as u32);
-            Some(Ok(Some(count as u64)))
+            Some(Ok(Some(n as u64)))
         }
 
         ("java/util/zip/ZipInputStream", "available") => {
-            let this_id = ctx.this();
-            let index = field_u32(ctx.vm, this_id, "zipIndex");
-            let pos = field_u32(ctx.vm, this_id, "zipPos") as usize;
-            let remaining = zip_entries_mut(ctx, this_id)
-                .and_then(|entries| entries.get(index as usize))
-                .map(|e| e.1.len().saturating_sub(pos))
-                .unwrap_or(0);
-            Some(Ok(Some(remaining as u64)))
+            let state_id = field_u32(ctx.vm, ctx.this(), "zipInput");
+            let remaining = match ctx.vm.heap.get(state_id) {
+                Some(DalvikObject::Native(NativeResource::ZipInput(state))) => {
+                    let state = state.lock().unwrap();
+                    state.current.as_ref().map(|reader| reader.remaining()).unwrap_or(0)
+                }
+                _ => 0,
+            };
+            Some(Ok(Some(remaining.min(i32::MAX as u64))))
         }
 
         ("java/util/zip/ZipInputStream", crate::vm::METHOD_CLOSE) => {
-            set_field(ctx.vm, ctx.this(), crate::vm::FIELD_CLOSED, 1);
+            let this_id = ctx.this();
+            crate::native::io::close_zip_stream(ctx.vm, this_id);
+            set_field(ctx.vm, this_id, crate::vm::FIELD_CLOSED, 1);
             Some(Ok(None))
         }
         ("java/util/zip/ZipFile", "<init>") => {
@@ -587,7 +592,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 Err(e) => return Some(Err(file_not_found(&path_str, &e))),
             }
 
-            if ctx.vm.open_zip_archive(&path_str).is_none() {
+            if ctx.vm.get_zip_dir(&path_str).is_none() && ctx.vm.open_zip_archive(&path_str).is_none() {
                 return Some(Err(format!("java.util.zip.ZipException: error in opening zip file {}", path_str)));
             }
 
@@ -608,8 +613,9 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             let name = ctx.vm.heap.get_string(name_id).unwrap_or("").to_string();
             let clean_name = name.replace('\\', "/");
             let path_str = get_file_path(ctx.vm, this_id).unwrap_or_default();
-            let mut found = ctx.vm.zip_entry_meta(&path_str, &clean_name);
-            let mut archive_meta: Option<(i64, i32, u64, u64)> = None;
+            let dir_meta = ctx.vm.get_zip_dir(&path_str).and_then(|dir| dir.get(&clean_name).cloned());
+            let mut found = dir_meta.as_ref().map(|meta| (clean_name.ends_with('/'), meta.size(), meta.mod_time_ms()));
+            let mut archive_meta: Option<(i64, i32, u64, u64)> = dir_meta.as_ref().map(|meta| (meta.mod_time_ms(), meta.method() as i32, meta.crc() as u64, meta.comp_size()));
 
             if found.is_none()
                 && let Some(mut archive) = ctx.vm.open_zip_archive(&path_str)
@@ -674,27 +680,25 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 .or_else(|| get_file_path(ctx.vm, entry_id))
                 .unwrap_or_default();
 
-            let mut entry_bytes = ctx.vm.read_zip_entry(&path_str, &clean_name);
-
-            if entry_bytes.is_none()
-                && let Some(mut archive) = ctx.vm.open_zip_archive(&path_str)
-                && let Ok(mut zf) = archive.by_name(&clean_name) {
-                use std::io::Read;
-                let mut bytes = Vec::new();
-                if zf.by_ref().take(MAX_ZIP_ENTRY_BYTES + 1).read_to_end(&mut bytes).is_ok() {
-                    if bytes.len() as u64 > MAX_ZIP_ENTRY_BYTES {
-                        return Some(Err("java.lang.OutOfMemoryError: zip entry too large".to_string()));
-                    }
-
-                    entry_bytes = Some(bytes);
+            match ctx.vm.open_zip_entry_stream(&path_str, &clean_name) {
+                Ok(Some(reader)) => {
+                    let native_id = ctx.vm.heap.alloc(DalvikObject::Native(NativeResource::ZipStream(Arc::new(Mutex::new(reader)))));
+                    let mut stream_fields = crate::hash::InternalMap::default();
+                    stream_fields.insert("zipStream".to_string(), native_id);
+                    let stream_id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                        class_name: crate::vm::intern_class_name("Ljava/io/ByteArrayInputStream;"),
+                        fields: stream_fields.into(),
+                    });
+                    return Some(Ok(Some(stream_id as u64)));
                 }
+                Ok(None) => {}
+                Err(e) => return Some(Err(format!("java.util.zip.ZipException: {}", e))),
             }
 
-            if let Some(bytes) = entry_bytes {
-                if bytes.len() as u64 > MAX_ZIP_ENTRY_BYTES {
-                    return Some(Err("java.lang.OutOfMemoryError: zip entry too large".to_string()));
-                }
-
+            // Archives the central parser rejects fall back to the
+            // capped materialising read; that cap is a RAM bound on
+            // this fallback, not a refusal of streaming entries.
+            if let Some(bytes) = ctx.vm.read_zip_entry(&path_str, &clean_name) {
                 let len = bytes.len();
                 let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
                     element_type: crate::vm::intern_class_name("B"),

@@ -1,0 +1,465 @@
+use dalvikvm::native::invoke_native;
+use dalvikvm::vm::{ArrayData, DalvikObject, Vm};
+use std::io::{Seek, SeekFrom, Write};
+
+fn crc32_zeros(len: u64) -> u32 {
+    let mut table = [0u32; 256];
+    for (i, slot) in table.iter_mut().enumerate() {
+        let mut crc = i as u32;
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xedb8_8320
+            } else {
+                crc >> 1
+            };
+        }
+        *slot = crc;
+    }
+    let mut crc = 0xffff_ffffu32;
+    for _ in 0..len {
+        crc = table[((crc ^ 0) & 0xff) as usize] ^ (crc >> 8);
+    }
+    !crc
+}
+
+// Stored entry whose data is a sparse hole: the archive declares and
+// logically contains `size` zero bytes without the test writing or
+// holding them.
+fn sparse_stored_zip(path: &std::path::Path, name: &str, size: u64) {
+    let crc = crc32_zeros(size);
+    let mut file = std::fs::File::create(path).unwrap();
+    let mut local = Vec::new();
+    local.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+    local.extend_from_slice(&20u16.to_le_bytes());
+    local.extend_from_slice(&0x0800u16.to_le_bytes());
+    local.extend_from_slice(&0u16.to_le_bytes());
+    local.extend_from_slice(&0u16.to_le_bytes());
+    local.extend_from_slice(&0u16.to_le_bytes());
+    local.extend_from_slice(&crc.to_le_bytes());
+    local.extend_from_slice(&(size as u32).to_le_bytes());
+    local.extend_from_slice(&(size as u32).to_le_bytes());
+    local.extend_from_slice(&(name.len() as u16).to_le_bytes());
+    local.extend_from_slice(&0u16.to_le_bytes());
+    local.extend_from_slice(name.as_bytes());
+    file.write_all(&local).unwrap();
+    file.seek(SeekFrom::Current(size as i64)).unwrap();
+
+    let central_offset = local.len() as u64 + size;
+    let mut central = Vec::new();
+    central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+    central.extend_from_slice(&20u16.to_le_bytes());
+    central.extend_from_slice(&20u16.to_le_bytes());
+    central.extend_from_slice(&0x0800u16.to_le_bytes());
+    central.extend_from_slice(&0u16.to_le_bytes());
+    central.extend_from_slice(&0u16.to_le_bytes());
+    central.extend_from_slice(&0u16.to_le_bytes());
+    central.extend_from_slice(&crc.to_le_bytes());
+    central.extend_from_slice(&(size as u32).to_le_bytes());
+    central.extend_from_slice(&(size as u32).to_le_bytes());
+    central.extend_from_slice(&(name.len() as u16).to_le_bytes());
+    central.extend_from_slice(&0u16.to_le_bytes());
+    central.extend_from_slice(&0u16.to_le_bytes());
+    central.extend_from_slice(&0u16.to_le_bytes());
+    central.extend_from_slice(&0u16.to_le_bytes());
+    central.extend_from_slice(&0u32.to_le_bytes());
+    central.extend_from_slice(&0u32.to_le_bytes());
+    central.extend_from_slice(name.as_bytes());
+    file.write_all(&central).unwrap();
+
+    let mut eocd = Vec::new();
+    eocd.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+    eocd.extend_from_slice(&0u16.to_le_bytes());
+    eocd.extend_from_slice(&0u16.to_le_bytes());
+    eocd.extend_from_slice(&1u16.to_le_bytes());
+    eocd.extend_from_slice(&1u16.to_le_bytes());
+    eocd.extend_from_slice(&(central.len() as u32).to_le_bytes());
+    eocd.extend_from_slice(&(central_offset as u32).to_le_bytes());
+    eocd.extend_from_slice(&0u16.to_le_bytes());
+    file.write_all(&eocd).unwrap();
+}
+
+fn instance(vm: &mut Vm, class: &str) -> u32 {
+    vm.heap.alloc(DalvikObject::Instance {
+        class_name: dalvikvm::vm::intern_class_name(class),
+        fields: dalvikvm::hash::InternalMap::default().into(),
+    })
+}
+
+#[test]
+fn zip_file_entry_over_old_cap_streams_in_bounded_chunks() {
+    let size = 512 * 1024 * 1024 + 1024 * 1024;
+    let dir = std::env::temp_dir().join(format!("dalvikvm-zip-stream-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("large.zip");
+    sparse_stored_zip(&path, "large.bin", size);
+
+    let mut vm = Vm::new();
+    let zip_id = instance(&mut vm, "Ljava/util/zip/ZipFile;");
+    let path_id = vm.heap.alloc_string(&path.to_string_lossy());
+    invoke_native(
+        &mut vm,
+        "java/util/zip/ZipFile",
+        "<init>",
+        "VL",
+        None,
+        false,
+        &[zip_id, path_id],
+    )
+    .unwrap();
+    let name_id = vm.heap.alloc_string("large.bin");
+    let entry_id = invoke_native(
+        &mut vm,
+        "java/util/zip/ZipFile",
+        "getEntry",
+        "LL",
+        None,
+        false,
+        &[zip_id, name_id],
+    )
+    .unwrap()
+    .unwrap() as u32;
+    assert_ne!(entry_id, 0);
+    let stream_id = invoke_native(
+        &mut vm,
+        "java/util/zip/ZipFile",
+        "getInputStream",
+        "LL",
+        None,
+        false,
+        &[zip_id, entry_id],
+    )
+    .expect("entry over the old 512MiB cap must stream, not refuse")
+    .unwrap() as u32;
+    assert_ne!(stream_id, 0);
+
+    let buf_id = vm.heap.alloc(DalvikObject::Array {
+        element_type: dalvikvm::vm::intern_class_name("B"),
+        data: ArrayData::Byte(vec![0; 64 * 1024]),
+    });
+    let mut total = 0u64;
+    let mut nonzero = 0u64;
+    loop {
+        let n = invoke_native(
+            &mut vm,
+            "java/io/InputStream",
+            "read",
+            "I[BII",
+            Some("([BII)I"),
+            false,
+            &[stream_id, buf_id, 0, 64 * 1024],
+        )
+        .unwrap()
+        .unwrap() as u32 as i32;
+        if n < 0 {
+            break;
+        }
+        assert!(n > 0 && n <= 64 * 1024, "chunk {n}");
+        total += n as u64;
+        if let Some(DalvikObject::Array {
+            data: ArrayData::Byte(bytes),
+            ..
+        }) = vm.heap.get(buf_id)
+        {
+            nonzero += bytes[..n as usize].iter().filter(|&&b| b != 0).count() as u64;
+        }
+    }
+    assert_eq!(total, size);
+    assert_eq!(nonzero, 0);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn stored_zip_bytes(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+    for (name, data) in entries {
+        let offset = out.len() as u32;
+        let crc = {
+            let mut table = [0u32; 256];
+            for (i, slot) in table.iter_mut().enumerate() {
+                let mut c = i as u32;
+                for _ in 0..8 {
+                    c = if c & 1 != 0 {
+                        (c >> 1) ^ 0xedb8_8320
+                    } else {
+                        c >> 1
+                    };
+                }
+                *slot = c;
+            }
+            let mut crc = 0xffff_ffffu32;
+            for &b in *data {
+                crc = table[((crc ^ b as u32) & 0xff) as usize] ^ (crc >> 8);
+            }
+            !crc
+        };
+        for (sig, extra) in [(0x0403_4b50u32, false), (0x0201_4b50u32, true)] {
+            let mut rec = Vec::new();
+            rec.extend_from_slice(&sig.to_le_bytes());
+            if extra {
+                rec.extend_from_slice(&20u16.to_le_bytes());
+            }
+            rec.extend_from_slice(&20u16.to_le_bytes());
+            rec.extend_from_slice(&0x0800u16.to_le_bytes());
+            rec.extend_from_slice(&0u16.to_le_bytes());
+            rec.extend_from_slice(&0u16.to_le_bytes());
+            rec.extend_from_slice(&0u16.to_le_bytes());
+            rec.extend_from_slice(&crc.to_le_bytes());
+            rec.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            rec.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            rec.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            rec.extend_from_slice(&0u16.to_le_bytes());
+            if extra {
+                rec.extend_from_slice(&0u16.to_le_bytes());
+                rec.extend_from_slice(&0u16.to_le_bytes());
+                rec.extend_from_slice(&0u16.to_le_bytes());
+                rec.extend_from_slice(&0u32.to_le_bytes());
+                rec.extend_from_slice(&offset.to_le_bytes());
+            }
+            rec.extend_from_slice(name.as_bytes());
+            if extra {
+                central.extend_from_slice(&rec);
+            } else {
+                out.extend_from_slice(&rec);
+                out.extend_from_slice(data);
+            }
+        }
+    }
+    let central_offset = out.len() as u32;
+    out.extend_from_slice(&central);
+    out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(central.len() as u32).to_le_bytes());
+    out.extend_from_slice(&central_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
+fn temp_zip(tag: &str, bytes: &[u8]) -> std::path::PathBuf {
+    let dir =
+        std::env::temp_dir().join(format!("dalvikvm-zip-stream-{tag}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("a.zip");
+    std::fs::write(&path, bytes).unwrap();
+    path
+}
+
+#[test]
+fn budget_charges_actual_bytes_not_declared_size() {
+    let data = vec![7u8; 100_000];
+    let path = temp_zip("budget", &stored_zip_bytes(&[("a.bin", &data)]));
+    let mut file = std::fs::File::open(&path).unwrap();
+    let dir = dalvikvm::vm::parse_zip_dir_file(&mut file).unwrap();
+    let meta = dir.get("a.bin").unwrap().clone();
+    let budget = dalvikvm::vm::ZipBudget::new(10_000);
+    let mut reader =
+        dalvikvm::vm::ZipEntryReader::open(path.to_str().unwrap(), "a.bin", &meta, budget.clone())
+            .unwrap();
+    assert_eq!(
+        reader.buffer_capacity(),
+        dalvikvm::vm::ZIP_ENTRY_BUFFER_BYTES
+    );
+
+    let mut chunk = [0u8; 100];
+    assert_eq!(reader.read(&mut chunk).unwrap(), 100);
+    assert_eq!(
+        budget.lock().unwrap().used(),
+        100,
+        "only delivered actual bytes charge the budget"
+    );
+    let mut big = vec![0u8; 8192];
+    let mut err = None;
+    loop {
+        match reader.read(&mut big) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(e) => {
+                err = Some(e.to_string());
+                break;
+            }
+        }
+    }
+    assert!(
+        err.unwrap().contains("budget"),
+        "actual bytes over budget must stop the read"
+    );
+    assert!(budget.lock().unwrap().used() > 10_000);
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
+fn crc_and_declared_size_consistency_enforced() {
+    let data = b"hello zip streaming world";
+    let mut bytes = stored_zip_bytes(&[("a.txt", data)]);
+    // Corrupt CRC in local header and central directory.
+    bytes[14] ^= 0xff;
+    let cd = bytes
+        .windows(4)
+        .position(|w| w == [0x50, 0x4b, 0x01, 0x02])
+        .unwrap();
+    bytes[cd + 16] ^= 0xff;
+    let path = temp_zip("crc", &bytes);
+    let mut vm = Vm::new();
+    assert!(vm.read_zip_entry(path.to_str().unwrap(), "a.txt").is_none());
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+
+    // Declared size smaller than actual stored data.
+    let mut bytes = stored_zip_bytes(&[("a.txt", data)]);
+    bytes[22..26].copy_from_slice(&5u32.to_le_bytes());
+    bytes[18..22].copy_from_slice(&5u32.to_le_bytes());
+    let cd = bytes
+        .windows(4)
+        .position(|w| w == [0x50, 0x4b, 0x01, 0x02])
+        .unwrap();
+    bytes[cd + 24..cd + 28].copy_from_slice(&5u32.to_le_bytes());
+    bytes[cd + 20..cd + 24].copy_from_slice(&5u32.to_le_bytes());
+    let path = temp_zip("size", &bytes);
+    let mut vm = Vm::new();
+    assert!(vm.read_zip_entry(path.to_str().unwrap(), "a.txt").is_none());
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
+fn entry_count_cap_and_materialised_cap() {
+    let mut bytes = stored_zip_bytes(&[("a.txt", b"x")]);
+    let eocd = bytes.len() - 22;
+    bytes[eocd + 8..eocd + 10].copy_from_slice(&0xffffu16.to_le_bytes());
+    bytes[eocd + 10..eocd + 12].copy_from_slice(&0xffffu16.to_le_bytes());
+    let path = temp_zip("count", &bytes);
+    let mut file = std::fs::File::open(&path).unwrap();
+    assert!(
+        dalvikvm::vm::parse_zip_dir_file(&mut file).is_none(),
+        "zip64 locator missing for saturated count"
+    );
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+
+    let size = 512 * 1024 * 1024 + 1024;
+    let dir = std::env::temp_dir().join(format!("dalvikvm-zip-stream-mat-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("large.zip");
+    sparse_stored_zip(&path, "large.bin", size);
+    let mut vm = Vm::new();
+    assert!(
+        vm.read_zip_entry(path.to_str().unwrap(), "large.bin")
+            .is_none(),
+        "materialised read keeps its RAM cap"
+    );
+    let mut reader = vm
+        .open_zip_entry_stream(path.to_str().unwrap(), "large.bin")
+        .unwrap()
+        .unwrap();
+    assert_eq!(reader.buffer_capacity(), 64 * 1024);
+    let budget = reader.budget();
+    assert_eq!(reader.skip(size).unwrap(), size);
+    assert_eq!(
+        budget.lock().unwrap().used(),
+        size,
+        "budget counts every actual byte"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn zip_input_stream_entries_stream_sequentially() {
+    let bytes = stored_zip_bytes(&[("one.txt", b"first"), ("two.txt", b"second entry")]);
+    let mut vm = Vm::new();
+    let arr_id = vm.heap.alloc(DalvikObject::Array {
+        element_type: dalvikvm::vm::intern_class_name("B"),
+        data: ArrayData::Byte(bytes.iter().map(|&b| b as i8).collect()),
+    });
+    let in_id = instance(&mut vm, "Ljava/io/ByteArrayInputStream;");
+    invoke_native(
+        &mut vm,
+        "java/io/ByteArrayInputStream",
+        "<init>",
+        "V[B",
+        Some("([B)V"),
+        false,
+        &[in_id, arr_id],
+    )
+    .unwrap();
+    let zip_id = instance(&mut vm, "Ljava/util/zip/ZipInputStream;");
+    invoke_native(
+        &mut vm,
+        "java/util/zip/ZipInputStream",
+        "<init>",
+        "VL",
+        None,
+        false,
+        &[zip_id, in_id],
+    )
+    .unwrap();
+
+    let mut seen = Vec::new();
+    loop {
+        let entry_id = invoke_native(
+            &mut vm,
+            "java/util/zip/ZipInputStream",
+            "getNextEntry",
+            "L",
+            None,
+            false,
+            &[zip_id],
+        )
+        .unwrap()
+        .unwrap() as u32;
+        if entry_id == 0 {
+            break;
+        }
+        let name_id = invoke_native(
+            &mut vm,
+            "java/util/zip/ZipEntry",
+            "getName",
+            "L",
+            None,
+            false,
+            &[entry_id],
+        )
+        .unwrap()
+        .unwrap() as u32;
+        let name = vm.heap.get_string(name_id).unwrap().to_string();
+        let buf_id = vm.heap.alloc(DalvikObject::Array {
+            element_type: dalvikvm::vm::intern_class_name("B"),
+            data: ArrayData::Byte(vec![0; 64]),
+        });
+        let n = invoke_native(
+            &mut vm,
+            "java/util/zip/ZipInputStream",
+            "read",
+            "I[BII",
+            Some("([BII)I"),
+            false,
+            &[zip_id, buf_id, 0, 64],
+        )
+        .unwrap()
+        .unwrap() as u32 as i32;
+        let text = match vm.heap.get(buf_id) {
+            Some(DalvikObject::Array {
+                data: ArrayData::Byte(b),
+                ..
+            }) => String::from_utf8(b[..n as usize].iter().map(|&x| x as u8).collect()).unwrap(),
+            _ => panic!("buffer missing"),
+        };
+        seen.push((name, text));
+    }
+    assert_eq!(
+        seen,
+        vec![
+            ("one.txt".to_string(), "first".to_string()),
+            ("two.txt".to_string(), "second entry".to_string())
+        ]
+    );
+    invoke_native(
+        &mut vm,
+        "java/util/zip/ZipInputStream",
+        "close",
+        "V",
+        None,
+        false,
+        &[zip_id],
+    )
+    .unwrap();
+}
