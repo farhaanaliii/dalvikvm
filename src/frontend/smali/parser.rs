@@ -477,6 +477,34 @@ fn check_method_signature(signature: &str, line: u32) -> Result<(), ParseError> 
     Ok(())
 }
 
+fn check_access(head: &str, access: &[String], line: u32) -> Result<(), ParseError> {
+    let allowed: &[&str] = match head {
+        ".class" => &["public", "private", "protected", "static", "final", "interface", "abstract", "synthetic", "annotation", "enum"],
+        ".field" => &["public", "private", "protected", "static", "final", "volatile", "transient", "synthetic", "enum"],
+        _ => &["public", "private", "protected", "static", "final", "synchronized", "bridge", "varargs", "native", "abstract", "strictfp", "synthetic", "constructor", "declared-synchronized"],
+    };
+    let known = ["public", "private", "protected", "static", "final", "synchronized", "volatile", "bridge", "transient", "varargs", "native", "interface", "abstract", "strictfp", "synthetic", "annotation", "enum", "constructor", "declared-synchronized"];
+    for (at, word) in access.iter().enumerate() {
+        if !known.contains(&word.as_str()) { return Err(err(line, &format!("unknown access flag '{word}' on {head}"))); }
+        if !allowed.contains(&word.as_str()) { return Err(err(line, &format!("access flag '{word}' is not valid on {head}"))); }
+        if access[..at].contains(word) { return Err(err(line, &format!("duplicate access flag '{word}' on {head}"))); }
+    }
+    let has = |word: &str| access.iter().any(|item| item == word);
+    let visibility: Vec<&str> = ["public", "private", "protected"].into_iter().filter(|word| has(word)).collect();
+    if visibility.len() > 1 { return Err(err(line, &format!("conflicting access flags '{}' and '{}' on {head}", visibility[0], visibility[1]))); }
+    let conflicts: &[(&str, &str)] = match head {
+        ".class" => &[("final", "abstract"), ("final", "interface")],
+        ".field" => &[("final", "volatile")],
+        _ => &[("abstract", "private"), ("abstract", "static"), ("abstract", "final"), ("abstract", "native"), ("abstract", "synchronized"), ("abstract", "strictfp"), ("abstract", "declared-synchronized"), ("native", "strictfp")],
+    };
+    for (left, right) in conflicts {
+        if has(left) && has(right) { return Err(err(line, &format!("conflicting access flags '{left}' and '{right}' on {head}"))); }
+    }
+    if head == ".class" && has("annotation") && !has("interface") { return Err(err(line, "access flag 'annotation' on .class requires 'interface'")); }
+    if head == ".field" && has("enum") && !(has("static") && has("final")) { return Err(err(line, "access flag 'enum' on .field requires 'static' and 'final'")); }
+    Ok(())
+}
+
 fn field_signature(parts: &[String]) -> Option<&str> {
     let end = parts.iter().position(|part| part == "=").unwrap_or(parts.len());
     parts[..end].last().map(String::as_str).filter(|signature| signature.contains(':'))
@@ -697,6 +725,7 @@ pub fn parse(source: &str) -> Result<Class, ParseError> {
                 let parts = texts(&tokens[1..]);
                 let (name, access) = parts.split_last().ok_or_else(|| err(line, ".class needs a type"))?;
                 check_descriptor(".class", name, line, true)?;
+                check_access(".class", access, line)?;
                 class.name = name.clone();
                 class.access = access.to_vec();
             }
@@ -722,6 +751,8 @@ pub fn parse(source: &str) -> Result<Class, ParseError> {
                 let (name, ty) = signature.split_once(':').unwrap();
                 if name.is_empty() || name.chars().any(|ch| matches!(ch, '.' | ';' | '[' | '(' | ')' | ':') || ch.is_control()) { return Err(err(line, &format!("malformed .field descriptor '{signature}', expected <name>:<type>"))); }
                 check_descriptor(".field", ty, line, false)?;
+                let at = parts.iter().position(|part| part == signature).unwrap();
+                check_access(".field", &parts[..at], line)?;
                 if !parts.iter().any(|part| part == "=") && parts.last().map(String::as_str) != Some(signature) { return Err(err(line, &format!("malformed .field, unexpected tokens after '{signature}'"))); }
                 if let Some(signature) = field_signature(&parts) {
                     if class.fields.iter().any(|field| field_signature(field) == Some(signature)) { return Err(err(line, &format!("duplicate .field {signature} in this class"))); }
@@ -736,6 +767,8 @@ pub fn parse(source: &str) -> Result<Class, ParseError> {
                 let parts = texts(&tokens[1..]);
                 let (signature, access) = parts.split_last().ok_or_else(|| err(line, ".method needs a signature"))?;
                 check_method_signature(signature, line)?;
+                check_access(".method", access, line)?;
+                if access.iter().any(|word| word == "constructor") && !matches!(signature.split('(').next(), Some("<init>" | "<clinit>")) { return Err(err(line, &format!("access flag 'constructor' is not valid on .method {signature}"))); }
                 if class.methods.iter().any(|method| &method.signature == signature) { return Err(err(line, &format!("duplicate .method {signature} in this class"))); }
                 method = Some(Method {
                     access: access.to_vec(),
@@ -1036,6 +1069,28 @@ mod tests {
             (".class Lx;\n.method public f(V)V\n.registers 1\nreturn-void\n.end method\n", "malformed .method descriptor 'f(V)V', expected name(<parameter types>)<return type>"),
             (".class Lx;\n.method public f(I)Q\n.registers 2\nreturn-void\n.end method\n", "malformed .method descriptor 'f(I)Q', expected name(<parameter types>)<return type>"),
             (".class Lx;\n.method public f(I\n.registers 2\nreturn-void\n.end method\n", "malformed .method descriptor 'f(I', expected name(<parameter types>)<return type>"),
+        ] {
+            assert_eq!(parse(source).unwrap_err().message, message, "{source}");
+        }
+    }
+
+    #[test]
+    fn access_flags_are_validated_by_context() {
+        let valid = parse(".class public interface abstract annotation LMeta;\n.super Ljava/lang/Object;\n.field public static final enum FAST:LKind;\n.field private volatile count:I\n.method public abstract f()V\n.end method\n.method public varargs bridge g([I)V\n.registers 2\nreturn-void\n.end method\n.method public constructor <init>()V\n.registers 1\nreturn-void\n.end method\n").unwrap();
+        assert_eq!((valid.fields.len(), valid.methods.len()), (2, 3));
+        for (source, message) in [
+            (".class public bogus Lx;\n", "unknown access flag 'bogus' on .class"),
+            (".class public public Lx;\n", "duplicate access flag 'public' on .class"),
+            (".class volatile Lx;\n", "access flag 'volatile' is not valid on .class"),
+            (".class public private Lx;\n", "conflicting access flags 'public' and 'private' on .class"),
+            (".class public final abstract Lx;\n", "conflicting access flags 'final' and 'abstract' on .class"),
+            (".class public annotation Lx;\n", "access flag 'annotation' on .class requires 'interface'"),
+            (".class Lx;\n.field public final volatile count:I\n", "conflicting access flags 'final' and 'volatile' on .field"),
+            (".class Lx;\n.field public enum FAST:LKind;\n", "access flag 'enum' on .field requires 'static' and 'final'"),
+            (".class Lx;\n.method public abstract static f()V\n.end method\n", "conflicting access flags 'abstract' and 'static' on .method"),
+            (".class Lx;\n.method public native strictfp f()V\n.end method\n", "conflicting access flags 'native' and 'strictfp' on .method"),
+            (".class Lx;\n.method public constructor f()V\n.registers 1\nreturn-void\n.end method\n", "access flag 'constructor' is not valid on .method f()V"),
+            (".class Lx;\n.method public transient f()V\n.registers 1\nreturn-void\n.end method\n", "access flag 'transient' is not valid on .method"),
         ] {
             assert_eq!(parse(source).unwrap_err().message, message, "{source}");
         }
