@@ -499,23 +499,13 @@ impl Lower<'_> {
         // families below, so a short operand list fails by name
         // instead of panicking on an index. Families above the
         // final match check their own counts beside their tables.
-        let want = match mnemonic {
-            "nop" | "return-void" => Some(0),
-            "move-result" | "move-result-wide" | "move-result-object" | "move-exception"
-            | "return" | "return-wide" | "return-object" | "throw" | "monitor-enter"
-            | "monitor-exit" | "goto" | "goto/16" | "goto/32" => Some(1),
-            "move" | "move/from16" | "move/16" | "move-wide" | "move-wide/from16"
-            | "move-wide/16" | "move-object" | "move-object/from16" | "move-object/16"
-            | "const/4" | "const/16" | "const" | "const/high16" | "const-wide/16"
-            | "const-wide/32" | "const-wide" | "const-wide/high16" | "const-string"
-            | "const-string/jumbo" | "const-class" | "new-instance" | "check-cast"
-            | "array-length" => Some(2),
-            "instance-of" | "new-array" => Some(3),
-            _ => None,
-        };
-        if let Some(want) = want
-            && ops.len() != want
-        {
+        let want = [
+            ("nop return-void", 0),
+            ("move-result move-result-wide move-result-object move-exception return return-wide return-object throw monitor-enter monitor-exit goto goto/16 goto/32", 1),
+            ("move move/from16 move/16 move-wide move-wide/from16 move-wide/16 move-object move-object/from16 move-object/16 const/4 const/16 const const/high16 const-wide/16 const-wide/32 const-wide const-wide/high16 const-string const-string/jumbo const-class new-instance check-cast array-length", 2),
+            ("instance-of new-array", 3),
+        ].iter().find(|(names, _)| names.split(' ').any(|name| name == mnemonic)).map(|(_, want)| *want);
+        if let Some(want) = want && ops.len() != want {
             return Err(bad(&format!("{want} operands")));
         }
         let make = |op: Op, dst: u16, src: u32, aux: u32| Insn {
@@ -742,7 +732,8 @@ impl Lower<'_> {
         }
         match mnemonic {
             "nop" => Ok(make(Op::Nop, 0, 0, 0)),
-            "move" | "move/from16" | "move/16" => {
+            "move" | "move/from16" | "move/16" | "move-wide" | "move-wide/from16"
+            | "move-wide/16" | "move-object" | "move-object/from16" | "move-object/16" => {
                 let (dst_max, src_max) = if mnemonic.ends_with("/16") {
                     (u16::MAX, u16::MAX)
                 } else if mnemonic.ends_with("/from16") {
@@ -750,42 +741,14 @@ impl Lower<'_> {
                 } else {
                     (15, 15)
                 };
-                Ok(make(
-                    Op::Move,
-                    self.reg_max(&ops[0], dst_max, mnemonic)?,
-                    self.reg_max(&ops[1], src_max, mnemonic)? as u32,
-                    Width::Single as u32,
-                ))
-            }
-            "move-wide" | "move-wide/from16" | "move-wide/16" => {
-                let (dst_max, src_max) = if mnemonic.ends_with("/16") {
-                    (u16::MAX, u16::MAX)
-                } else if mnemonic.ends_with("/from16") {
-                    (255, u16::MAX)
+                let width = if mnemonic.starts_with("move-wide") {
+                    Width::Wide
+                } else if mnemonic.starts_with("move-object") {
+                    Width::Object
                 } else {
-                    (15, 15)
+                    Width::Single
                 };
-                Ok(make(
-                    Op::Move,
-                    self.reg_max(&ops[0], dst_max, mnemonic)?,
-                    self.reg_max(&ops[1], src_max, mnemonic)? as u32,
-                    Width::Wide as u32,
-                ))
-            }
-            "move-object" | "move-object/from16" | "move-object/16" => {
-                let (dst_max, src_max) = if mnemonic.ends_with("/16") {
-                    (u16::MAX, u16::MAX)
-                } else if mnemonic.ends_with("/from16") {
-                    (255, u16::MAX)
-                } else {
-                    (15, 15)
-                };
-                Ok(make(
-                    Op::Move,
-                    self.reg_max(&ops[0], dst_max, mnemonic)?,
-                    self.reg_max(&ops[1], src_max, mnemonic)? as u32,
-                    Width::Object as u32,
-                ))
+                Ok(make(Op::Move, self.reg_max(&ops[0], dst_max, mnemonic)?, self.reg_max(&ops[1], src_max, mnemonic)? as u32, width as u32))
             }
             "move-result" | "move-result-wide" | "move-result-object" | "move-exception" => {
                 let width = match mnemonic {
@@ -860,18 +823,14 @@ impl Lower<'_> {
                     aux: index,
                 })
             }
-            "const-string" | "const-string/jumbo" => {
-                let id = self.builder.string(&unescape(&ops[1])?);
-                Ok(make(Op::ConstString, self.reg_max(&ops[0], 255, mnemonic)?, id.0, 0))
-            }
-            "const-class" | "new-instance" => {
-                let op = if mnemonic == "const-class" {
-                    Op::ConstClass
-                } else {
-                    Op::NewInstance
+            "const-string" | "const-string/jumbo" | "const-class" | "new-instance" | "check-cast" => {
+                let (op, src, aux) = match mnemonic {
+                    "const-class" => (Op::ConstClass, self.builder.ty(&ops[1]).0, 0),
+                    "new-instance" => (Op::NewInstance, self.builder.ty(&ops[1]).0, 0),
+                    "check-cast" => (Op::CheckCast, self.builder.ty(&ops[1]).0, Width::Object as u32),
+                    _ => (Op::ConstString, self.builder.string(&unescape(&ops[1])?).0, 0),
                 };
-                let ty = self.builder.ty(&ops[1]);
-                Ok(make(op, self.reg_max(&ops[0], 255, mnemonic)?, ty.0, 0))
+                Ok(make(op, self.reg_max(&ops[0], 255, mnemonic)?, src, aux))
             }
             "const-method-handle" => {
                 if ops.len() != 2 {
@@ -896,29 +855,14 @@ impl Lower<'_> {
                     Width::Object as u32,
                 ))
             }
-            "instance-of" => {
-                let ty = self.builder.ty(&ops[2]);
-                Ok(make(
-                    Op::InstanceOf,
-                    self.reg_max(&ops[0], 15, mnemonic)?,
-                    ty.0,
-                    self.reg_max(&ops[1], 15, mnemonic)? as u32,
-                ))
-            }
-            "array-length" => Ok(make(
-                Op::ArrayLength,
-                self.reg_max(&ops[0], 15, mnemonic)?,
-                self.reg_max(&ops[1], 15, mnemonic)? as u32,
-                0,
-            )),
-            "new-array" => {
-                let ty = self.builder.ty(&ops[2]);
-                Ok(make(
-                    Op::NewArray,
-                    self.reg_max(&ops[0], 15, mnemonic)?,
-                    ty.0,
-                    self.reg_max(&ops[1], 15, mnemonic)? as u32,
-                ))
+            "instance-of" | "array-length" | "new-array" => {
+                let (op, src) = match mnemonic {
+                    "instance-of" => (Op::InstanceOf, self.builder.ty(&ops[2]).0),
+                    "new-array" => (Op::NewArray, self.builder.ty(&ops[2]).0),
+                    _ => (Op::ArrayLength, self.reg_max(&ops[1], 15, mnemonic)? as u32),
+                };
+                let aux = if mnemonic == "array-length" { 0 } else { self.reg_max(&ops[1], 15, mnemonic)? as u32 };
+                Ok(make(op, self.reg_max(&ops[0], 15, mnemonic)?, src, aux))
             }
             "throw" | "monitor-enter" | "monitor-exit" => {
                 let (op, aux) = match mnemonic {
