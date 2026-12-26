@@ -51,6 +51,13 @@ pub(crate) mod crypto;
 pub(crate) mod ir;
 #[path = "frontend/smali/mod.rs"]
 pub(crate) mod smali;
+
+/// Parse one smali class into the runtime tables, through the
+/// canonical IR. Minimal frontend slice; unsupported directives
+/// and mnemonics fail visibly by name.
+pub fn parse_smali(source: &str) -> Result<dex::DexFile, String> {
+    dex::DexFile::from_program(&smali::parse_to_ir(source)?)
+}
 #[doc(hidden)]
 pub mod hash;
 #[doc(hidden)]

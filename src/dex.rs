@@ -1098,6 +1098,328 @@ impl DexFile {
         crate::ir::dex::emit(self)
     }
 
+    /// Build the runtime tables from a canonical IR program
+    /// emitted by a non-dex frontend. One central bridge: the
+    /// interpreter still reads DexFile tables on this branch, so
+    /// IR instructions encode to the in-memory u16 stream here
+    /// and nowhere else. No dex bytes are written. When the
+    /// interpreter reads IR directly, only the encoding below
+    /// goes away; the table construction stays.
+    pub fn from_program(program: &crate::ir::Program) -> Result<Self, String> {
+        use crate::ir::{InvokeKind, Op, Operand, ReturnKind, Width};
+        program.validate()?;
+        let strings: Vec<String> = program.strings.iter().map(|s| s.to_string()).collect();
+        let types: Vec<u32> = program.types.iter().map(|t| t.0).collect();
+        let type_names: Vec<String> = types.iter().map(|t| strings[*t as usize].clone()).collect();
+        let protos: Vec<ProtoId> = program
+            .protos
+            .iter()
+            .map(|proto| {
+                let params: String = proto
+                    .parameters
+                    .iter()
+                    .map(|p| type_names[p.index()].as_str())
+                    .collect();
+                ProtoId {
+                    shorty_idx: proto.shorty.0,
+                    return_type_idx: proto.return_type.0,
+                    parameters: proto.parameters.iter().map(|p| p.0 as u16).collect(),
+                    signature: format!("({params}){}", type_names[proto.return_type.index()]),
+                }
+            })
+            .collect();
+        let fields: Vec<FieldId> = program
+            .fields
+            .iter()
+            .map(|f| FieldId {
+                class_idx: f.class.0 as u16,
+                type_idx: f.ty.0 as u16,
+                name_idx: f.name.0,
+            })
+            .collect();
+        let methods: Vec<MethodId> = program
+            .methods
+            .iter()
+            .map(|m| MethodId {
+                class_idx: m.class.0 as u16,
+                proto_idx: m.proto.0 as u16,
+                name_idx: m.name.0,
+            })
+            .collect();
+        let resolved_fields = program
+            .fields
+            .iter()
+            .map(|f| ResolvedField {
+                class_name: type_names[f.class.index()].clone(),
+                type_name: type_names[f.ty.index()].clone(),
+                name: strings[f.name.index()].clone(),
+            })
+            .collect();
+        let resolved_methods = program
+            .methods
+            .iter()
+            .map(|m| ResolvedMethod {
+                class_name: type_names[m.class.index()].clone(),
+                name: strings[m.name.index()].clone(),
+                proto_idx: m.proto.index(),
+            })
+            .collect();
+
+        fn encode(code: &crate::ir::Code) -> Result<Vec<u16>, String> {
+            let mut words: Vec<u16> = Vec::new();
+            fn pair(op: u16, a: u16, b: u16) -> u16 { op | (a & 0xf) << 8 | (b & 0xf) << 12 }
+            let mut offsets = Vec::with_capacity(code.insns.len());
+            for insn in code.insns.iter() {
+                offsets.push(words.len() as i32);
+                let (dst, src, aux) = (insn.dst, insn.src, insn.aux);
+                match insn.op {
+                    Op::Nop => words.push(0),
+                    Op::Move => words.push(pair(0x01 + aux as u16 * 3, dst, src as u16)),
+                    Op::MoveResult => words.push(0x0a + aux as u16 | dst << 8),
+                    Op::MoveException => words.push(0x0d | dst << 8),
+                    Op::Return => {
+                        let op = if aux == ReturnKind::Void as u32 {
+                            0x0e
+                        } else {
+                            0x0f + aux as u16
+                        };
+                        words.push(op | dst << 8);
+                    }
+                    Op::Const if insn.operand == Operand::Lit64 => {
+                        let value = insn
+                            .const_i64(&code.payloads)
+                            .ok_or("wide const payload missing")?;
+                        if let Ok(value) = i16::try_from(value) {
+                            words.extend([0x16 | dst << 8, value as u16]);
+                        } else if let Ok(value) = i32::try_from(value) {
+                            words.extend([0x17 | dst << 8, value as u16, (value >> 16) as u16]);
+                        } else {
+                            words.push(0x18 | dst << 8);
+                            words.extend((0..4).map(|i| (value >> (i * 16)) as u16));
+                        }
+                    }
+                    Op::Const => {
+                        let value = src as i32;
+                        if dst < 16 && (-8..8).contains(&value) {
+                            words.push(0x12 | dst << 8 | ((value as u16 & 0xf) << 12));
+                        } else if let Ok(value) = i16::try_from(value) {
+                            words.extend([0x13 | dst << 8, value as u16]);
+                        } else {
+                            words.extend([0x14 | dst << 8, value as u16, (value >> 16) as u16]);
+                        }
+                    }
+                    Op::ConstString => {
+                        if src <= u16::MAX as u32 {
+                            words.extend([0x1a | dst << 8, src as u16]);
+                        } else {
+                            words.extend([0x1b | dst << 8, src as u16, (src >> 16) as u16]);
+                        }
+                    }
+                    Op::ConstClass | Op::CheckCast | Op::NewInstance => {
+                        let op = match insn.op {
+                            Op::ConstClass => 0x1c,
+                            Op::CheckCast => 0x1f,
+                            _ => 0x22,
+                        };
+                        words.extend([op | dst << 8, src as u16]);
+                    }
+                    Op::InstanceOf | Op::NewArray => {
+                        let op = if insn.op == Op::InstanceOf { 0x20 } else { 0x23 };
+                        words.extend([pair(op, dst, aux as u16), src as u16]);
+                    }
+                    Op::ArrayLength => words.push(pair(0x21, dst, src as u16)),
+                    Op::Throw => words.push(0x27 | src as u16 * 256),
+                    Op::Monitor => words.push(0x1d + aux as u16 | src as u16 * 256),
+                    Op::Goto | Op::Branch => {
+                        // Placeholder, patched below once offsets exist.
+                        let size = match insn.op {
+                            Op::Branch => 2,
+                            _ => 3,
+                        };
+                        words.resize(words.len() + size, 0);
+                    }
+                    Op::InstanceGet | Op::InstancePut => {
+                        let op = if insn.op == Op::InstanceGet { 0x52 } else { 0x59 };
+                        words.extend([
+                            pair(op + insn.subop() as u16, dst, insn.aux_reg()),
+                            src as u16,
+                        ]);
+                    }
+                    Op::StaticGet | Op::StaticPut => {
+                        let op = if insn.op == Op::StaticGet { 0x60 } else { 0x67 };
+                        words.extend([op + insn.subop() as u16 | dst << 8, src as u16]);
+                    }
+                    Op::Invoke => {
+                        let regs = &code.register_lists[aux as usize];
+                        let kind = insn.invoke_kind().ok_or("bad invoke kind")?;
+                        let base = match kind {
+                            InvokeKind::Virtual => 0x6e,
+                            InvokeKind::Super => 0x6f,
+                            InvokeKind::Direct => 0x70,
+                            InvokeKind::Static => 0x71,
+                            InvokeKind::Interface => 0x72,
+                        };
+                        if insn.is_range() {
+                            let first = regs.first().copied().unwrap_or(0);
+                            words.extend([
+                                base + 6 | (regs.len() as u16) << 8,
+                                src as u16,
+                                first,
+                            ]);
+                        } else {
+                            if regs.len() > 5 {
+                                return Err("invoke register list over 5 without range".into());
+                            }
+                            let get = |i: usize| regs.get(i).copied().unwrap_or(0);
+                            words.extend([
+                                base | (get(4) & 0xf) << 8 | (regs.len() as u16) << 12,
+                                src as u16,
+                                get(0) & 0xf | (get(1) & 0xf) << 4 | (get(2) & 0xf) << 8
+                                    | (get(3) & 0xf) << 12,
+                            ]);
+                        }
+                    }
+                    other => return Err(format!("IR op {other:?} has no runtime encoding yet")),
+                }
+                let _ = Width::Single;
+            }
+            for (i, insn) in code.insns.iter().enumerate() {
+                if !matches!(insn.op, Op::Goto | Op::Branch) {
+                    continue;
+                }
+                let at = offsets[i] as usize;
+                let offset = offsets[insn.src as usize] - offsets[i];
+                match insn.op {
+                    Op::Goto => {
+                        words[at] = 0x2a;
+                        words[at + 1] = offset as u16;
+                        words[at + 2] = (offset >> 16) as u16;
+                    }
+                    _ if insn.subop() < 6 => {
+                        words[at] = pair(0x32 + insn.subop() as u16, insn.dst, insn.aux_reg());
+                        words[at + 1] = offset as u16;
+                    }
+                    _ => {
+                        words[at] = 0x38 + (insn.subop() - 6) as u16 | insn.dst << 8;
+                        words[at + 1] = offset as u16;
+                    }
+                }
+            }
+            Ok(words)
+        }
+
+        let mut class_map = HashMap::new();
+        let mut class_defs = Vec::new();
+        for (i, class) in program.classes.iter().enumerate() {
+            class_map.insert(type_names[class.ty.index()].clone(), i);
+            let convert_fields = |fields: &[crate::ir::Field]| {
+                fields
+                    .iter()
+                    .map(|f| EncodedField {
+                        field_idx: f.reference.0,
+                        access_flags: f.access_flags,
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let convert_methods = |methods: &[crate::ir::Method]| -> Result<Vec<EncodedMethod>, String> {
+                methods
+                    .iter()
+                    .map(|method| {
+                        let code = method
+                            .code
+                            .as_ref()
+                            .map(|code| {
+                                let insns = encode(code)?;
+                                Ok::<_, String>(Arc::new(CodeItem {
+                                    registers_size: code.registers,
+                                    ins_size: code.ins,
+                                    outs_size: code.outs,
+                                    tries_size: 0,
+                                    debug_info_off: 0,
+                                    insns_size: insns.len() as u32,
+                                    insns,
+                                    tries: Vec::new(),
+                                    handlers: Vec::new(),
+                                    predecoded: std::sync::OnceLock::new(),
+                                }))
+                            })
+                            .transpose()?;
+                        Ok(EncodedMethod {
+                            method_idx: method.reference.0,
+                            access_flags: method.access_flags,
+                            code_off: 0,
+                            code,
+                        })
+                    })
+                    .collect()
+            };
+            class_defs.push(ClassDef {
+                class_idx: class.ty.0,
+                access_flags: class.access_flags,
+                superclass_idx: class.superclass.map_or(0xffff_ffff, |s| s.0),
+                interfaces: class.interfaces.iter().map(|i| i.0 as u16).collect(),
+                source_file_idx: class.source_file.map_or(0xffff_ffff, |s| s.0),
+                annotations_off: 0,
+                class_data_off: 0,
+                static_values_off: 0,
+                static_fields: convert_fields(&class.static_fields),
+                instance_fields: convert_fields(&class.instance_fields),
+                direct_methods: convert_methods(&class.direct_methods)?,
+                virtual_methods: convert_methods(&class.virtual_methods)?,
+                annotations: Vec::new(),
+                field_annotations: HashMap::new(),
+                method_annotations: HashMap::new(),
+            });
+        }
+        let header = DexHeader {
+            magic: *b"dex\n035\0",
+            checksum: 0,
+            signature: [0; 20],
+            file_size: 0,
+            header_size: 0x70,
+            endian_tag: 0x1234_5678,
+            link_size: 0,
+            link_off: 0,
+            map_off: 0,
+            string_ids_size: strings.len() as u32,
+            string_ids_off: 0,
+            type_ids_size: types.len() as u32,
+            type_ids_off: 0,
+            proto_ids_size: protos.len() as u32,
+            proto_ids_off: 0,
+            field_ids_size: fields.len() as u32,
+            field_ids_off: 0,
+            method_ids_size: methods.len() as u32,
+            method_ids_off: 0,
+            class_defs_size: class_defs.len() as u32,
+            class_defs_off: 0,
+            data_size: 0,
+            data_off: 0,
+        };
+        Ok(Self {
+            interned_string_ids: (0..strings.len()).map(|_| VmKeyedCell::new(0)).collect(),
+            class_object_ids: (0..types.len()).map(|_| VmKeyedCell::new(0)).collect(),
+            static_field_declaring_classes: (0..fields.len())
+                .map(|_| crate::opcode::BakedCell::new())
+                .collect(),
+            static_field_slots: (0..fields.len())
+                .map(|_| VmKeyedCell::new(u32::MAX))
+                .collect(),
+            header,
+            strings,
+            types,
+            protos,
+            fields,
+            methods,
+            class_defs,
+            class_map,
+            type_names,
+            resolved_fields,
+            resolved_methods,
+            raw_bytes: Arc::new(Vec::new()),
+        })
+    }
+
     pub fn get_string(&self, idx: u32) -> Option<&str> {
         self.strings.get(idx as usize).map(|s| s.as_str())
     }
