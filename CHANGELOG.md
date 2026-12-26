@@ -15,7 +15,11 @@
   512 MiB total across bootclasspath and classpath) fail
   over-cap inputs by name before they are read whole. Parsed
   tries, annotations, debug info, payloads, and field initial
-  values do not reach execution or reflection yet.
+  values do not reach execution or reflection yet. One
+  `.smali` file may define several classes in sequence, a
+  local extension; a duplicate class inside one file fails
+  by name, duplicates across separate units keep the first
+  definition, and loading caps are unchanged.
 
 ## [0.1.0-beta.3] - 2026-12-26
 

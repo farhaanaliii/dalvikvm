@@ -34,8 +34,9 @@ definition, and loading caps (100,000 archive entries, 1,024
 loaded units, 256 MiB each, 512 MiB total) are policy limits,
 not format limits; README Command-Line Interface is the central
 statement. Smali is a minimal frontend slice: unsupported
-directives and mnemonics fail by name, one file defines one
-class, and parsed tries, annotations, debug info, payloads,
+directives and mnemonics fail by name, several classes
+per file is a local extension, and parsed tries,
+annotations, debug info, payloads,
 and field initial values do not reach execution or reflection
 yet. A `.smali` class argument and `.class` or `.java`
 classpath entries fail by name with usage.

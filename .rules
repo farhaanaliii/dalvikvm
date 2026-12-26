@@ -16,8 +16,10 @@ as native Rust code. There is no host JVM, no Android runtime, and no JNI
 at runtime. Inputs are `.dex` and `.smali` files directly, `.dex` and
 `.smali` entries inside `.jar` / `.apk` archives, and directories of
 `.dex` and `.smali` files on the classpath, mixed freely; directory
-and archive entries load in sorted order and duplicate classes keep
-the first definition. Loading caps in `src/main.rs` are policy
+and archive entries load in sorted order. One `.smali` file may
+define several classes in sequence, a local extension; a duplicate
+class inside one file fails by name, duplicates across separate
+units keep the first definition. Loading caps in `src/main.rs` are policy
 limits against slurping whole inputs, not format limits.
 
 Scope, stated plainly:
