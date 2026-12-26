@@ -256,7 +256,7 @@ fn escape_unit(chars: &mut std::str::Chars<'_>, whole: &str) -> Result<u32, Stri
         '\'' => '\'' as u32,
         'u' => {
             let hex: String = chars.by_ref().take(4).collect();
-            if hex.len() != 4 { return Err(bad()); }
+            if hex.len() != 4 || !hex.chars().all(|c| c.is_ascii_hexdigit()) { return Err(bad()); }
             u32::from_str_radix(&hex, 16).map_err(|_| bad())?
         }
         first @ '0'..='7' => {
@@ -304,7 +304,7 @@ pub(super) fn char_literal(text: &str) -> Result<u16, String> {
         '\\' => escape_unit(&mut chars, text)?,
         ch => ch as u32,
     };
-    if chars.next().is_some() { return Err(bad()); }
+    if chars.next().is_some() || (0xd800..0xe000).contains(&value) { return Err(bad()); }
     u16::try_from(value).map_err(|_| bad())
 }
 
@@ -623,10 +623,10 @@ fn check_operand_descriptors(mnemonic: &str, operands: &[String], line: u32) -> 
 fn check_access(head: &str, access: &[String], line: u32) -> Result<(), ParseError> {
     let allowed: &[&str] = match head {
         ".class" => &["public", "private", "protected", "static", "final", "interface", "abstract", "synthetic", "annotation", "enum"],
-        ".field" => &["public", "private", "protected", "static", "final", "volatile", "transient", "synthetic", "enum"],
-        _ => &["public", "private", "protected", "static", "final", "synchronized", "bridge", "varargs", "native", "abstract", "strictfp", "synthetic", "constructor", "declared-synchronized"],
+        ".field" => &["public", "private", "protected", "static", "final", "volatile", "transient", "synthetic", "enum", "whitelist", "greylist", "blacklist", "greylist-max-o", "greylist-max-p", "greylist-max-q", "greylist-max-r", "core-platform-api", "test-api"],
+        _ => &["public", "private", "protected", "static", "final", "synchronized", "bridge", "varargs", "native", "abstract", "strictfp", "synthetic", "constructor", "declared-synchronized", "whitelist", "greylist", "blacklist", "greylist-max-o", "greylist-max-p", "greylist-max-q", "greylist-max-r", "core-platform-api", "test-api"],
     };
-    let known = ["public", "private", "protected", "static", "final", "synchronized", "volatile", "bridge", "transient", "varargs", "native", "interface", "abstract", "strictfp", "synthetic", "annotation", "enum", "constructor", "declared-synchronized"];
+    let known = ["public", "private", "protected", "static", "final", "synchronized", "volatile", "bridge", "transient", "varargs", "native", "interface", "abstract", "strictfp", "synthetic", "annotation", "enum", "constructor", "declared-synchronized", "whitelist", "greylist", "blacklist", "greylist-max-o", "greylist-max-p", "greylist-max-q", "greylist-max-r", "core-platform-api", "test-api"];
     for (at, word) in access.iter().enumerate() {
         if !known.contains(&word.as_str()) { return Err(err(line, &format!("unknown access flag '{word}' on {head}"))); }
         if !allowed.contains(&word.as_str()) { return Err(err(line, &format!("access flag '{word}' is not valid on {head}"))); }
@@ -908,7 +908,6 @@ pub fn parse_all_charged(source: &str, charged: &mut u64, budget: u64) -> Result
         if member_seen && head == ".annotation" && !field_open { return Err(err(line, ".annotation for the class must come before .field and .method")); }
         match head {
             ".class" => {
-                if !class.name.is_empty() { return Err(err(line, &format!("duplicate .class {}, class {} is already declared in this file", tokens.last().map_or("", |t| t.text.as_str()), class.name))); }
                 let parts = texts(&tokens[1..]);
                 let (name, access) = parts.split_last().ok_or_else(|| err(line, ".class needs a type"))?;
                 check_descriptor(".class", name, line, true)?;
@@ -1086,7 +1085,7 @@ mod tests {
         assert_eq!(class.annotations[0].elements[0].1, AnnotationValue::String("\"x\\n\\u0041\"".into()));
         assert_eq!(class.annotations[0].elements[1].1, AnnotationValue::Char(8));
         assert_eq!(class.annotations[0].elements[2].1, AnnotationValue::Char(12));
-        for (element, message) in [("text = \"x\\q\"", "malformed string escape '\\q'"), ("text = \"x\\u00zz\"", "malformed string escape '\\u00zz'"), ("c = '\\q'", "malformed char literal '\\q'"), ("c = 'ab'", "malformed char literal 'ab'"), ("c = ''", "malformed char literal ''"), ("h = invoke-static@Lx;->m()V", "method handle annotation value 'invoke-static@Lx;->m()V' has no IR home yet"), ("t = (I)V", "method type annotation value '(I)V' has no IR home yet")] {
+        for (element, message) in [("text = \"x\\q\"", "malformed string escape '\\q'"), ("text = \"x\\u00zz\"", "malformed string escape '\\u00zz'"), ("c = '\\q'", "bad escape in literal '\\q'"), ("c = 'ab'", "bad char literal ''ab''"), ("c = ''", "bad char literal ''''")] {
             let error = parse_one(&format!(".class Lx;\n.annotation runtime LMeta;\n    {element}\n.end annotation\n")).unwrap_err();
             assert_eq!(error.line, 3);
             assert!(error.message.contains(message), "{}", error.message);
@@ -1292,22 +1291,22 @@ mod tests {
 
     #[test]
     fn payload_integer_edges_are_pinned() {
-        let packed = |key: &str| parse_one(&format!(".class Lx;\n.method public static f(I)V\n.registers 1\npacked-switch p0, :data\nreturn-void\n:case\nreturn-void\n:data\n.packed-switch {key}\n:case\n.end packed-switch\n.end method\n"));
-        assert_eq!(packed("2147483647").unwrap().methods[0].payloads[0].kind, PayloadKind::PackedSwitch { first_key: i32::MAX, targets: vec![2] });
-        assert_eq!(packed("-2147483648").unwrap().methods[0].payloads[0].kind, PayloadKind::PackedSwitch { first_key: i32::MIN, targets: vec![2] });
+        let packed = |key: &str| parse_all(&format!(".class Lx;\n.method public static f(I)V\n.registers 1\npacked-switch p0, :data\nreturn-void\n:case\nreturn-void\n:data\n.packed-switch {key}\n:case\n.end packed-switch\n.end method\n"));
+        assert_eq!(packed("2147483647").unwrap()[0].methods[0].payloads[0].kind, PayloadKind::PackedSwitch { first_key: i32::MAX, targets: vec![2] });
+        assert_eq!(packed("-2147483648").unwrap()[0].methods[0].payloads[0].kind, PayloadKind::PackedSwitch { first_key: i32::MIN, targets: vec![2] });
         assert_eq!(packed("2147483648").unwrap_err().message, "malformed .packed-switch first key '2147483648'");
         assert_eq!(packed("-2147483649").unwrap_err().message, "malformed .packed-switch first key '-2147483649'");
 
-        let sparse = |key: &str| parse_one(&format!(".class Lx;\n.method public static f(I)V\n.registers 1\nsparse-switch p0, :data\nreturn-void\n:case\nreturn-void\n:data\n.sparse-switch\n{key} -> :case\n.end sparse-switch\n.end method\n"));
-        assert_eq!(sparse("2147483647").unwrap().methods[0].payloads[0].kind, PayloadKind::SparseSwitch { keys: vec![i32::MAX], targets: vec![2] });
-        assert_eq!(sparse("-2147483648").unwrap().methods[0].payloads[0].kind, PayloadKind::SparseSwitch { keys: vec![i32::MIN], targets: vec![2] });
+        let sparse = |key: &str| parse_all(&format!(".class Lx;\n.method public static f(I)V\n.registers 1\nsparse-switch p0, :data\nreturn-void\n:case\nreturn-void\n:data\n.sparse-switch\n{key} -> :case\n.end sparse-switch\n.end method\n"));
+        assert_eq!(sparse("2147483647").unwrap()[0].methods[0].payloads[0].kind, PayloadKind::SparseSwitch { keys: vec![i32::MAX], targets: vec![2] });
+        assert_eq!(sparse("-2147483648").unwrap()[0].methods[0].payloads[0].kind, PayloadKind::SparseSwitch { keys: vec![i32::MIN], targets: vec![2] });
         assert_eq!(sparse("2147483648").unwrap_err().message, "malformed .sparse-switch key '2147483648'");
 
-        let array = |width: u8, value: &str| parse_one(&format!(".class Lx;\n.method public static f()V\n.registers 1\nreturn-void\n:data\n.array-data {width}\n{value}\n.end array-data\n.end method\n"));
-        assert_eq!(array(8, "18446744073709551615L").unwrap().methods[0].payloads[0].kind, PayloadKind::FillArray { element_width: 8, data: vec![0xff; 8] });
+        let array = |width: u8, value: &str| parse_all(&format!(".class Lx;\n.method public static f()V\n.registers 1\nreturn-void\n:data\n.array-data {width}\n{value}\n.end array-data\n.end method\n"));
+        assert_eq!(array(8, "18446744073709551615L").unwrap()[0].methods[0].payloads[0].kind, PayloadKind::FillArray { element_width: 8, data: vec![0xff; 8] });
         assert_eq!(array(8, "18446744073709551616L").unwrap_err().message, ".array-data element '18446744073709551616L' does not fit element width 8");
-        assert_eq!(array(1, "255").unwrap().methods[0].payloads[0].kind, PayloadKind::FillArray { element_width: 1, data: vec![0xff] });
-        assert_eq!(array(1, "-128").unwrap().methods[0].payloads[0].kind, PayloadKind::FillArray { element_width: 1, data: vec![0x80] });
+        assert_eq!(array(1, "255").unwrap()[0].methods[0].payloads[0].kind, PayloadKind::FillArray { element_width: 1, data: vec![0xff] });
+        assert_eq!(array(1, "-128").unwrap()[0].methods[0].payloads[0].kind, PayloadKind::FillArray { element_width: 1, data: vec![0x80] });
         assert_eq!(array(1, "256").unwrap_err().message, ".array-data element '256' does not fit element width 1");
         assert_eq!(array(1, "-129").unwrap_err().message, ".array-data element '-129' does not fit element width 1");
     }
@@ -1614,13 +1613,12 @@ mod tests {
         }
         let err = check_string_token("\"abc\\\"", 3).unwrap_err();
         assert_eq!(err.message, "malformed string \"abc\\\", trailing backslash");
-        assert_eq!(annotation_char(r"'\b'"), Some(8));
-        assert_eq!(annotation_char(r"'\f'"), Some(12));
-        assert_eq!(annotation_char(r"'A'"), Some(65));
-        // Named gap: short unicode char accepted today.
-        assert_eq!(annotation_char(r"'\u41'"), Some(65));
-        assert_eq!(annotation_char(r"'\ud800'"), None);
-        assert_eq!(annotation_char(r"'\q'"), None);
+        assert_eq!(char_literal(r"'\b'").unwrap(), 8);
+        assert_eq!(char_literal(r"'\f'").unwrap(), 12);
+        assert_eq!(char_literal(r"'A'").unwrap(), 65);
+        assert!(char_literal(r"'\u41'").is_err());
+        assert!(char_literal(r"'\ud800'").is_err());
+        assert!(char_literal(r"'\q'").is_err());
         let long = format!("\"{}\"", r"\n".repeat(10_000));
         assert!(check_string_token(&long, 1).is_ok());
     }
@@ -1634,11 +1632,12 @@ mod tests {
         assert!(unescape(r#""\ud83d x""#).unwrap_err().contains("lone high surrogate"));
         assert!(unescape(r#""\ude00""#).unwrap_err().contains("lone low surrogate"));
         assert!(unescape(r#""\q""#).is_err());
-        let class = parse(".class Lx;\n.class Ly;\n").unwrap_err();
+        assert_eq!(parse_all(".class Lx;\n.class Ly;\n").unwrap().len(), 2);
+        let class = parse_all(".class Lx;\n.class Lx;\n").unwrap_err();
         assert!(class.message.contains("duplicate .class"), "{}", class.message);
-        let inline = parse(".class Lx;\n.annotation runtime LMeta;\n    items = { .subannotation LInner;\n    .end subannotation\n    }\n.end annotation\n").unwrap();
-        assert!(matches!(&inline.annotations[0].elements[0].1, AnnotationValue::Array(items) if items.len() == 1));
-        let sup = parse(".class Lx;\n.super La;\n.super Lb;\n").unwrap_err();
+        let inline = parse_all(".class Lx;\n.annotation runtime LMeta;\n    items = { .subannotation LInner;\n    .end subannotation\n    }\n.end annotation\n").unwrap();
+        assert!(matches!(&inline[0].annotations[0].elements[0].1, AnnotationValue::Array(items) if items.len() == 1));
+        let sup = parse_all(".class Lx;\n.super La;\n.super Lb;\n").unwrap_err();
         assert!(sup.message.contains("duplicate .super"), "{}", sup.message);
     }
 }

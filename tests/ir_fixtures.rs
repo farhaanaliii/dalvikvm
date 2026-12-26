@@ -331,8 +331,8 @@ fn hostile_fixtures_against_real_frontend() {
     }
 
     for (stem, needle) in [
-        ("DuplicateMethod", "duplicate .method"),
-        ("RegisterOverflow", "out of range"),
+        ("DuplicateMethod", "duplicate .method f()V in this class"),
+        ("RegisterOverflow", "outside"),
     ] {
         let source = read(&dir, &format!("{stem}.smali"));
         let error = dalvikvm::parse_smali(&source)

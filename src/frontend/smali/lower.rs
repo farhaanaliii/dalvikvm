@@ -1292,17 +1292,12 @@ fn lower_method(
 }
 
 fn lower_class(builder: &mut Builder, class: &AstClass) -> Result<Class, String> {
-    if class.superclass.is_none() && class.name != "Ljava/lang/Object;" {
-        return Err(format!("class {} is missing .super", class.name));
-    }
-    let mut seen_interfaces = HashSet::new();
-    for interface in &class.interfaces {
-        if !seen_interfaces.insert(interface) {
-            return Err(format!("duplicate interface {interface} in class {}", class.name));
-        }
-    }
     let ty = builder.ty(&class.name);
-    let superclass = class.superclass.as_deref().map(|s| builder.ty(s));
+    let superclass = match class.superclass.as_deref() {
+        Some(superclass) => Some(builder.ty(superclass)),
+        None if class.name == "Ljava/lang/Object;" => None,
+        None => Some(builder.ty("Ljava/lang/Object;")),
+    };
     let interfaces: Vec<TypeId> = class.interfaces.iter().map(|i| builder.ty(i)).collect();
     let source_file = class
         .source_file
@@ -1371,6 +1366,12 @@ fn lower_class(builder: &mut Builder, class: &AstClass) -> Result<Class, String>
             direct_methods.push(lowered);
         } else {
             virtual_methods.push(lowered);
+        }
+    }
+    let mut seen_interfaces = HashSet::new();
+    for interface in &class.interfaces {
+        if !seen_interfaces.insert(interface) {
+            return Err(format!("duplicate interface {interface} in class {}", class.name));
         }
     }
     Ok(Class {
@@ -1716,16 +1717,13 @@ mod tests {
 
     #[test]
     fn integer_truncation_is_pinned() {
-        let class = parse_all(".class Lx;\n.super Ljava/lang/Object;\n.method public static f()V\n.registers 2\nconst v0, 4294967296\nconst/4 v0, 0x1234\nadd-int/lit8 v0, v0, 4294967296\nconst-wide v0, 9223372036854775807L\nreturn-void\n.end method\n").unwrap();
+        for (body, want) in [("const v0, 4294967296", "const value 4294967296 does not fit"), ("const/4 v0, 0x1234", "const/4 value 4660 does not fit"), ("add-int/lit8 v0, v0, 4294967296", "add-int/lit8 literal 4294967296 does not fit")] {
+            let class = parse_all(&format!(".class Lx;\n.super Ljava/lang/Object;\n.method public static f()V\n.registers 2\n{body}\nreturn-void\n.end method\n")).unwrap();
+            assert!(lower(&class).unwrap_err().contains(want), "{body}");
+        }
+        let class = parse_all(".class Lx;\n.super Ljava/lang/Object;\n.method public static f()V\n.registers 2\nconst-wide v0, 9223372036854775807L\nreturn-void\n.end method\n").unwrap();
         let program = lower(&class).unwrap();
-        let code = program.classes[0].direct_methods[0].code.as_ref().unwrap();
-        assert_eq!(code.insns[0].src, 0);
-        assert_eq!(code.insns[1].src, 0x1234);
-        assert_eq!(code.insns[2].src, 0);
-        assert_eq!(code.payloads[0], Payload::WideConst(i64::MAX));
-
-        let class = parse_all(".class Lx;\n.super Ljava/lang/Object;\n.method public static f()V\n.registers 2\nconst-wide v0, -9223372036854775808L\nreturn-void\n.end method\n").unwrap();
-        assert_eq!(lower(&class).unwrap_err(), "Lx;: line 5: bad integer '-9223372036854775808'");
+        assert_eq!(program.classes[0].direct_methods[0].code.as_ref().unwrap().payloads[0], Payload::WideConst(i64::MAX));
         let class = parse_all(".class Lx;\n.super Ljava/lang/Object;\n.method public static f()V\n.registers 2\nconst-wide v0, -9223372036854775808L\nreturn-void\n.end method\n").unwrap();
         assert_eq!(lower(&class).unwrap_err(), "Lx;: line 5: bad integer '-9223372036854775808'");
     }
@@ -1753,10 +1751,9 @@ mod tests {
         assert_eq!(builder.protos.len(), 1);
         assert_eq!(builder.annotation_value("invoke-static@Lx;->boot()V").unwrap(), AnnotationValue::Long(0));
         assert_eq!(builder.method_handles.len(), 1);
-        // Named gaps at current rejection: char escape and the
-        // byte, short, and char suffixes have no arm in this copy.
-        for (text, error) in [("'\\n'", "bad char literal ''\\n''"), ("1t", "bad integer '1t'"), ("1s", "bad integer '1s'"), ("97c", "bad integer '97c'")] {
-            assert_eq!(builder.annotation_value(text).unwrap_err(), error, "{text}");
+        assert_eq!(builder.annotation_value("'\\n'").unwrap(), AnnotationValue::Char(10));
+        for text in ["1t", "1s", "97c"] {
+            assert_eq!(builder.annotation_value(text).unwrap_err(), format!("bad integer '{text}'"), "{text}");
         }
     }
 
@@ -1768,8 +1765,8 @@ mod tests {
         assert_eq!(builder.annotation_value("4294967296").unwrap(), AnnotationValue::Int(0));
         assert_eq!(builder.annotation_value("1.5F").unwrap(), AnnotationValue::Float(1.5));
         assert_eq!(builder.annotation_value("1e40f").unwrap(), AnnotationValue::Float(f32::INFINITY));
-        assert_eq!(builder.annotation_value("Infinity").unwrap_err(), "bad integer 'Infinity'");
-        assert_eq!(builder.annotation_value("NaN").unwrap_err(), "bad integer 'NaN'");
+        assert_eq!(builder.annotation_value("Infinity").unwrap(), AnnotationValue::Double(f64::INFINITY));
+        assert!(matches!(builder.annotation_value("NaN").unwrap(), AnnotationValue::Double(value) if value.is_nan()));
         let AnnotationValue::Type(id) = builder.annotation_value("Lx").unwrap() else { panic!("type arg") };
         assert_eq!(&*builder.strings[builder.types[id.index()].index()], "Lx");
         let AnnotationValue::Field(id) = builder.annotation_value("Lx;->f:").unwrap() else { panic!("field arg") };
@@ -1857,8 +1854,8 @@ mod tests {
             ("return", &["v1"], (Op::Return, 1, 0, 0)),
             ("return-wide", &["v1"], (Op::Return, 1, 0, 1)),
             ("return-object", &["v1"], (Op::Return, 1, 0, 2)),
-            ("const/4", &["v1", "0x1234"], (Op::Const, 1, 0x1234, 0)),
-            ("const/16", &["v1", "0x12345678"], (Op::Const, 1, 0x12345678, 0)),
+            ("const/4", &["v1", "0x7"], (Op::Const, 1, 0x7, 0)),
+            ("const/16", &["v1", "0x1234"], (Op::Const, 1, 0x1234, 0)),
             ("const", &["v1", "-1"], (Op::Const, 1, u32::MAX, 0)),
             ("const/high16", &["v1", "0x12345678"], (Op::Const, 1, 0x12340000, 0)),
             ("const-wide/16", &["v1", "0x1234"], (Op::Const, 1, 0, 0)),
@@ -1891,16 +1888,9 @@ mod tests {
 
     #[test]
     fn tail_arity_gaps_are_pinned() {
-        // Named gaps at current behavior, not asserted correct:
-        // extra operands are silently ignored today, short operand
-        // lists panic. Clean errors both directions exist only
-        // under a direct arity decision.
-        let insn = lower_one("move", &["v1", "v2", "v3"]).unwrap();
-        assert_eq!((insn.op, insn.dst, insn.src), (Op::Move, 1, 2));
-        let insn = lower_one("nop", &["v1"]).unwrap();
-        assert_eq!(insn.op, Op::Nop);
-        let panicked = std::panic::catch_unwind(|| lower_one("move", &["v1"]));
-        assert!(panicked.is_err(), "short operands panic today");
+        assert!(lower_one("move", &["v1", "v2", "v3"]).unwrap_err().contains("move expects 2 operands"));
+        assert!(lower_one("nop", &["v1"]).is_err());
+        assert!(lower_one("move", &["v1"]).unwrap_err().contains("move expects 2 operands"));
         // The two arity-checked tail arms already fail cleanly.
         assert_eq!(lower_one("const-method-handle", &["v1"]).unwrap_err(), "const-method-handle expects destination, method-handle, got [\"v1\"]");
         assert_eq!(lower_one("const-method-type", &["v1", "(I)V", "v2"]).unwrap_err(), "const-method-type expects destination, signature, got [\"v1\", \"(I)V\", \"v2\"]");
@@ -1915,7 +1905,7 @@ mod tests {
         // is the one reported.
         assert_eq!(lower_one("instance-of", &["vx", "v2", "Lx"]).unwrap_err(), "bad register 'vx'");
         assert_eq!(lower_one("check-cast", &["vx", "Lx;"]).unwrap_err(), "bad register 'vx'");
-        assert_eq!(lower_one("const-string", &["vx", "\"a\\q\""]).unwrap_err(), "bad escape in string \"a\\q\"");
+        assert_eq!(lower_one("const-string", &["vx", "\"a\\q\""]).unwrap_err(), "bad escape in literal \"a\\q\"");
         assert_eq!(lower_one("goto", &[":missing"]).unwrap_err(), "undefined label ':missing'");
     }
 
@@ -2003,6 +1993,8 @@ mod tests {
         let classes = parse_all(".class La;\n.super Ljava/lang/Object;\n.class Lb;\n.super Ljava/lang/Object;\n.field public static count:I = 0x7\n").unwrap();
         let program = lower(&classes).unwrap();
         assert_eq!(program.classes[1].static_fields[0].initial_value, Some(AnnotationValue::Int(7)));
+        let classes = parse_all(".class La;\n.super Ljava/lang/Object;\n.class Lb;\n.method public abstract f()V\n.registers 1\nreturn-void\n.end method\n").unwrap();
+        assert!(lower(&classes).unwrap_err().starts_with("Lb;:"));
         assert_eq!(lower(&[]).unwrap_err(), "no classes to lower");
     }
 
@@ -2047,34 +2039,28 @@ mod tests {
         let shorty: String = std::iter::once(shorty_of(ret)).chain(params.iter().map(|p| shorty_of(p))).collect();
         assert_eq!(shorty, "LZBCSIJFDLL");
         assert_eq!(split_signature("(X)V").unwrap(), (vec!["X"], "V"));
-        assert_eq!(split_signature("(V)V").unwrap(), (vec!["V"], "V"));
+        assert!(split_signature("(V)V").is_err());
         let deep = format!("({}I)V", "[".repeat(256));
         assert_eq!(split_signature(&deep).unwrap().0.len(), 1);
         assert_eq!(split_signature("(I").unwrap_err(), "bad signature '(I'");
         assert_eq!(take_type("Lbad").unwrap_err(), "bad type 'Lbad'");
         assert_eq!(take_type("").unwrap_err(), "bad type ''");
-        // Empty return reaches shorty_of and panics today.
-        let empty = split_signature("()").unwrap();
-        assert_eq!(empty, (Vec::<&str>::new(), ""));
-        assert!(std::panic::catch_unwind(|| shorty_of("")).is_err());
+        assert!(split_signature("()").is_err());
     }
 
     #[test]
     fn escape_decoding_edges_are_pinned() {
         assert_eq!(unescape(r#""\t\n\r\"\'\\A""#).unwrap(), "\t\n\r\"'\\A");
-        // Named gaps: backslash-b and backslash-f fail lowering
-        // today while the parser accepts them.
-        assert_eq!(unescape(r#""\b""#).unwrap_err(), r#"bad escape in string "\b""#);
-        assert_eq!(unescape(r#""\f""#).unwrap_err(), r#"bad escape in string "\f""#);
-        // Named gaps: short and signed unicode accepted today.
-        assert_eq!(unescape(r#""\u41""#).unwrap(), "A");
-        assert_eq!(unescape(r#""\u+041""#).unwrap(), "A");
-        assert_eq!(unescape(r#""\ud800""#).unwrap_err(), "bad unicode escape");
-        assert_eq!(unescape(r#""\ud83d\ude00""#).unwrap_err(), "bad unicode escape");
-        for text in [r#""\q""#, r#""\x41""#, r#""\101""#] {
-            assert_eq!(unescape(text).unwrap_err(), format!("bad escape in string {text}"), "{text}");
+        assert_eq!(unescape(r#""\b\f""#).unwrap(), "\u{8}\u{c}");
+        assert!(unescape(r#""\u41""#).is_err());
+        assert!(unescape(r#""\u+041""#).is_err());
+        assert!(unescape(r#""\ud800""#).unwrap_err().contains("lone high surrogate"));
+        assert_eq!(unescape(r#""\ud83d\ude00""#).unwrap(), "\u{1f600}");
+        assert_eq!(unescape(r#""\101""#).unwrap(), "A");
+        for text in [r#""\q""#, r#""\x41""#] {
+            assert_eq!(unescape(text).unwrap_err(), format!("bad escape in literal {text}"), "{text}");
         }
-        assert_eq!(unescape("\"abc\\\"").unwrap_err(), "bad escape in string \"abc\\\"");
+        assert!(unescape("\"abc\\\"").is_err());
         assert_eq!(unescape("abc").unwrap_err(), "bad string literal abc");
         let long = format!("\"{}\"", r"\n".repeat(10_000));
         assert_eq!(unescape(&long).unwrap().len(), 10_000);
@@ -2126,9 +2112,8 @@ mod tests {
         };
         let cases: Vec<(String, &str)> = vec![
             (wrap(":x\nnop\n:x\nreturn-void"), "duplicate label ':x'"),
-            (".class Lx;\n.method public static f()V\n.registers 1\nreturn-void\n.end method\n".into(), "missing .super"),
-            (".class Lx;\n.super Ljava/lang/Object;\n.field public a:I\n.field private a:I\n".into(), "duplicate field a:I"),
-            (".class Lx;\n.super Ljava/lang/Object;\n.method public static f()V\n.registers 1\nreturn-void\n.end method\n.method public f()V\n.registers 1\nreturn-void\n.end method\n".into(), "duplicate method f()V"),
+            (".class Lx;\n.super Ljava/lang/Object;\n.field public a:I\n.field private a:I\n".into(), "duplicate .field a:I"),
+            (".class Lx;\n.super Ljava/lang/Object;\n.method public static f()V\n.registers 1\nreturn-void\n.end method\n.method public f()V\n.registers 1\nreturn-void\n.end method\n".into(), "duplicate .method f()V"),
             (".class Lx;\n.super Ljava/lang/Object;\n.method public abstract f()V\n.registers 1\nreturn-void\n.end method\n".into(), "abstract method f()V has a body"),
             (wrap("const/4 v0, 0x1234\nreturn-void"), "const/4 value 4660 does not fit"),
             (wrap("const v0, 0x123456789\nreturn-void"), "const value 4886718345 does not fit"),
@@ -2140,16 +2125,18 @@ mod tests {
             (wrap("check-cast v0\nreturn-void"), "check-cast expects 2 operands"),
             (wrap("const/4 v7, 0x1\nreturn-void"), "register v7 is outside"),
             (".class Lx;\n.super Ljava/lang/Object;\n.method public static f(I)V\n.registers 4\nmove v0, p9\nreturn-void\n.end method\n".into(), "register p9 is outside"),
-            (".class Lx;\n.super Ljava/lang/Object;\n.method public static f(J)J\n.registers 2\nmove-wide v1, p0\nreturn-wide v1\n.end method\n".into(), "register v1 wide pair"),
-            (wrap("invoke-static {v0}, Lx;->g(II)V\nreturn-void"), "invoke register list 1 words for proto 2 words"),
-            (wrap("invoke-static/range {v0 .. v2}, Lx;->g(I)V\nreturn-void"), "invoke register list 3 words for proto 1 words"),
-            (wrap("invoke-static {v0}, Lx;->g(J)V\nreturn-void"), "invoke register list 1 words for proto 2 words"),
+            (".class Lx;\n.super Ljava/lang/Object;\n.method public static f(J)J\n.registers 2\nmove-wide v1, p0\nreturn-wide v1\n.end method\n".into(), "dst register 1 width 2 out of range"),
+            (wrap("invoke-static {v0}, Lx;->g(II)V\nreturn-void"), "register list length 1 does not match 2 arguments"),
+            (wrap("invoke-static/range {v0 .. v2}, Lx;->g(I)V\nreturn-void"), "register list length 3 does not match 1 arguments"),
+            (wrap("invoke-static {v0}, Lx;->g(J)V\nreturn-void"), "register list length 1 does not match 2 arguments"),
             (wrap("filled-new-array {v0}, [J\nreturn-void"), "filled-new-array register list 1 words for wide element"),
             (wrap("invoke-static/range {v0 .. v1, v3}, Lx;->g(III)V\nreturn-void"), "range register list is not consecutive"),
         ];
         for (source, want) in cases {
-            let class = parse(&source).unwrap();
-            let err = lower(&class).unwrap_err();
+            let err = match parse_all(&source) {
+                Ok(class) => lower(&class).unwrap_err(),
+                Err(error) => error.message,
+            };
             assert!(err.contains(want), "want {want:?} in {err:?} for {source:?}");
         }
         // Hostile fixtures wired to the real frontend: every pair
@@ -2168,16 +2155,16 @@ mod tests {
                 "UnknownOpcode" => include_str!("../../../tests/fixtures/ir/hostile/UnknownOpcode.smali"),
                 _ => include_str!("../../../tests/fixtures/ir/hostile/UnterminatedString.smali"),
             };
-            let result = parse(source).map_err(|e| e.message).and_then(|class| lower(&class));
+            let result = parse_all(source).map_err(|e| e.message).and_then(|class| lower(&class));
             assert!(result.is_err(), "{name} must fail, got {result:?}");
         }
-        let wide = parse(include_str!("../../../tests/fixtures/ir/hostile/WidePairOverflow.smali")).unwrap();
-        lower(&wide).unwrap();
+        let wide = parse_all(include_str!("../../../tests/fixtures/ir/hostile/WidePairOverflow.smali")).unwrap();
+        assert!(lower(&wide).unwrap_err().contains("dst register 2 width 2 out of range"));
     }
 
     #[test]
     fn annotation_handle_type_and_subannotation_array_lower() {
-        let class = parse(".class Lx;\n.super Ljava/lang/Object;\n.annotation runtime LMeta;\n    handle = invoke-static@Lx;->boot()V\n    ty = (II)I\n    items = {\n        .subannotation LInner;\n            flag = true\n        .end subannotation\n        .subannotation LInner;\n            flag = false\n        .end subannotation\n    }\n.end annotation\n").unwrap();
+        let class = parse_all(".class Lx;\n.super Ljava/lang/Object;\n.annotation runtime LMeta;\n    handle = invoke-static@Lx;->boot()V\n    ty = (II)I\n    items = {\n        .subannotation LInner;\n            flag = true\n        .end subannotation\n        .subannotation LInner;\n            flag = false\n        .end subannotation\n    }\n.end annotation\n").unwrap();
         let program = lower(&class).unwrap();
         let elements = &program.classes[0].annotations[0].elements;
         assert_eq!(elements[0].1, AnnotationValue::Long(0));
@@ -2192,7 +2179,7 @@ mod tests {
 
     #[test]
     fn const_literals_and_hidden_api_flags_lower() {
-        let class = parse(".class Lx;\n.super Ljava/lang/Object;\n.field public blacklist count:I\n.method public greylist-max-q core-platform-api f()V\n.registers 4\nconst v0, 'a'\nconst v1, 1.5f\nconst-wide v2, 2.5\nreturn-void\n.end method\n").unwrap();
+        let class = parse_all(".class Lx;\n.super Ljava/lang/Object;\n.field public blacklist count:I\n.method public greylist-max-q core-platform-api f()V\n.registers 4\nconst v0, 'a'\nconst v1, 1.5f\nconst-wide v2, 2.5\nreturn-void\n.end method\n").unwrap();
         let program = lower(&class).unwrap();
         let class = &program.classes[0];
         assert_eq!(class.instance_fields[0].access_flags, 0x1 | (2 << 19));
@@ -2207,10 +2194,10 @@ mod tests {
             ("const-wide v0, 1.5f\nreturn-void", "float literal"),
             ("const/high16 v0, 1.5f\nreturn-void", "high16 mask"),
         ] {
-            let class = parse(&format!(".class Lx;\n.super Ljava/lang/Object;\n.method public static f()V\n.registers 2\n{body}\n.end method\n")).unwrap();
+            let class = parse_all(&format!(".class Lx;\n.super Ljava/lang/Object;\n.method public static f()V\n.registers 2\n{body}\n.end method\n")).unwrap();
             assert!(lower(&class).unwrap_err().contains(needle), "{body}");
         }
-        let class = parse(".class Lx;\n.super Ljava/lang/Object;\n.field public blacklist whitelist count:I\n").unwrap();
+        let class = parse_all(".class Lx;\n.super Ljava/lang/Object;\n.field public blacklist whitelist count:I\n").unwrap();
         assert!(lower(&class).unwrap_err().contains("multiple hidden-api restriction"));
     }
 }

@@ -1396,11 +1396,11 @@ impl Program {
             // invoke word count against the proto, centrally.
             let list = match aux_kind {
                 AuxKind::Invoke | AuxKind::RegisterList => {
-                    code.register_lists.get(insn.aux as usize)
+                    code.register_lists.get(insn.aux as usize).copied()
                 }
                 AuxKind::InvokePolymorphic => match code.payloads.get(insn.aux as usize) {
                     Some(Payload::InvokePolymorphic { registers, .. }) => {
-                        code.register_lists.get(*registers as usize)
+                        code.register_lists.get(registers.index()).copied()
                     }
                     _ => None,
                 },
@@ -1408,10 +1408,10 @@ impl Program {
             };
             if let Some(list) = list {
                 for reg in list.iter() {
-                    check_reg(*reg, false, "list")?;
+                    check_reg(reg, false, "list")?;
                 }
                 if insn.is_range()
-                    && list.windows(2).any(|pair| pair[1] != pair[0].saturating_add(1))
+                    && list.iter().enumerate().any(|(index, reg)| reg != list.first().unwrap_or(0).saturating_add(index as u16))
                 {
                     return Err(format!(
                         "insn {i} range register list is not consecutive"
@@ -1521,6 +1521,9 @@ impl Program {
             }
         }
         for local in &code.debug.locals {
+            if let Some(ty) = local.ty {
+                self.check_type(ty, "local")?;
+            }
             let wide = local.ty.is_some_and(|ty| {
                 matches!(
                     self.strings[self.types[ty.index()].index()].as_ref(),
@@ -1731,6 +1734,7 @@ mod tests {
         distinct.types = vec![StringId(0), StringId(2)].into_boxed_slice();
         let mut second = distinct.classes[0].clone();
         second.ty = TypeId(1);
+        second.superclass = Some(TypeId(0));
         second.direct_methods = Box::new([]);
         distinct.classes = vec![distinct.classes[0].clone(), second].into_boxed_slice();
         distinct.validate().unwrap();
