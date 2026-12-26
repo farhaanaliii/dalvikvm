@@ -665,7 +665,7 @@ impl Lower<'_> {
             "const/4" | "const/16" | "const" | "const/high16" => {
                 let value: i64 = parse_int(&ops[1])?;
                 let value = if mnemonic == "const/high16" {
-                    value << 16
+                    value & 0xffff_0000
                 } else {
                     value
                 };
@@ -679,7 +679,7 @@ impl Lower<'_> {
             "const-wide/16" | "const-wide/32" | "const-wide" | "const-wide/high16" => {
                 let value: i64 = parse_int(&ops[1])?;
                 let value = if mnemonic == "const-wide/high16" {
-                    value << 48
+                    value & !0xffff_ffff_ffff
                 } else {
                     value
                 };
@@ -1053,6 +1053,17 @@ mod tests {
         ));
         assert_eq!(code.insns[4].src, 0);
         assert_eq!(code.insns[5].src, 1);
+    }
+
+    #[test]
+    fn high16_masks_instead_of_shifting() {
+        let class = parse(".class Lx;\n.super Ljava/lang/Object;\n.method public static f()V\n.registers 2\nconst/high16 v0, -2147483648\nconst/high16 v0, 0x12345678\nconst-wide/high16 v0, 0x123456789abcdef0L\nreturn-void\n.end method\n").unwrap();
+        let program = lower(&class).unwrap();
+        let code = program.classes[0].direct_methods[0].code.as_ref().unwrap();
+        assert_eq!(code.insns[0].src, 0x8000_0000);
+        assert_eq!(code.insns[0].src as i32, -2147483648);
+        assert_eq!(code.insns[1].src, 0x1234_0000);
+        assert_eq!(code.payloads[0], Payload::WideConst(0x1234_0000_0000_0000));
     }
 
     #[test]
