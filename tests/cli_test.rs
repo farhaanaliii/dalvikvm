@@ -500,3 +500,60 @@ fn cli_archive_loads_smali_and_dex_sorted() {
 
     std::fs::remove_dir_all(&base).ok();
 }
+
+#[test]
+fn cli_multi_class_smali_file_directory_archive() {
+    let base = std::env::temp_dir().join(format!("dalvikvm-cli-multi-{}", std::process::id()));
+    std::fs::remove_dir_all(&base).ok();
+    std::fs::create_dir_all(&base).expect("multi dir");
+    let multi = ".class public LMain;\n.super Ljava/lang/Object;\n.method public static main([Ljava/lang/String;)V\n.registers 3\nsget-object v0, Ljava/lang/System;->out:Ljava/io/PrintStream;\ninvoke-static {}, LHelper;->text()Ljava/lang/String;\nmove-result-object v1\ninvoke-virtual {v0, v1}, Ljava/io/PrintStream;->println(Ljava/lang/String;)V\nreturn-void\n.end method\n.class public LHelper;\n.super Ljava/lang/Object;\n.method public static text()Ljava/lang/String;\n.registers 1\nconst-string v0, \"multi\"\nreturn-object v0\n.end method\n";
+
+    // One file, two classes, cross-class call runs.
+    let file = base.join("multi.smali");
+    std::fs::write(&file, multi).expect("write multi file");
+    let out = run(&["-cp", file.to_str().expect("file path"), "Main"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stdout(&out), "multi\n");
+
+    // Same file through a directory and through an archive entry.
+    let dir = base.join("dir");
+    std::fs::create_dir_all(&dir).expect("classpath dir");
+    std::fs::write(dir.join("multi.smali"), multi).expect("write dir multi");
+    let out = run(&["-cp", dir.to_str().expect("dir path"), "Main"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stdout(&out), "multi\n");
+
+    let archive = base.join("multi.jar");
+    write_archive(&archive, &[("multi.smali", multi.as_bytes())]);
+    let out = run(&["-cp", archive.to_str().expect("archive path"), "Main"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stdout(&out), "multi\n");
+
+    // Duplicate class inside one file fails naming file and class.
+    let dup_one = base.join("dup-one.smali");
+    std::fs::write(&dup_one, ".class public LMain;\n.super Ljava/lang/Object;\n.class public LMain;\n.super Ljava/lang/Object;\n").expect("write dup one");
+    let out = run(&["-cp", dup_one.to_str().expect("dup path"), "Main"]);
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains(&format!("'{}': smali line 3: duplicate .class LMain; in this file", dup_one.display())), "{}", stderr(&out));
+    assert!(stdout(&out).is_empty());
+
+    // Duplicate class across two files keeps the first sorted file.
+    let hello = |text: &str| include_str!("fixtures/ir/Hello.smali").replace("\"hello\"", &format!("\"{}\"", text));
+    let dup_dir = base.join("dup-dir");
+    std::fs::create_dir_all(&dup_dir).expect("dup dir");
+    std::fs::write(dup_dir.join("z-second.smali"), hello("second")).expect("write second");
+    std::fs::write(dup_dir.join("a-first.smali"), hello("first")).expect("write first");
+    let out = run(&["-cp", dup_dir.to_str().expect("dup dir path"), "Hello"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stdout(&out), "first\n");
+
+    // Malformed second class fails naming file and line.
+    let bad = base.join("bad-second.smali");
+    std::fs::write(&bad, ".class public LMain;\n.super Ljava/lang/Object;\n.class public LHelper;\n.bogus\n").expect("write bad second");
+    let out = run(&["-cp", bad.to_str().expect("bad path"), "Main"]);
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains(&format!("'{}': smali line 4: unsupported directive .bogus outside method", bad.display())), "{}", stderr(&out));
+    assert!(stdout(&out).is_empty());
+
+    std::fs::remove_dir_all(&base).ok();
+}
