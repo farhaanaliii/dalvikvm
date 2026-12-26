@@ -30,6 +30,8 @@
 //! unchanged by construction; any later switch must prove no loss
 //! on the frozen gate before it lands.
 
+use std::collections::{HashMap, HashSet};
+use std::hash::Hash;
 use std::sync::Arc;
 
 pub mod dex;
@@ -614,6 +616,16 @@ fn reg_widths(insn: &Insn) -> (Option<u16>, Option<u16>, Option<u16>) {
     }
 }
 
+fn check_unique<T: Eq + Hash>(keys: impl IntoIterator<Item = T>, what: &str) -> Result<(), String> {
+    let mut seen = HashSet::new();
+    for key in keys {
+        if !seen.insert(key) {
+            return Err(format!("duplicate {what}"));
+        }
+    }
+    Ok(())
+}
+
 impl Program {
     pub fn share(self) -> SharedProgram {
         Arc::new(self)
@@ -624,6 +636,28 @@ impl Program {
     /// fails here with the exact broken reference instead of
     /// reaching the linker as a silent wrong target.
     pub fn validate(&self) -> Result<(), String> {
+        check_unique(self.strings.iter().map(|string| &**string), "string")?;
+        check_unique(self.types.iter().copied(), "type")?;
+        check_unique(
+            self.protos
+                .iter()
+                .map(|proto| (proto.shorty, proto.return_type, &*proto.parameters)),
+            "proto",
+        )?;
+        check_unique(self.fields.iter().copied(), "field")?;
+        check_unique(self.methods.iter().copied(), "method")?;
+        check_unique(self.method_handles.iter().copied(), "method handle")?;
+        check_unique(self.classes.iter().map(|class| class.ty), "class")?;
+        let mut call_sites: HashMap<_, Vec<&[AnnotationValue]>> = HashMap::new();
+        for site in &self.call_sites {
+            let seen = call_sites
+                .entry((site.bootstrap, site.name, site.proto))
+                .or_default();
+            if seen.iter().any(|args| *args == &*site.args) {
+                return Err("duplicate call site".to_string());
+            }
+            seen.push(&site.args);
+        }
         for (i, ty) in self.types.iter().enumerate() {
             self.check_string(*ty, &format!("type {i}"))?;
         }
@@ -699,6 +733,23 @@ impl Program {
     }
 
     fn validate_class(&self, class: &Class) -> Result<(), String> {
+        check_unique(class.interfaces.iter().copied(), "interface")?;
+        check_unique(
+            class
+                .static_fields
+                .iter()
+                .chain(&class.instance_fields)
+                .map(|field| field.reference),
+            "field member",
+        )?;
+        check_unique(
+            class
+                .direct_methods
+                .iter()
+                .chain(&class.virtual_methods)
+                .map(|method| method.reference),
+            "method member",
+        )?;
         self.check_type(class.ty, "class")?;
         if let Some(superclass) = class.superclass {
             self.check_type(superclass, "superclass")?;
@@ -1395,5 +1446,56 @@ mod tests {
         }]
         .into_boxed_slice();
         valid.validate().unwrap();
+    }
+
+    #[test]
+    fn duplicate_tables_classes_and_members_are_rejected() {
+        let field = FieldRef { class: TypeId(0), ty: TypeId(0), name: StringId(1) };
+        let handle = MethodHandle { kind: 0, target: HandleTarget::Method(MethodId(0)) };
+        let site = CallSite {
+            bootstrap: MethodHandleId(0),
+            name: StringId(1),
+            proto: ProtoId(0),
+            args: Box::new([]),
+        };
+        let dup_site = site.clone();
+        let cases: Vec<Box<dyn Fn(&mut Program)>> = vec![
+            Box::new(|p| p.strings = vec![Arc::from("Ljava/lang/Object;"), Arc::from("main"), Arc::from("main")].into_boxed_slice()),
+            Box::new(|p| p.types = vec![StringId(0), StringId(0)].into_boxed_slice()),
+            Box::new(|p| p.protos = vec![p.protos[0].clone(), p.protos[0].clone()].into_boxed_slice()),
+            Box::new(move |p| p.fields = vec![field, field].into_boxed_slice()),
+            Box::new(|p| p.methods = vec![p.methods[0], p.methods[0]].into_boxed_slice()),
+            Box::new(move |p| p.method_handles = vec![handle, handle].into_boxed_slice()),
+            Box::new(move |p| {
+                p.method_handles = vec![handle].into_boxed_slice();
+                p.call_sites = vec![dup_site.clone(), dup_site.clone()].into_boxed_slice();
+            }),
+            Box::new(|p| p.classes = vec![p.classes[0].clone(), p.classes[0].clone()].into_boxed_slice()),
+            Box::new(|p| p.classes[0].interfaces = vec![TypeId(0), TypeId(0)].into_boxed_slice()),
+            Box::new(move |p| {
+                p.fields = vec![field].into_boxed_slice();
+                let member = Field { reference: FieldId(0), access_flags: 0, annotations: Box::new([]) };
+                p.classes[0].static_fields = vec![member.clone()].into_boxed_slice();
+                p.classes[0].instance_fields = vec![member].into_boxed_slice();
+            }),
+            Box::new(|p| {
+                let member = p.classes[0].direct_methods[0].clone();
+                p.classes[0].virtual_methods = vec![member].into_boxed_slice();
+            }),
+        ];
+        for mutate in cases {
+            let mut program = program(1);
+            mutate(&mut program);
+            let err = program.validate().unwrap_err();
+            assert!(err.contains("duplicate"), "{err}");
+        }
+        let mut distinct_sites = program(1);
+        distinct_sites.method_handles = vec![handle].into_boxed_slice();
+        distinct_sites.call_sites = vec![
+            site.clone(),
+            CallSite { args: vec![AnnotationValue::Int(1)].into_boxed_slice(), ..site.clone() },
+        ]
+        .into_boxed_slice();
+        distinct_sites.validate().unwrap();
     }
 }
