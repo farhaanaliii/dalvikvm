@@ -160,6 +160,12 @@ fn texts(tokens: &[Token]) -> Vec<String> {
     tokens.iter().map(|token| token.text.clone()).collect()
 }
 
+fn stray_end_error(tokens: &[Token], line: u32) -> ParseError {
+    let Some(kind) = tokens.get(1).map(|token| token.text.as_str()) else { return err(line, "malformed .end, expected .end <kind>"); };
+    if tokens.len() != 2 { return err(line, &format!("malformed .end {kind}, expected .end {kind} with no arguments, got '{}'", texts(&tokens[2..]).join(" "))); }
+    err(line, &format!(".end {kind} without a preceding .{kind}"))
+}
+
 fn label_name(text: &str, line: u32, what: &str) -> Result<String, ParseError> {
     text.strip_prefix(':').filter(|name| !name.is_empty()).map(str::to_string).ok_or_else(|| err(line, &format!("{what} needs a :label, got '{text}'")))
 }
@@ -609,6 +615,7 @@ pub fn parse(source: &str) -> Result<Class, ParseError> {
                     current.params.push(param);
                 }
                 ".annotation" => annotations.push(annotation_start(head, tokens, line, Some(if param_open.is_some() { AnnotationTarget::Param } else { AnnotationTarget::Method }))?),
+                ".end" => return Err(stray_end_error(tokens, line)),
                 ".registers" | ".locals" => {
                     let value = tokens
                         .get(1)
@@ -635,6 +642,7 @@ pub fn parse(source: &str) -> Result<Class, ParseError> {
             continue;
         }
 
+        if !matches!(head, ".annotation" | ".end") { field_open = false; }
         match head {
             ".class" => {
                 let parts = texts(&tokens[1..]);
@@ -670,7 +678,8 @@ pub fn parse(source: &str) -> Result<Class, ParseError> {
                     .clone(),
             ),
             ".annotation" => annotations.push(annotation_start(head, tokens, line, Some(if field_open { AnnotationTarget::Field } else { AnnotationTarget::Class }))?),
-            ".end" if tokens.get(1).is_some_and(|t| t.text == "field") => field_open = false,
+            ".end" if field_open && tokens.get(1).is_some_and(|t| t.text == "field") => field_open = false,
+            ".end" => return Err(stray_end_error(tokens, line)),
             ".field" => {
                 class.field_initial_values.push(parse_field_initial(tokens, line)?);
                 class.fields.push(texts(&tokens[1..]));
@@ -958,6 +967,18 @@ mod tests {
         assert_eq!(array(1, "-128").unwrap().methods[0].payloads[0].kind, PayloadKind::FillArray { element_width: 1, data: vec![0x80] });
         assert_eq!(array(1, "256").unwrap_err().message, ".array-data element '256' does not fit element width 1");
         assert_eq!(array(1, "-129").unwrap_err().message, ".array-data element '-129' does not fit element width 1");
+    fn stray_end_directives_name_the_missing_open() {
+        let field = parse(".class Lx;\n.end field\n").unwrap_err();
+        assert_eq!((field.line, field.message.as_str()), (2, ".end field without a preceding .field"));
+        let closed_field = parse(".class Lx;\n.field public count:I\n.source \"x\"\n.end field\n").unwrap_err();
+        assert_eq!(closed_field.message, ".end field without a preceding .field");
+        let annotation = parse(".class Lx;\n.method public static f()V\n.registers 1\n.end annotation\nreturn-void\n.end method\n").unwrap_err();
+        assert_eq!(annotation.message, ".end annotation without a preceding .annotation");
+        let payload = parse(".class Lx;\n.end packed-switch\n").unwrap_err();
+        assert_eq!(payload.message, ".end packed-switch without a preceding .packed-switch");
+        let malformed = parse(".class Lx;\n.end\n").unwrap_err();
+        assert_eq!(malformed.message, "malformed .end, expected .end <kind>");
+        assert!(parse(".class Lx;\n.field public count:I\n.end field\n").is_ok());
     }
 
     #[test]
