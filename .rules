@@ -13,9 +13,12 @@ dalvikvm is a standalone Dalvik bytecode runtime written in Rust
 files (versions 035, 037, 038, 039), executes 16-bit register bytecode in
 an interpreter, and implements the Java class-library surface it supports
 as native Rust code. There is no host JVM, no Android runtime, and no JNI
-at runtime. Inputs are `.dex` files directly, or `classes.dex` extracted
-from `.jar` / `.apk` archives on the classpath. Smali input is
-detected by the CLI and refused by name until its frontend lands.
+at runtime. Inputs are `.dex` and `.smali` files directly, `.dex` and
+`.smali` entries inside `.jar` / `.apk` archives, and directories of
+`.dex` and `.smali` files on the classpath, mixed freely; directory
+and archive entries load in sorted order and duplicate classes keep
+the first definition. Loading caps in `src/main.rs` are policy
+limits against slurping whole inputs, not format limits.
 
 Scope, stated plainly:
 

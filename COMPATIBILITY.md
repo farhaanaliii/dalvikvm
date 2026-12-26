@@ -26,11 +26,19 @@ Failure semantics for missing surface are exact, never silent success:
 
 ## Input formats
 
-Dex runs: `.dex` files, archives containing dex, and
-directories of `.dex` files. Smali runs through a minimal
-frontend slice (README Architecture): unsupported directives
-and mnemonics fail by name. A `.smali` class argument and
-`.class` or `.java` classpath entries fail by name with usage.
+Dex and smali run: single files, archives containing `.dex`
+or `.smali` entries, and directories of `.dex` and `.smali`
+files, mixed freely on one classpath. Directory and archive
+entries load in sorted order, duplicate classes keep the first
+definition, and loading caps (100,000 archive entries, 1,024
+loaded units, 256 MiB each, 512 MiB total) are policy limits,
+not format limits; README Command-Line Interface is the central
+statement. Smali is a minimal frontend slice: unsupported
+directives and mnemonics fail by name, one file defines one
+class, and parsed tries, annotations, debug info, payloads,
+and field initial values do not reach execution or reflection
+yet. A `.smali` class argument and `.class` or `.java`
+classpath entries fail by name with usage.
 
 ## Supported tools
 

@@ -50,7 +50,7 @@ Options that do something here:
                           loaded in sorted file-name order). Entries
                           are separated by ':' (';' on Windows).
                           Default: classes.dex
-  -Xbootclasspath:<path>  extra dex loaded before the classpath
+  -Xbootclasspath:<path>  extra dex/smali loaded before the classpath
   -D<name>=<value>        set a system property (-D<name> means "true")
   -Xms<size>              initial heap size (parsed, currently advisory)
   -Xmx<size>              heap limit, e.g. -Xmx512m

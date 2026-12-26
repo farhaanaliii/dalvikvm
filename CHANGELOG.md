@@ -7,7 +7,15 @@
   as dex and the same interpreter; unsupported directives and
   mnemonics fail by name. A `.smali` class argument and
   `.class` or `.java` classpath entries fail by name with
-  usage. There is no dex writer or smali writer.
+  usage. There is no dex writer or smali writer. Classpath
+  entries mix freely: directories and archives load their
+  `.dex` and `.smali` entries in sorted order, duplicate
+  classes keep the first definition, and central loading caps
+  (100,000 archive entries, 1,024 loaded units, 256 MiB each,
+  512 MiB total across bootclasspath and classpath) fail
+  over-cap inputs by name before they are read whole. Parsed
+  tries, annotations, debug info, payloads, and field initial
+  values do not reach execution or reflection yet.
 
 ## [0.1.0-beta.3] - 2026-12-26
 

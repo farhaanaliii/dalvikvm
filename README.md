@@ -31,7 +31,7 @@ That is the whole pitch: dex is a portable bytecode format, so run it like one. 
 dalvikvm is an independent Dalvik execution engine written from scratch in Rust. It parses DEX directly, executes 16-bit register bytecode in an interpreter (no JIT), and implements the Java class-library surface it supports as native Rust code.
 
 > [!NOTE]
-> dalvikvm is a headless bytecode execution engine built for developer tooling, command-line binaries, backend utilities, and test harnesses. It executes Dalvik dex via standard entry points. A `.jar` or `.apk` on the classpath is only a container: the `classes.dex` inside it is what loads and runs. A normal Java `.jar` full of JVM `.class` files does not run here, that still needs a JVM. It is not an interactive Android OS GUI emulator or display server.
+> dalvikvm is a headless bytecode execution engine built for developer tooling, command-line binaries, backend utilities, and test harnesses. It executes Dalvik dex via standard entry points. A `.jar` or `.apk` on the classpath is only a container: the `.dex` and `.smali` entries inside it are what load and run. A normal Java `.jar` full of JVM `.class` files does not run here, that still needs a JVM. It is not an interactive Android OS GUI emulator or display server.
 
 | Characteristic | dalvikvm |
 | :--- | :--- |
@@ -74,7 +74,7 @@ dalvikvm -cp ecj.jar org.eclipse.jdt.internal.compiler.batch.Main -version
 dalvikvm -cp ecj.jar org.eclipse.jdt.internal.compiler.batch.Main -1.8 -cp android.jar -d build/ src/
 ```
 
-Why a jar here, when D8 and R8 above are bare dex? A jar is a zip container, and this one carries two things together: `classes.dex`, the code dalvikvm runs, and ECJ's parser tables and message bundles, which ECJ reads as classpath resources at runtime. Resource lookup finds them inside the same jar, so one file is enough. A bare `.dex` is code only, resources are stripped out during dexing, so a bare `ecj.dex` needs its resources directory next to it on the classpath or it fails. D8 and R8 need no such thing: their main path reads no classpath resources, so bare `d8.dex` and `r8.dex` are the normal form. A normal JVM `.jar` of `.class` files will not run; a jar or apk only works when it contains `classes.dex`, because the dex inside is what runs.
+Why a jar here, when D8 and R8 above are bare dex? A jar is a zip container, and this one carries two things together: `classes.dex`, the code dalvikvm runs, and ECJ's parser tables and message bundles, which ECJ reads as classpath resources at runtime. Resource lookup finds them inside the same jar, so one file is enough. A bare `.dex` is code only, resources are stripped out during dexing, so a bare `ecj.dex` needs its resources directory next to it on the classpath or it fails. D8 and R8 need no such thing: their main path reads no classpath resources, so bare `d8.dex` and `r8.dex` are the normal form. A normal JVM `.jar` of `.class` files will not run; a jar or apk only works when it contains `.dex` or `.smali` entries, because those entries are what run.
 
 ## Architecture
 
@@ -95,7 +95,7 @@ it does not emit bytecode or smali text.
 
 ```mermaid
 flowchart LR
-    CP["Classpath<br/>.dex, jar/apk, directory"] --> Load["Classpath loader<br/>ZIP directory cache"]
+    CP["Classpath<br/>.dex/.smali, jar/apk, directory"] --> Load["Classpath loader<br/>ZIP directory cache"]
     Load --> Dex["DexFile<br/>parsed tables (src/dex.rs)"]
     Load --> Reg["Class registry<br/>interned class ids"]
     Dex --> Pre["Predecode<br/>PredecodedCode (src/opcode.rs)"]
@@ -205,7 +205,7 @@ Execute the `main` entry point from a `.dex` file:
 dalvikvm -cp classes.dex com.example.Main
 ```
 
-An `.apk` works too, but only because of the dex inside it. Tools such as D8, R8, and apksigner run in dex form (`d8.dex`, `r8.dex`, `apksigner.dex`), and ECJ runs from `ecj.jar`, a jar container holding `classes.dex` plus the parser and message resources ECJ reads from the classpath. A normal Java `.jar` of JVM `.class` files will not run:
+An `.apk` works too, but only because of the dex or smali entries inside it. Tools such as D8, R8, and apksigner run in dex form (`d8.dex`, `r8.dex`, `apksigner.dex`), and ECJ runs from `ecj.jar`, a jar container holding `classes.dex` plus the parser and message resources ECJ reads from the classpath. A normal Java `.jar` of JVM `.class` files will not run:
 
 ```bash
 # Executing classes.dex directly out of an APK
@@ -237,16 +237,19 @@ dalvikvm [options] class [argument ...]
 
 - `class` is a dotted name (`com.example.Main`) or a descriptor (`Lcom/example/Main;`). Its `public static void main(String[] args)` runs.
 - Everything after the class name is passed to `main` unchanged, even if it starts with a dash. `--` stops option parsing explicitly.
-- There is no `-jar` option, same as the original. Put the dex file (or an `.apk` containing `classes.dex`) on `-cp` and name the class.
+- There is no `-jar` option, same as the original. Put the dex or smali file (or an archive containing `.dex` or `.smali` entries) on `-cp` and name the class.
 - A `.smali` file on `-cp` runs through the minimal smali frontend; a `.smali` class argument and `.class` or `.java` classpath entries fail by name with usage and exit 1. See Architecture.
+- Classpath entries can mix: single `.dex` and `.smali` files, archives, and directories in one `-cp` list. A directory loads its top-level `.dex` and `.smali` files only (no recursion, hidden files included, extension match case-insensitive) in sorted file-name order. An archive loads its `.dex` and `.smali` entries at any path in sorted entry-name order, extension match case-insensitive; nested archives are ignored. When two loaded units define the same class, the first in load order wins. An empty directory loads nothing and the run then fails naming the missing main class; an archive with no loadable entries fails with `No .dex or .smali files found inside archive`. One `.smali` file defines one class; a second `.class` in the same file fails by name.
+- Loading caps are policy limits that stop whole inputs being slurped into memory, not format limits: at most 100,000 entries in one archive, 1,024 loaded dex/smali units and 512 MiB of loaded bytes across bootclasspath and classpath together, and 256 MiB per loaded file or entry. Over-cap inputs fail by name with the path and limit.
+- Smali honesty: tries, annotations (including parameter annotations), debug info, payloads, and field initial values are parsed, but lowering does not carry them into execution or reflection yet; static field initial values, method handle values, and method type values fail by name as having no IR home yet.
 - With no class, it prints `Class name required` and exits 1. Unknown options, a missing or empty `-cp` value, an empty `-Xbootclasspath:` value, a `-D` with no property name, a bad heap size, and an unknown or empty `-verbose:` tag are errors too, never silently ignored.
 
 #### Options that do something
 
 | Option | What it does |
 | :--- | :--- |
-| `-cp <path>`, `-classpath <path>` | Classpath: a `.dex` file, an archive containing dex (`.apk`, or a `.jar` packaged with `classes.dex`; its `.dex` entries load in name order), or a directory of `.dex` files. A normal `.jar` of JVM `.class` files does not run. Entries are separated by `:` (`;` on Windows). Default is `classes.dex`. |
-| `-Xbootclasspath:<path>` | Extra dex loaded before the classpath, same entry rules. |
+| `-cp <path>`, `-classpath <path>` | Classpath: `.dex` and `.smali` files, archives containing `.dex` or `.smali` entries (`.apk`, or a `.jar` packaged with `classes.dex`), or directories of `.dex` and `.smali` files; see the input rules above. A normal `.jar` of JVM `.class` files does not run. Entries are separated by `:` (`;` on Windows). Default is `classes.dex`. |
+| `-Xbootclasspath:<path>` | Extra dex and smali loaded before the classpath, same entry rules and shared caps. |
 | `-D<name>=<value>` | Set a system property the program can read. `-D<name>` alone sets it to `true`. |
 | `-Xmx<size>` | Heap limit, for example `-Xmx512m`. |
 | `-Xms<size>` | Initial heap size. Parsed and validated, currently advisory. |
@@ -363,7 +366,7 @@ The release binary is about 7.1 MB, and `dalvikvm -version` starts in ~6 ms (med
 
 ## Limitations
 
-- Dex only today. Smali input is detected and refused by name until its frontend lands; assemble it to dex externally. JVM `.class` bytecode does not run either, so a normal Java `.jar` will not work. Convert it to dex first (for example with D8), or use a JVM.
+- The smali frontend is a minimal slice: unsupported directives and mnemonics fail by name, one file defines one class, and parsed tries, annotations, debug info, payloads, and field initial values do not reach execution or reflection yet (see Command-Line Interface). JVM `.class` bytecode does not run either, so a normal Java `.jar` will not work. Convert it to dex first (for example with D8), or use a JVM.
 
 - Regular expression backreferences and lookarounds are not supported; the regex engine is a finite-automaton implementation.
 - `HashMap` iteration order is insertion order, which can differ from OpenJDK's order; the Java specification does not specify an iteration order for `HashMap`.
