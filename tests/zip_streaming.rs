@@ -17,7 +17,7 @@ fn crc32_zeros(len: u64) -> u32 {
     }
     let mut crc = 0xffff_ffffu32;
     for _ in 0..len {
-        crc = table[((crc ^ 0) & 0xff) as usize] ^ (crc >> 8);
+        crc = table[((crc) & 0xff) as usize] ^ (crc >> 8);
     }
     !crc
 }
