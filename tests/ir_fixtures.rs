@@ -349,10 +349,11 @@ fn hostile_fixtures_against_real_frontend() {
             .unwrap_or_else(|| panic!("{stem} must fail cleanly, frontend accepted it"));
         assert!(error.contains(needle), "{stem}: error must name the defect: {error}");
     }
-    // WidePairOverflow as written (move-wide v1, .registers 3) is a
-    // valid pair; the corrected v2 fixture lands with fix-lane tests.
     let source = read(&dir, "WidePairOverflow.smali");
-    assert!(dalvikvm::parse_smali(&source).is_ok(), "wide pair v1 is valid");
+    let error = dalvikvm::parse_smali(&source)
+        .err()
+        .unwrap_or_else(|| panic!("WidePairOverflow must fail cleanly"));
+    assert!(error.contains("out of range"), "WidePairOverflow: {error}");
 }
 
 #[test]
@@ -744,4 +745,19 @@ fn hostile_audit_pins() {
     let dex = dalvikvm::parse_smali(&smali)
         .unwrap_or_else(|error| panic!("DuplicateClass gap closed ({error}), move this pin"));
     assert_eq!(dex.class_defs.len(), 1, "DuplicateClass: accepted merged class count");
+}
+
+#[test]
+fn const_high16_value_survives() {
+    let source = ".class public LHigh16;\n.super Ljava/lang/Object;\n\n.method public static main([Ljava/lang/String;)V\n    .registers 3\n\n    sget-object v0, Ljava/lang/System;->out:Ljava/io/PrintStream;\n\n    const/high16 v1, -0x80000000\n\n    invoke-virtual {v0, v1}, Ljava/io/PrintStream;->println(I)V\n\n    return-void\n.end method\n";
+    let temp = std::env::temp_dir().join(format!("dalvikvm-ir-high16-{}", std::process::id()));
+    std::fs::create_dir_all(&temp).unwrap();
+    let smali = temp.join("High16.smali");
+    std::fs::write(&smali, source).unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_dalvikvm"))
+        .args(["-cp", smali.to_str().unwrap(), "High16"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(output.stdout, b"-2147483648\n", "const/high16 must keep its value");
 }
