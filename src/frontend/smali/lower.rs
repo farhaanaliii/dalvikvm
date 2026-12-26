@@ -261,19 +261,35 @@ impl Lower<'_> {
             .and_then(|t| t.strip_suffix('}'))
             .ok_or_else(|| format!("bad register list '{joined}'"))?
             .trim();
-        let mut regs = Vec::new();
+        let mut regs: Vec<u16> = Vec::new();
         let mut range = false;
+        let mut range_from: Option<u16> = None;
         if !inner.is_empty() {
-            for part in inner.split(|c: char| c == ',' || c.is_whitespace()).filter(|p| !p.is_empty()) {
-                let part = part.trim();
+            for part in inner
+                .split(|c: char| c == ',' || c.is_whitespace())
+                .filter(|p| !p.is_empty())
+            {
+                if part == ".." {
+                    range = true;
+                    range_from = regs.pop();
+                    if range_from.is_none() {
+                        return Err(format!("bad register list '{joined}'"));
+                    }
+                    continue;
+                }
                 if let Some((first, last)) = part.split_once("..") {
                     range = true;
-                    let (first, last) = (self.reg(first.trim())?, self.reg(last.trim())?);
+                    let (first, last) = (self.reg(first)?, self.reg(last)?);
                     regs.extend(first..=last);
+                } else if let Some(first) = range_from.take() {
+                    regs.extend(first..=self.reg(part)?);
                 } else {
                     regs.push(self.reg(part)?);
                 }
             }
+        }
+        if range_from.is_some() {
+            return Err(format!("bad register list '{joined}'"));
         }
         self.outs = self.outs.max(regs.len() as u16);
         let index = self.register_lists.len() as u32;
@@ -398,6 +414,30 @@ impl Lower<'_> {
                 parse_int(&ops[2])? as i32 as u32,
                 subop as u32 | (self.reg(&ops[1])? as u32) << 16,
             ));
+        }
+        for (prefix, op) in [("aget", Op::ArrayGet), ("aput", Op::ArrayPut)] {
+            if let Some(suffix) = mnemonic.strip_prefix(prefix)
+                && let Some(subop) = field_subop(suffix)
+            {
+                if ops.len() != 3 {
+                    return Err(bad("register, array, index"));
+                }
+                return Ok(make(
+                    op,
+                    self.reg(&ops[0])?,
+                    self.reg(&ops[1])? as u32,
+                    subop | (self.reg(&ops[2])? as u32) << 16,
+                ));
+            }
+        }
+        if mnemonic == "filled-new-array" || mnemonic == "filled-new-array/range" {
+            let (ty, list) = ops
+                .split_last()
+                .ok_or_else(|| bad("{registers}, type"))?;
+            let (list_index, range) = self.reg_list(list)?;
+            let dst = u16::from(range || mnemonic.ends_with("/range"));
+            let ty = self.builder.ty(ty);
+            return Ok(make(Op::FilledNewArray, dst, ty.0, list_index));
         }
         let branch = [
             "if-eq", "if-ne", "if-lt", "if-ge", "if-gt", "if-le", "if-eqz", "if-nez", "if-ltz",
@@ -757,8 +797,39 @@ mod tests {
     }
 
     #[test]
-    fn unknown_mnemonic_fails_by_name() {
-        let class = parse(".class Lx;\n.super Ljava/lang/Object;\n.method public static main()V\n.registers 1\npacked-switch v0, :x\nreturn-void\n.end method\n").unwrap();
-        assert!(lower(&class).unwrap_err().contains("packed-switch"));
+    fn array_family_lowers() {
+        let class = parse(".class Lx;\n.super Ljava/lang/Object;\n.method public static f([I[I)[I\n.registers 4\naget v0, p0, v1\naget-wide v0, p0, v1\naput-object v0, p1, v1\naput-short v0, p1, v1\nfilled-new-array {v0, v1}, [I\nfilled-new-array/range {v0 .. v1}, [Ljava/lang/String;\nreturn-object v0\n.end method\n").unwrap();
+        let program = lower(&class).unwrap();
+        let code = program.classes[0].direct_methods[0].code.as_ref().unwrap();
+        let got: Vec<_> = code
+            .insns
+            .iter()
+            .map(|i| (i.op, i.dst, i.src, i.subop(), i.aux_reg()))
+            .collect();
+        assert_eq!(
+            got[..4],
+            [
+                (Op::ArrayGet, 0, 2, 0, 1),
+                (Op::ArrayGet, 0, 2, 1, 1),
+                (Op::ArrayPut, 0, 3, 2, 1),
+                (Op::ArrayPut, 0, 3, 6, 1),
+            ]
+        );
+        assert_eq!(got[4].0, Op::FilledNewArray);
+        assert_eq!(got[4].1, 0);
+        assert_eq!(got[5].0, Op::FilledNewArray);
+        assert_eq!(got[5].1, RANGE_BIT);
+        assert_eq!(code.register_lists[0].as_ref(), [0, 1]);
+        assert_eq!(code.register_lists[1].as_ref(), [0, 1]);
+    }
+
+    #[test]
+    fn switch_and_fill_payloads_fail_by_name() {
+        // Payload directives have no parser AST yet, so the data
+        // a switch or fill-array-data needs never reaches here.
+        for mnemonic in ["packed-switch", "sparse-switch", "fill-array-data"] {
+            let class = parse(&format!(".class Lx;\n.super Ljava/lang/Object;\n.method public static main()V\n.registers 1\n{mnemonic} v0, :x\nreturn-void\n.end method\n")).unwrap();
+            assert!(lower(&class).unwrap_err().contains(mnemonic));
+        }
     }
 }
