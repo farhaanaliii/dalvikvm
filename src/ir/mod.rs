@@ -604,7 +604,7 @@ fn reg_widths(insn: &Insn) -> (Option<u16>, Option<u16>, Option<u16>) {
         | Op::InvokeCustom
         | Op::FilledNewArray => (None, None, None),
         Op::Unary => {
-            let dst = wide(matches!(sub, 2 | 3 | 5 | 6 | 8 | 10 | 11 | 13 | 14));
+            let dst = wide(matches!(sub, 2 | 3 | 5 | 6 | 8 | 11 | 13 | 14 | 16));
             let src = wide(matches!(sub, 2 | 3 | 5 | 9 | 10 | 11 | 15 | 16 | 17));
             (Some(dst), Some(src), None)
         }

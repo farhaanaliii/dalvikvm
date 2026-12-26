@@ -17,19 +17,18 @@
 //! Dst, src, and aux are probed separately with the other registers
 //! at v0, where any width fits.
 //!
-//! Named gaps, pinned at current behavior so a fix flips them:
-//! - Unary dst subop 10 (long-to-float): dst is float, narrow, but
-//!   validate tables it wide and over-rejects v1.
-//! - Unary dst subop 16 (double-to-long): dst is long, wide, but
-//!   validate tables it narrow and under-rejects v1.
-//! Every other Unary and Binary case below asserts frozen behavior.
+//! Every Unary and Binary case below asserts frozen behavior. The
+//! two former dst gaps are corrected in reg_widths: subop 10
+//! (long-to-float, narrow dst) is out of the wide dst table, so v1
+//! accepts where it over-rejected; subop 16 (double-to-long, wide
+//! dst) is in, so v1 rejects where it under-rejected.
 //!
 //! Fix lane 737c311 comparison, read-only, no src cherry-picked:
 //! its Unary dst table (1,3,5,6,8,11,13,16) diverges from frozen at
 //! subops 1, 2, and 14; its Unary src table diverges at subops 1
 //! and 2; its Binary table matches frozen on every valid subop.
-//! Validate diverges from frozen only at Unary dst 10 and 16, and
-//! from the fix lane at Unary dst 1, 2, 10, 14, 16 and src 1, 2.
+//! Validate now matches frozen on every case below and diverges
+//! from the fix lane only at Unary dst 1, 2, 14 and src 1, 2.
 //!
 //! Unreferenced register lists: the fix lane bounds-checked every
 //! list in Code.register_lists, validate checks only lists an insn
@@ -125,16 +124,11 @@ const UNARY: &[(&str, bool, bool)] = &[
 ];
 
 #[test]
-fn unary_widths_match_frozen_except_named_dst_gaps() {
+fn unary_widths_match_frozen() {
     for (subop, (name, dst_wide, src_wide)) in UNARY.iter().enumerate() {
         let opcode = 0x7b + subop as u16;
         let dst_word = opcode | (1 << 8);
-        let dst_expected = match subop {
-            10 => reject("dst", 2),
-            16 => Ok(()),
-            _ if *dst_wide => reject("dst", 2),
-            _ => Ok(()),
-        };
+        let dst_expected = if *dst_wide { reject("dst", 2) } else { Ok(()) };
         check(&format!("unary {subop} {name} dst v1"), &[dst_word], &dst_expected);
         let src_word = opcode | (1 << 12);
         let src_expected = if *src_wide { reject("src", 2) } else { Ok(()) };
