@@ -231,19 +231,71 @@ fn annotation_int(text: &str) -> Option<i128> {
     Some(sign * value)
 }
 
-fn annotation_char(text: &str) -> Option<u16> {
-    let inner = text.strip_prefix('\'')?.strip_suffix('\'')?;
+/// One escape path for string and char literals, shared with lowering.
+/// Returns one UTF-16 code unit; string decoding joins surrogate pairs.
+fn escape_unit(chars: &mut std::str::Chars<'_>, whole: &str) -> Result<u32, String> {
+    let bad = || format!("bad escape in literal {whole}");
+    Ok(match chars.next().ok_or_else(bad)? {
+        'b' => 0x08,
+        'f' => 0x0c,
+        'n' => '\n' as u32,
+        't' => '\t' as u32,
+        'r' => '\r' as u32,
+        '"' => '"' as u32,
+        '\\' => '\\' as u32,
+        '\'' => '\'' as u32,
+        'u' => {
+            let hex: String = chars.by_ref().take(4).collect();
+            if hex.len() != 4 { return Err(bad()); }
+            u32::from_str_radix(&hex, 16).map_err(|_| bad())?
+        }
+        first @ '0'..='7' => {
+            let mut value = first as u32 - '0' as u32;
+            let extra = if first <= '3' { 2 } else { 1 };
+            for _ in 0..extra {
+                match chars.clone().next() {
+                    Some(digit @ '0'..='7') => { chars.next(); value = value * 8 + (digit as u32 - '0' as u32); }
+                    _ => break,
+                }
+            }
+            value
+        }
+        _ => return Err(bad()),
+    })
+}
+
+pub(super) fn unescape(text: &str) -> Result<String, String> {
+    let inner = text.strip_prefix('"').and_then(|t| t.strip_suffix('"')).ok_or_else(|| format!("bad string literal {text}"))?;
+    let mut out = String::new();
     let mut chars = inner.chars();
-    let value = match chars.next()? {
-        '\\' => match chars.next()? {
-            'b' => '\u{8}', 't' => '\t', 'n' => '\n', 'f' => '\u{c}', 'r' => '\r', '\\' => '\\', '\'' => '\'', '"' => '"',
-            'u' => char::from_u32(u32::from_str_radix(&chars.by_ref().take(4).collect::<String>(), 16).ok()?)?,
-            _ => return None,
-        },
-        ch => ch,
+    while let Some(ch) = chars.next() {
+        if ch != '\\' { out.push(ch); continue; }
+        let unit = escape_unit(&mut chars, text)?;
+        if (0xd800..0xdc00).contains(&unit) {
+            if chars.next() != Some('\\') || chars.next() != Some('u') { return Err(format!("lone high surrogate in string {text}")); }
+            let hex: String = chars.by_ref().take(4).collect();
+            let low = u32::from_str_radix(&hex, 16).map_err(|_| format!("bad unicode escape in {text}"))?;
+            if !(0xdc00..0xe000).contains(&low) { return Err(format!("lone high surrogate in string {text}")); }
+            out.push(char::from_u32(0x10000 + ((unit - 0xd800) << 10) + (low - 0xdc00)).unwrap());
+        } else if (0xdc00..0xe000).contains(&unit) {
+            return Err(format!("lone low surrogate in string {text}"));
+        } else {
+            out.push(char::from_u32(unit).unwrap());
+        }
+    }
+    Ok(out)
+}
+
+pub(super) fn char_literal(text: &str) -> Result<u16, String> {
+    let bad = || format!("bad char literal '{text}'");
+    let inner = text.strip_prefix('\'').and_then(|t| t.strip_suffix('\'')).filter(|t| !t.is_empty()).ok_or_else(bad)?;
+    let mut chars = inner.chars();
+    let value = match chars.next().unwrap() {
+        '\\' => escape_unit(&mut chars, text)?,
+        ch => ch as u32,
     };
-    if chars.next().is_some() { return None; }
-    u16::try_from(value as u32).ok()
+    if chars.next().is_some() { return Err(bad()); }
+    u16::try_from(value).map_err(|_| bad())
 }
 
 fn check_string_escapes(text: &str, line: u32) -> Result<(), ParseError> {
@@ -293,7 +345,7 @@ fn annotation_value(parts: &[String], index: &mut usize, line: u32) -> Result<An
         _ => {}
     }
     if text.starts_with('"') { check_string_token(&text, line)?; return Ok(AnnotationValue::String(text)); }
-    if text.starts_with('\'') { return annotation_char(&text).map(AnnotationValue::Char).ok_or_else(|| err(line, &format!("malformed char literal {text}"))); }
+    if text.starts_with('\'') { return char_literal(&text).map(AnnotationValue::Char).map_err(|message| err(line, &message)); }
     if text.contains('@') { return Err(err(line, &format!("method handle annotation value '{text}' has no IR home yet"))); }
     if text.starts_with('(') { return Err(err(line, &format!("method type annotation value '{text}' has no IR home yet"))); }
     if text.contains("->") { check_reference("annotation field value", &text, line, false)?; return Ok(AnnotationValue::Field(text)); }
@@ -834,6 +886,7 @@ pub fn parse_all_charged(source: &str, charged: &mut u64, budget: u64) -> Result
         if member_seen && head == ".annotation" && !field_open { return Err(err(line, ".annotation for the class must come before .field and .method")); }
         match head {
             ".class" => {
+                if !class.name.is_empty() { return Err(err(line, &format!("duplicate .class {}, class {} is already declared in this file", tokens.get(1).map_or("", |t| t.text.as_str()), class.name))); }
                 let parts = texts(&tokens[1..]);
                 let (name, access) = parts.split_last().ok_or_else(|| err(line, ".class needs a type"))?;
                 check_descriptor(".class", name, line, true)?;
@@ -1548,5 +1601,20 @@ mod tests {
         assert_eq!(annotation_char(r"'\q'"), None);
         let long = format!("\"{}\"", r"\n".repeat(10_000));
         assert!(check_string_token(&long, 1).is_ok());
+    }
+
+    #[test]
+    fn escapes_and_duplicate_class_directives() {
+        assert_eq!(unescape(r#""\b\f\101\0\ud83d\ude00""#).unwrap(), "\u{8}\u{c}A\0\u{1f600}");
+        assert_eq!(char_literal(r"'\b'").unwrap(), 8);
+        assert_eq!(char_literal(r"'\f'").unwrap(), 12);
+        assert_eq!(char_literal(r"'\101'").unwrap(), 65);
+        assert!(unescape(r#""\ud83d x""#).unwrap_err().contains("lone high surrogate"));
+        assert!(unescape(r#""\ude00""#).unwrap_err().contains("lone low surrogate"));
+        assert!(unescape(r#""\q""#).is_err());
+        let class = parse(".class Lx;\n.class Ly;\n").unwrap_err();
+        assert!(class.message.contains("duplicate .class"), "{}", class.message);
+        let sup = parse(".class Lx;\n.super La;\n.super Lb;\n").unwrap_err();
+        assert!(sup.message.contains("duplicate .super"), "{}", sup.message);
     }
 }

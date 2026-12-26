@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::parser::{
-    Annotation as AstAnnotation, AnnotationValue as AstValue, Class as AstClass,
+    char_literal, unescape, Annotation as AstAnnotation, AnnotationValue as AstValue, Class as AstClass,
     Local as AstLocal, Method as AstMethod, Param as AstParam, Payload as AstPayload,
     PayloadKind as AstPayloadKind,
 };
@@ -153,17 +153,7 @@ impl Builder {
             _ if text.starts_with('L') || text.starts_with('[') => {
                 AnnotationValue::Type(self.ty(text))
             }
-            _ if text.starts_with('\'') && text.ends_with('\'') && text.len() >= 3 => {
-                let inner = &text[1..text.len() - 1];
-                let mut chars = inner.chars();
-                let value = match (chars.next(), chars.next()) {
-                    (Some(ch), None) => ch as u32,
-                    _ => return Err(format!("bad char literal '{text}'")),
-                };
-                AnnotationValue::Char(
-                    u16::try_from(value).map_err(|_| format!("bad char literal '{text}'"))?,
-                )
-            }
+            _ if text.starts_with('\'') => AnnotationValue::Char(char_literal(text)?),
             _ if text.ends_with(['L', 'l']) => AnnotationValue::Long(parse_int(text)?),
             _ if text.ends_with(['f', 'F']) => AnnotationValue::Float(
                 text[..text.len() - 1]
@@ -352,37 +342,6 @@ fn access_flags(words: &[String]) -> Result<u32, String> {
         };
     }
     Ok(flags)
-}
-
-fn unescape(text: &str) -> Result<String, String> {
-    let inner = text
-        .strip_prefix('"')
-        .and_then(|t| t.strip_suffix('"'))
-        .ok_or_else(|| format!("bad string literal {text}"))?;
-    let mut out = String::new();
-    let mut chars = inner.chars();
-    while let Some(ch) = chars.next() {
-        if ch != '\\' {
-            out.push(ch);
-            continue;
-        }
-        match chars.next() {
-            Some('n') => out.push('\n'),
-            Some('t') => out.push('\t'),
-            Some('r') => out.push('\r'),
-            Some('"') => out.push('"'),
-            Some('\\') => out.push('\\'),
-            Some('\'') => out.push('\''),
-            Some('u') => {
-                let hex: String = chars.by_ref().take(4).collect();
-                let value = u32::from_str_radix(&hex, 16)
-                    .map_err(|_| format!("bad unicode escape in {text}"))?;
-                out.push(char::from_u32(value).ok_or("bad unicode escape")?);
-            }
-            _ => return Err(format!("bad escape in string {text}")),
-        }
-    }
-    Ok(out)
 }
 
 /// Sub-operation order is the frozen IR order in `crate::ir`:
