@@ -1542,4 +1542,105 @@ mod tests {
         let err = method_mismatch.validate().unwrap_err();
         assert!(err.contains("method 0 class does not match"), "{err}");
     }
+
+    #[test]
+    fn operand_spec_snapshot_all_ops() {
+        use AuxKind as A;
+        use Operand as O;
+        let rows: [(Op, Operand, AuxKind, Option<u32>); 35] = [
+            (Op::Nop, O::None, A::None, None),
+            (Op::Move, O::Reg, A::Move, None),
+            (Op::MoveResult, O::None, A::Move, None),
+            (Op::MoveException, O::None, A::Move, None),
+            (Op::Return, O::None, A::Return, None),
+            (Op::Const, O::Lit32, A::Const, None),
+            (Op::ConstString, O::StringRef, A::None, None),
+            (Op::ConstClass, O::TypeRef, A::None, None),
+            (Op::Monitor, O::Reg, A::SubOp, Some(2)),
+            (Op::CheckCast, O::TypeRef, A::CheckCast, None),
+            (Op::InstanceOf, O::TypeRef, A::SecondReg, None),
+            (Op::ArrayLength, O::Reg, A::None, None),
+            (Op::NewInstance, O::TypeRef, A::None, None),
+            (Op::NewArray, O::TypeRef, A::SecondReg, None),
+            (Op::FilledNewArray, O::TypeRef, A::RegisterList, None),
+            (Op::FillArrayData, O::PayloadRef, A::None, None),
+            (Op::Throw, O::Reg, A::None, None),
+            (Op::Goto, O::BranchTarget, A::None, None),
+            (Op::Switch, O::PayloadRef, A::None, None),
+            (Op::Compare, O::Reg, A::SubOpReg, Some(5)),
+            (Op::Branch, O::BranchTarget, A::SubOpReg, Some(12)),
+            (Op::ArrayGet, O::Reg, A::SubOpReg, Some(7)),
+            (Op::ArrayPut, O::Reg, A::SubOpReg, Some(7)),
+            (Op::InstanceGet, O::FieldRef, A::SubOpReg, Some(7)),
+            (Op::InstancePut, O::FieldRef, A::SubOpReg, Some(7)),
+            (Op::StaticGet, O::FieldRef, A::SubOp, Some(7)),
+            (Op::StaticPut, O::FieldRef, A::SubOp, Some(7)),
+            (Op::Invoke, O::MethodRef, A::Invoke, None),
+            (Op::Unary, O::Reg, A::SubOp, Some(21)),
+            (Op::Binary, O::Reg, A::SubOpReg, Some(32)),
+            (Op::BinaryLit, O::Lit32, A::SubOpReg, Some(19)),
+            (Op::InvokePolymorphic, O::MethodRef, A::InvokePolymorphic, None),
+            (Op::InvokeCustom, O::CallSiteRef, A::RegisterList, None),
+            (Op::ConstMethodHandle, O::MethodHandleRef, A::None, None),
+            (Op::ConstMethodType, O::ProtoRef, A::None, None),
+        ];
+
+        for (op, operand, aux, limit) in rows {
+            assert_eq!(operand_spec(op), (operand, aux), "{op:?}");
+            assert_eq!(subop_limit(op), limit, "{op:?}");
+            assert_eq!(limit.is_some(), matches!(aux, A::SubOp | A::SubOpReg), "{op:?}");
+        }
+    }
+
+    fn validate_one(insn: Insn, registers: u16) -> Result<(), String> {
+        let mut program = program(1);
+        program.fields = vec![FieldRef { class: TypeId(0), ty: TypeId(0), name: StringId(1) }].into_boxed_slice();
+        let code = program.classes[0].direct_methods[0].code.as_mut().unwrap();
+        code.registers = registers;
+        code.insns = vec![
+            insn,
+            Insn { op: Op::Return, operand: Operand::None, dst: 0, src: 0, aux: ReturnKind::Void as u32 },
+        ]
+        .into_boxed_slice();
+        program.validate()
+    }
+
+    #[test]
+    fn subop_boundaries_per_family() {
+        let make = |op: Op, subop: u32| {
+            let aux = match operand_spec(op).1 {
+                AuxKind::SubOpReg if op != Op::Branch || subop < 6 => subop | 1 << 16,
+                _ => subop,
+            };
+            Insn { op, operand: operand_spec(op).0, dst: 0, src: u32::from(op == Op::Branch), aux }
+        };
+
+        for op in [Op::Monitor, Op::Compare, Op::Branch, Op::ArrayGet, Op::InstanceGet, Op::Unary, Op::Binary, Op::BinaryLit] {
+            let limit = subop_limit(op).unwrap();
+            validate_one(make(op, limit - 1), 4).unwrap();
+            assert_eq!(validate_one(make(op, limit), 4).unwrap_err(), format!("insn 0 sub-op {limit} out of range"), "{op:?}");
+        }
+
+        let high_subop = Insn { op: Op::Unary, operand: Operand::Reg, dst: 0, src: 0, aux: 1 << 16 };
+        assert_eq!(validate_one(high_subop, 4).unwrap_err(), "insn 0 sub-op 65536 out of range");
+        let high_register = Insn { op: Op::Binary, operand: Operand::Reg, dst: 0, src: 0, aux: 3 << 16 };
+        validate_one(high_register, 4).unwrap();
+    }
+
+    #[test]
+    fn array_width_pair_and_branch_zero_boundary() {
+        for op in [Op::ArrayGet, Op::ArrayPut] {
+            for subop in [0, 2] {
+                validate_one(Insn { op, operand: Operand::Reg, dst: 1, src: 0, aux: subop }, 2).unwrap();
+            }
+
+            let wide = Insn { op, operand: Operand::Reg, dst: 1, src: 0, aux: 1 };
+            assert_eq!(validate_one(wide, 2).unwrap_err(), "insn 0 dst register 1 width 2 out of range (2 registers)", "{op:?}");
+        }
+
+        let branch = |aux: u32| Insn { op: Op::Branch, operand: Operand::BranchTarget, dst: 0, src: 1, aux };
+        validate_one(branch(5 | 1 << 16), 2).unwrap();
+        validate_one(branch(6), 2).unwrap();
+        assert_eq!(validate_one(branch(6 | 1 << 16), 2).unwrap_err(), "insn 0 zero-test branch second register must be 0");
+    }
 }
