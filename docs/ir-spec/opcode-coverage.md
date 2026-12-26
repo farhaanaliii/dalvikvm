@@ -24,11 +24,13 @@ are instruction indexes, references are interned ids, linking is lazy.
   rejects it or de-quickens it to the standard mnemonic first. Quickening
   is a runtime cache concern, see Performance flags in the README.
 
-## Missing modern mnemonics
+## Modern mnemonics
 
-Dex 038+ defines four mnemonics the enum does not have. They are missing
-IR kinds, not rows above, and beta.3 must decide them explicitly instead
-of discovering them at runtime:
+Dex 038+ defines four mnemonics the `Opcode` enum does not have. The
+frozen IR `Op` in `src/ir/mod.rs` has a kind for each, so they are not
+rows in the 218 below: 31 kinds cover the 218, plus these 4 modern
+kinds is 35 kinds total. Opcode values 0xfc and 0xfd are unused:
+frontends reject them, they have no IR kind.
 
 | Opcode | Mnemonic | Format | Required IR shape | Note |
 | --- | --- | --- | --- | --- |
@@ -101,65 +103,65 @@ frontend does the sign-extension and shifting, the IR value is final.
 | 0x2a | `goto/32` | 30t | `Goto { target: InstrIndex }` | same IR as goto |
 | 0x2b | `packed-switch` | 31t | `Switch { reg, payload: PayloadId }` | payload: first_key + targets as InstrIndex list |
 | 0x2c | `sparse-switch` | 31t | `Switch { reg, payload: PayloadId }` | payload: sorted (key, InstrIndex) pairs |
-| 0x2d | `cmpl-float` | 23x | `Cmp { op: CmplFloat, dst, a, b }` | wide src pairs for double/long |
-| 0x2e | `cmpg-float` | 23x | `Cmp { op: CmpgFloat, dst, a, b }` | wide src pairs for double/long |
-| 0x2f | `cmpl-double` | 23x | `Cmp { op: CmplDouble, dst, a, b }` | wide src pairs for double/long |
-| 0x30 | `cmpg-double` | 23x | `Cmp { op: CmpgDouble, dst, a, b }` | wide src pairs for double/long |
-| 0x31 | `cmp-long` | 23x | `Cmp { op: CmpLong, dst, a, b }` | wide src pairs for double/long |
-| 0x32 | `if-eq` | 22t | `If { cond: Eq, a, b, target: InstrIndex }` |  |
-| 0x33 | `if-ne` | 22t | `If { cond: Ne, a, b, target: InstrIndex }` |  |
-| 0x34 | `if-lt` | 22t | `If { cond: Lt, a, b, target: InstrIndex }` |  |
-| 0x35 | `if-ge` | 22t | `If { cond: Ge, a, b, target: InstrIndex }` |  |
-| 0x36 | `if-gt` | 22t | `If { cond: Gt, a, b, target: InstrIndex }` |  |
-| 0x37 | `if-le` | 22t | `If { cond: Le, a, b, target: InstrIndex }` |  |
-| 0x38 | `if-eqz` | 21t | `If { cond: Eqz, a, b: none, target: InstrIndex }` | compare against zero |
-| 0x39 | `if-nez` | 21t | `If { cond: Nez, a, b: none, target: InstrIndex }` | compare against zero |
-| 0x3a | `if-ltz` | 21t | `If { cond: Ltz, a, b: none, target: InstrIndex }` | compare against zero |
-| 0x3b | `if-gez` | 21t | `If { cond: Gez, a, b: none, target: InstrIndex }` | compare against zero |
-| 0x3c | `if-gtz` | 21t | `If { cond: Gtz, a, b: none, target: InstrIndex }` | compare against zero |
-| 0x3d | `if-lez` | 21t | `If { cond: Lez, a, b: none, target: InstrIndex }` | compare against zero |
-| 0x44 | `aget` | 23x | `ArrayLoad { elem: Word, dst, array, index }` |  |
-| 0x45 | `aget-wide` | 23x | `ArrayLoad { elem: Wide, dst, array, index }` | wide dst is a pair |
-| 0x46 | `aget-object` | 23x | `ArrayLoad { elem: Object, dst, array, index }` |  |
-| 0x47 | `aget-boolean` | 23x | `ArrayLoad { elem: Boolean, dst, array, index }` |  |
-| 0x48 | `aget-byte` | 23x | `ArrayLoad { elem: Byte, dst, array, index }` |  |
-| 0x49 | `aget-char` | 23x | `ArrayLoad { elem: Char, dst, array, index }` |  |
-| 0x4a | `aget-short` | 23x | `ArrayLoad { elem: Short, dst, array, index }` |  |
-| 0x4b | `aput` | 23x | `ArrayStore { elem: Word, src, array, index }` |  |
-| 0x4c | `aput-wide` | 23x | `ArrayStore { elem: Wide, src, array, index }` | wide src is a pair |
-| 0x4d | `aput-object` | 23x | `ArrayStore { elem: Object, src, array, index }` |  |
-| 0x4e | `aput-boolean` | 23x | `ArrayStore { elem: Boolean, src, array, index }` |  |
-| 0x4f | `aput-byte` | 23x | `ArrayStore { elem: Byte, src, array, index }` |  |
-| 0x50 | `aput-char` | 23x | `ArrayStore { elem: Char, src, array, index }` |  |
-| 0x51 | `aput-short` | 23x | `ArrayStore { elem: Short, src, array, index }` |  |
-| 0x52 | `iget` | 22c | `InstanceFieldLoad { elem: Word, dst, object, field: FieldId }` | lazy linking |
-| 0x53 | `iget-wide` | 22c | `InstanceFieldLoad { elem: Wide, dst, object, field: FieldId }` | lazy linking |
-| 0x54 | `iget-object` | 22c | `InstanceFieldLoad { elem: Object, dst, object, field: FieldId }` | lazy linking |
-| 0x55 | `iget-boolean` | 22c | `InstanceFieldLoad { elem: Boolean, dst, object, field: FieldId }` | lazy linking |
-| 0x56 | `iget-byte` | 22c | `InstanceFieldLoad { elem: Byte, dst, object, field: FieldId }` | lazy linking |
-| 0x57 | `iget-char` | 22c | `InstanceFieldLoad { elem: Char, dst, object, field: FieldId }` | lazy linking |
-| 0x58 | `iget-short` | 22c | `InstanceFieldLoad { elem: Short, dst, object, field: FieldId }` | lazy linking |
-| 0x59 | `iput` | 22c | `InstanceFieldStore { elem: Word, src, object, field: FieldId }` | lazy linking |
-| 0x5a | `iput-wide` | 22c | `InstanceFieldStore { elem: Wide, src, object, field: FieldId }` | lazy linking |
-| 0x5b | `iput-object` | 22c | `InstanceFieldStore { elem: Object, src, object, field: FieldId }` | lazy linking |
-| 0x5c | `iput-boolean` | 22c | `InstanceFieldStore { elem: Boolean, src, object, field: FieldId }` | lazy linking |
-| 0x5d | `iput-byte` | 22c | `InstanceFieldStore { elem: Byte, src, object, field: FieldId }` | lazy linking |
-| 0x5e | `iput-char` | 22c | `InstanceFieldStore { elem: Char, src, object, field: FieldId }` | lazy linking |
-| 0x5f | `iput-short` | 22c | `InstanceFieldStore { elem: Short, src, object, field: FieldId }` | lazy linking |
-| 0x60 | `sget` | 21c | `StaticFieldLoad { elem: Word, dst, field: FieldId }` | lazy linking, class init on first use |
-| 0x61 | `sget-wide` | 21c | `StaticFieldLoad { elem: Wide, dst, field: FieldId }` | lazy linking, class init on first use |
-| 0x62 | `sget-object` | 21c | `StaticFieldLoad { elem: Object, dst, field: FieldId }` | lazy linking, class init on first use |
-| 0x63 | `sget-boolean` | 21c | `StaticFieldLoad { elem: Boolean, dst, field: FieldId }` | lazy linking, class init on first use |
-| 0x64 | `sget-byte` | 21c | `StaticFieldLoad { elem: Byte, dst, field: FieldId }` | lazy linking, class init on first use |
-| 0x65 | `sget-char` | 21c | `StaticFieldLoad { elem: Char, dst, field: FieldId }` | lazy linking, class init on first use |
-| 0x66 | `sget-short` | 21c | `StaticFieldLoad { elem: Short, dst, field: FieldId }` | lazy linking, class init on first use |
-| 0x67 | `sput` | 21c | `StaticFieldStore { elem: Word, src, field: FieldId }` | lazy linking, class init on first use |
-| 0x68 | `sput-wide` | 21c | `StaticFieldStore { elem: Wide, src, field: FieldId }` | lazy linking, class init on first use |
-| 0x69 | `sput-object` | 21c | `StaticFieldStore { elem: Object, src, field: FieldId }` | lazy linking, class init on first use |
-| 0x6a | `sput-boolean` | 21c | `StaticFieldStore { elem: Boolean, src, field: FieldId }` | lazy linking, class init on first use |
-| 0x6b | `sput-byte` | 21c | `StaticFieldStore { elem: Byte, src, field: FieldId }` | lazy linking, class init on first use |
-| 0x6c | `sput-char` | 21c | `StaticFieldStore { elem: Char, src, field: FieldId }` | lazy linking, class init on first use |
-| 0x6d | `sput-short` | 21c | `StaticFieldStore { elem: Short, src, field: FieldId }` | lazy linking, class init on first use |
+| 0x2d | `cmpl-float` | 23x | `Compare { op: CmplFloat, dst, a, b }` | wide src pairs for double/long |
+| 0x2e | `cmpg-float` | 23x | `Compare { op: CmpgFloat, dst, a, b }` | wide src pairs for double/long |
+| 0x2f | `cmpl-double` | 23x | `Compare { op: CmplDouble, dst, a, b }` | wide src pairs for double/long |
+| 0x30 | `cmpg-double` | 23x | `Compare { op: CmpgDouble, dst, a, b }` | wide src pairs for double/long |
+| 0x31 | `cmp-long` | 23x | `Compare { op: CmpLong, dst, a, b }` | wide src pairs for double/long |
+| 0x32 | `if-eq` | 22t | `Branch { cond: Eq, a, b, target: InstrIndex }` |  |
+| 0x33 | `if-ne` | 22t | `Branch { cond: Ne, a, b, target: InstrIndex }` |  |
+| 0x34 | `if-lt` | 22t | `Branch { cond: Lt, a, b, target: InstrIndex }` |  |
+| 0x35 | `if-ge` | 22t | `Branch { cond: Ge, a, b, target: InstrIndex }` |  |
+| 0x36 | `if-gt` | 22t | `Branch { cond: Gt, a, b, target: InstrIndex }` |  |
+| 0x37 | `if-le` | 22t | `Branch { cond: Le, a, b, target: InstrIndex }` |  |
+| 0x38 | `if-eqz` | 21t | `Branch { cond: Eqz, a, b: none, target: InstrIndex }` | compare against zero |
+| 0x39 | `if-nez` | 21t | `Branch { cond: Nez, a, b: none, target: InstrIndex }` | compare against zero |
+| 0x3a | `if-ltz` | 21t | `Branch { cond: Ltz, a, b: none, target: InstrIndex }` | compare against zero |
+| 0x3b | `if-gez` | 21t | `Branch { cond: Gez, a, b: none, target: InstrIndex }` | compare against zero |
+| 0x3c | `if-gtz` | 21t | `Branch { cond: Gtz, a, b: none, target: InstrIndex }` | compare against zero |
+| 0x3d | `if-lez` | 21t | `Branch { cond: Lez, a, b: none, target: InstrIndex }` | compare against zero |
+| 0x44 | `aget` | 23x | `ArrayGet { elem: Word, dst, array, index }` |  |
+| 0x45 | `aget-wide` | 23x | `ArrayGet { elem: Wide, dst, array, index }` | wide dst is a pair |
+| 0x46 | `aget-object` | 23x | `ArrayGet { elem: Object, dst, array, index }` |  |
+| 0x47 | `aget-boolean` | 23x | `ArrayGet { elem: Boolean, dst, array, index }` |  |
+| 0x48 | `aget-byte` | 23x | `ArrayGet { elem: Byte, dst, array, index }` |  |
+| 0x49 | `aget-char` | 23x | `ArrayGet { elem: Char, dst, array, index }` |  |
+| 0x4a | `aget-short` | 23x | `ArrayGet { elem: Short, dst, array, index }` |  |
+| 0x4b | `aput` | 23x | `ArrayPut { elem: Word, src, array, index }` |  |
+| 0x4c | `aput-wide` | 23x | `ArrayPut { elem: Wide, src, array, index }` | wide src is a pair |
+| 0x4d | `aput-object` | 23x | `ArrayPut { elem: Object, src, array, index }` |  |
+| 0x4e | `aput-boolean` | 23x | `ArrayPut { elem: Boolean, src, array, index }` |  |
+| 0x4f | `aput-byte` | 23x | `ArrayPut { elem: Byte, src, array, index }` |  |
+| 0x50 | `aput-char` | 23x | `ArrayPut { elem: Char, src, array, index }` |  |
+| 0x51 | `aput-short` | 23x | `ArrayPut { elem: Short, src, array, index }` |  |
+| 0x52 | `iget` | 22c | `InstanceGet { elem: Word, dst, object, field: FieldId }` | lazy linking |
+| 0x53 | `iget-wide` | 22c | `InstanceGet { elem: Wide, dst, object, field: FieldId }` | lazy linking |
+| 0x54 | `iget-object` | 22c | `InstanceGet { elem: Object, dst, object, field: FieldId }` | lazy linking |
+| 0x55 | `iget-boolean` | 22c | `InstanceGet { elem: Boolean, dst, object, field: FieldId }` | lazy linking |
+| 0x56 | `iget-byte` | 22c | `InstanceGet { elem: Byte, dst, object, field: FieldId }` | lazy linking |
+| 0x57 | `iget-char` | 22c | `InstanceGet { elem: Char, dst, object, field: FieldId }` | lazy linking |
+| 0x58 | `iget-short` | 22c | `InstanceGet { elem: Short, dst, object, field: FieldId }` | lazy linking |
+| 0x59 | `iput` | 22c | `InstancePut { elem: Word, src, object, field: FieldId }` | lazy linking |
+| 0x5a | `iput-wide` | 22c | `InstancePut { elem: Wide, src, object, field: FieldId }` | lazy linking |
+| 0x5b | `iput-object` | 22c | `InstancePut { elem: Object, src, object, field: FieldId }` | lazy linking |
+| 0x5c | `iput-boolean` | 22c | `InstancePut { elem: Boolean, src, object, field: FieldId }` | lazy linking |
+| 0x5d | `iput-byte` | 22c | `InstancePut { elem: Byte, src, object, field: FieldId }` | lazy linking |
+| 0x5e | `iput-char` | 22c | `InstancePut { elem: Char, src, object, field: FieldId }` | lazy linking |
+| 0x5f | `iput-short` | 22c | `InstancePut { elem: Short, src, object, field: FieldId }` | lazy linking |
+| 0x60 | `sget` | 21c | `StaticGet { elem: Word, dst, field: FieldId }` | lazy linking, class init on first use |
+| 0x61 | `sget-wide` | 21c | `StaticGet { elem: Wide, dst, field: FieldId }` | lazy linking, class init on first use |
+| 0x62 | `sget-object` | 21c | `StaticGet { elem: Object, dst, field: FieldId }` | lazy linking, class init on first use |
+| 0x63 | `sget-boolean` | 21c | `StaticGet { elem: Boolean, dst, field: FieldId }` | lazy linking, class init on first use |
+| 0x64 | `sget-byte` | 21c | `StaticGet { elem: Byte, dst, field: FieldId }` | lazy linking, class init on first use |
+| 0x65 | `sget-char` | 21c | `StaticGet { elem: Char, dst, field: FieldId }` | lazy linking, class init on first use |
+| 0x66 | `sget-short` | 21c | `StaticGet { elem: Short, dst, field: FieldId }` | lazy linking, class init on first use |
+| 0x67 | `sput` | 21c | `StaticPut { elem: Word, src, field: FieldId }` | lazy linking, class init on first use |
+| 0x68 | `sput-wide` | 21c | `StaticPut { elem: Wide, src, field: FieldId }` | lazy linking, class init on first use |
+| 0x69 | `sput-object` | 21c | `StaticPut { elem: Object, src, field: FieldId }` | lazy linking, class init on first use |
+| 0x6a | `sput-boolean` | 21c | `StaticPut { elem: Boolean, src, field: FieldId }` | lazy linking, class init on first use |
+| 0x6b | `sput-byte` | 21c | `StaticPut { elem: Byte, src, field: FieldId }` | lazy linking, class init on first use |
+| 0x6c | `sput-char` | 21c | `StaticPut { elem: Char, src, field: FieldId }` | lazy linking, class init on first use |
+| 0x6d | `sput-short` | 21c | `StaticPut { elem: Short, src, field: FieldId }` | lazy linking, class init on first use |
 | 0x6e | `invoke-virtual` | 35c | `Invoke { kind: Virtual, method: MethodId, regs: RegList }` | lazy linking, result via move-result* |
 | 0x6f | `invoke-super` | 35c | `Invoke { kind: Super, method: MethodId, regs: RegList }` | lazy linking, result via move-result* |
 | 0x70 | `invoke-direct` | 35c | `Invoke { kind: Direct, method: MethodId, regs: RegList }` | lazy linking, result via move-result* |
@@ -281,7 +283,7 @@ frontend does the sign-extension and shifting, the IR value is final.
 0xf1 `iget-return`, 0xf2-0xf3 `sget-if-eqz/nez`, 0xf4 `sget-return`,
 0xf5 `const-return`. These are interpreter-internal fusions. In IR terms
 they are not kinds: they are what a later fusion pass may produce from
-`BinaryLit`+`If`, field load+`If`, field load+`Return`, `Const`+`Return`.
+`BinaryLit`+`Branch`, field load+`Branch`, field load+`Return`, `Const`+`Return`.
 Spec rule: frontends never emit them, the canonical IR never contains
 them, and any fusion lives downstream of the IR so dex and smali inputs
 stay comparable. If fusion is kept, it needs its own operand-shape table
@@ -300,4 +302,4 @@ grep -E '^\s+[A-Z][A-Za-z0-9]+ = 0x' src/opcode.rs \
 
 Checklist state: 218 of 218 standard mnemonics mapped, 19 custom
 classified, 9 unused plus 0xfc/0xfd rejected, 3 payloads arena-only,
-4 modern mnemonics flagged missing above.
+4 modern kinds in the frozen `Op` (35 kinds total: 31 plus 4).

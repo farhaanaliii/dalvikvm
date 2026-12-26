@@ -7,7 +7,9 @@ interned ids, linking is lazy.
 
 Opcode-by-opcode mapping: [opcode-coverage.md](opcode-coverage.md).
 218 of 218 standard mnemonics mapped, 19 custom fused variants
-classified as non-input, 4 modern mnemonics flagged missing.
+classified as non-input, 4 modern kinds included in the frozen `Op`.
+Opcode values 0xfc and 0xfd are unused: frontends reject them, they
+have no IR kind.
 
 ## Invariants
 
@@ -17,7 +19,7 @@ classified as non-input, 4 modern mnemonics flagged missing.
    fill-array-data) live in a per-method payload arena, referenced by
    `PayloadId`, and are not instructions.
 2. No pool indexes anywhere. Every reference operand is an interned id:
-   `StringId`, `TypeId`, `FieldId`, `MethodId`, and for the missing
+   `StringId`, `TypeId`, `FieldId`, `MethodId`, and for the
    modern opcodes `ProtoId`, `CallSiteId`, `MethodHandleId`. The
    frontend interns from its own pools (dex) or names (smali), so both
    inputs produce comparable IR.
@@ -34,42 +36,39 @@ classified as non-input, 4 modern mnemonics flagged missing.
 6. Method header stays metadata: register count, in/out counts,
    access flags, proto. It is not instructions.
 
-## Missing kinds
+## Instruction kinds
 
-There is no IR in the tree yet, so nothing below is missing from code,
-these are the kinds the spec requires before frontend work starts.
-From the coverage table, 31 instruction kinds cover the 218:
+The frozen `Op` in `src/ir/mod.rs` has 35 instruction kinds: the 31
+kinds that cover the 218 standard mnemonics, plus the 4 modern kinds
+`InvokePolymorphic`, `InvokeCustom`, `ConstMethodHandle`, and
+`ConstMethodType` for dex 038+ opcodes 0xfa, 0xfb, 0xfe, and 0xff.
+Opcode values 0xfc and 0xfd are unused: frontends reject them, they
+have no IR kind. Kind names below are the code names, one name each:
 
 `Nop`, `Move`, `MoveResult`, `MoveException`, `Return`, `Const`,
 `ConstString`, `ConstClass`, `Monitor`, `CheckCast`, `InstanceOf`,
 `ArrayLength`, `NewInstance`, `NewArray`, `FilledNewArray`,
-`FillArrayData`, `Throw`, `Goto`, `Switch`, `Cmp`, `If`, `ArrayLoad`,
-`ArrayStore`, `InstanceFieldLoad`, `InstanceFieldStore`,
-`StaticFieldLoad`, `StaticFieldStore`, `Invoke`, `Unary`, `Binary`,
-`BinaryLit`.
+`FillArrayData`, `Throw`, `Goto`, `Switch`, `Compare`, `Branch`,
+`ArrayGet`, `ArrayPut`, `InstanceGet`, `InstancePut`, `StaticGet`,
+`StaticPut`, `Invoke`, `Unary`, `Binary`, `BinaryLit`,
+`InvokePolymorphic`, `InvokeCustom`, `ConstMethodHandle`,
+`ConstMethodType`.
 
 Gaps that must be decided, in order:
 
-1. Modern opcodes: `InvokePolymorphic`, `InvokeCustom`,
-   `ConstMethodHandle`, `ConstMethodType`, plus `ProtoId`,
-   `CallSiteId`, `MethodHandleId` interned kinds. The dex frontend
-   accepts dex 038 and 039 today, which can legally contain
-   `invoke-polymorphic` and `invoke-custom`, so this is a correctness
-   gap, not a future nicety. Rejecting them in the frontend is a
-   valid beta.3 call, silently mis-decoding them is not.
-2. `RegList` shape for `Invoke` and `FilledNewArray`: inline fixed
+1. `RegList` shape for `Invoke` and `FilledNewArray`: inline fixed
    array of 5 plus count, or arena slice. See Performance flags.
-3. Payload shapes: packed-switch (first key plus target list),
+2. Payload shapes: packed-switch (first key plus target list),
    sparse-switch (sorted key/target pairs), fill-array-data (element
    width plus raw elements). Targets inside payloads are instruction
    indexes, converted by the frontend.
-4. Result plumbing: `MoveResult` stays an instruction (dex semantics,
+3. Result plumbing: `MoveResult` stays an instruction (dex semantics,
    and smali has the same shape), the spec must state it is only
    valid immediately after `Invoke`, `FilledNewArray`, and the two
-   missing invoke kinds, and frontends enforce it.
-5. `CheckCast` is in-place with no dst, `InstanceOf` has a dst. Keep
+   modern invoke kinds, and frontends enforce it.
+4. `CheckCast` is in-place with no dst, `InstanceOf` has a dst. Keep
    that asymmetry, do not normalise it away.
-6. Fused variants 0xe3-0xf5 are not IR kinds. If fusion survives, it
+5. Fused variants 0xe3-0xf5 are not IR kinds. If fusion survives, it
    is a downstream pass with its own table.
 
 ## Leak check: annotation, debug, try
@@ -200,5 +199,5 @@ flagged where it can cost, with the cheaper alternative.
 9. Move-result plumbing. Keeping `MoveResult` as an instruction
    costs one dispatch per call. Folding the result register into
    `Invoke` would save it but breaks dex and smali shape parity and
-   complicates the missing invoke kinds. Keep it, and let the fusion
+   complicates the modern invoke kinds. Keep it, and let the fusion
    pass eat it.
