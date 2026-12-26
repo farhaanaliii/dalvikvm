@@ -6,7 +6,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::parser::{
-    Class as AstClass, Method as AstMethod, Payload as AstPayload, PayloadKind as AstPayloadKind,
+    Annotation as AstAnnotation, AnnotationValue as AstValue, Class as AstClass,
+    Method as AstMethod, Payload as AstPayload, PayloadKind as AstPayloadKind,
 };
 use crate::ir::*;
 
@@ -176,6 +177,63 @@ impl Builder {
             }
             _ => AnnotationValue::Int(parse_int(text)? as i32),
         })
+    }
+
+    fn ast_value(&mut self, value: &AstValue) -> Result<AnnotationValue, String> {
+        Ok(match value {
+            AstValue::Byte(value) => AnnotationValue::Byte(*value),
+            AstValue::Short(value) => AnnotationValue::Short(*value),
+            AstValue::Char(value) => AnnotationValue::Char(*value),
+            AstValue::Int(value) => AnnotationValue::Int(*value),
+            AstValue::Long(value) => AnnotationValue::Long(*value),
+            AstValue::Float(bits) => AnnotationValue::Float(f32::from_bits(*bits)),
+            AstValue::Double(bits) => AnnotationValue::Double(f64::from_bits(*bits)),
+            AstValue::String(text) => AnnotationValue::String(self.string(&unescape(text)?)),
+            AstValue::Type(ty) => AnnotationValue::Type(self.ty(ty)),
+            AstValue::Field(reference) => AnnotationValue::Field(self.field(reference)?),
+            AstValue::Enum(reference) => AnnotationValue::Enum(self.field(reference)?),
+            AstValue::Array(values) => AnnotationValue::Array(
+                values
+                    .iter()
+                    .map(|value| self.ast_value(value))
+                    .collect::<Result<Vec<_>, _>>()?
+                    .into_boxed_slice(),
+            ),
+            AstValue::Annotation(annotation) => {
+                AnnotationValue::Annotation(Box::new(self.annotation(annotation)?))
+            }
+            AstValue::Null => AnnotationValue::Null,
+            AstValue::Boolean(value) => AnnotationValue::Boolean(*value),
+        })
+    }
+
+    fn annotation(&mut self, annotation: &AstAnnotation) -> Result<Annotation, String> {
+        let visibility = match annotation.visibility.as_deref() {
+            None | Some("build") => 0,
+            Some("runtime") => 1,
+            Some("system") => 2,
+            Some(other) => return Err(format!("unknown annotation visibility '{other}'")),
+        };
+        let mut elements = Vec::new();
+        for (name, value) in &annotation.elements {
+            elements.push((self.string(name), self.ast_value(value)?));
+        }
+        Ok(Annotation {
+            visibility,
+            ty: self.ty(&annotation.ty),
+            elements: elements.into_boxed_slice(),
+        })
+    }
+
+    fn annotations(
+        &mut self,
+        annotations: &[AstAnnotation],
+    ) -> Result<Box<[Annotation]>, String> {
+        annotations
+            .iter()
+            .map(|annotation| self.annotation(annotation))
+            .collect::<Result<Vec<_>, _>>()
+            .map(Vec::into_boxed_slice)
     }
 
     fn call_site(
@@ -872,6 +930,76 @@ fn lower_method(
         (None, Some(locals)) => locals + ins,
         (None, None) => ins,
     };
+    if registers < ins {
+        return Err(format!(
+            "method {} registers {registers} is below ins {ins}",
+            method.signature
+        ));
+    }
+    if let Some(param) = method
+        .params
+        .iter()
+        .find(|param| !param.annotations.is_empty())
+    {
+        return Err(format!(
+            "line {}: parameter annotations on {} have no IR home yet: \
+             Method in src/ir/mod.rs has no per-parameter annotation list",
+            param.line, param.register
+        ));
+    }
+    let annotations = builder.annotations(&method.annotations)?;
+    let mut tries = Vec::new();
+    for item in &method.tries {
+        let mut handlers = Vec::new();
+        for handler in &item.handlers {
+            handlers.push(Handler {
+                catch: handler.catch.as_deref().map(|ty| builder.ty(ty)),
+                target: InsnId(handler.target as u32),
+            });
+        }
+        tries.push(Try {
+            start: InsnId(item.start as u32),
+            end: InsnId(item.end as u32),
+            handlers: handlers.into_boxed_slice(),
+        });
+    }
+    let mut slots: Vec<(u16, &str)> = Vec::new();
+    let mut word = 0u16;
+    if flags & 0x8 == 0 {
+        slots.push((word, class_name));
+        word += 1;
+    }
+    for param in &params {
+        slots.push((word, param));
+        word += if matches!(*param, "J" | "D") { 2 } else { 1 };
+    }
+    let mut locals = Vec::new();
+    for param in &method.params {
+        let Some(name) = &param.name else {
+            continue;
+        };
+        let number: u16 = param.register[1..]
+            .parse()
+            .map_err(|_| format!("bad .param register '{}'", param.register))?;
+        let Some((_, ty)) = slots.iter().find(|(slot, _)| *slot == number) else {
+            return Err(format!(
+                "line {}: .param {} does not name a parameter register",
+                param.line, param.register
+            ));
+        };
+        locals.push(Local {
+            name: Some(builder.string(&unescape(name)?)),
+            ty: Some(builder.ty(ty)),
+            signature: None,
+            start: InsnId(0),
+            end: InsnId(method.insns.len() as u32),
+            register: registers - ins + number,
+        });
+    }
+    let debug = DebugInfo {
+        lines: Box::new([]),
+        locals: locals.into_boxed_slice(),
+    };
     let code = if flags & 0x500 != 0 {
         None
     } else {
@@ -904,15 +1032,15 @@ fn lower_method(
             insns: insns.into_boxed_slice(),
             payloads: lower.payloads.into_boxed_slice(),
             register_lists: lower.register_lists.into_boxed_slice(),
-            tries: Box::new([]),
-            debug: DebugInfo::default(),
+            tries: tries.into_boxed_slice(),
+            debug,
         })
     };
     Ok(Method {
         reference,
         access_flags: flags,
         code,
-        annotations: Box::new([]),
+        annotations,
     })
 }
 
@@ -927,9 +1055,13 @@ pub fn lower(class: &AstClass) -> Result<Program, String> {
         .map(unescape)
         .transpose()?
         .map(|s| builder.string(&s));
+    let annotations = builder.annotations(&class.annotations)?;
+    if class.field_annotations.len() != class.fields.len() {
+        return Err("field annotations do not align with fields".into());
+    }
     let mut static_fields = Vec::new();
     let mut instance_fields = Vec::new();
-    for field in &class.fields {
+    for (index, field) in class.fields.iter().enumerate() {
         let (signature, access) = field
             .split_last()
             .ok_or_else(|| "empty .field".to_string())?;
@@ -941,7 +1073,7 @@ pub fn lower(class: &AstClass) -> Result<Program, String> {
         let field = Field {
             reference,
             access_flags: flags,
-            annotations: Box::new([]),
+            annotations: builder.annotations(&class.field_annotations[index])?,
         };
         if flags & 0x8 != 0 {
             static_fields.push(field);
@@ -978,7 +1110,7 @@ pub fn lower(class: &AstClass) -> Result<Program, String> {
             instance_fields: instance_fields.into_boxed_slice(),
             direct_methods: direct_methods.into_boxed_slice(),
             virtual_methods: virtual_methods.into_boxed_slice(),
-            annotations: Box::new([]),
+            annotations,
         }]
         .into_boxed_slice(),
     };
@@ -1174,5 +1306,65 @@ mod tests {
             let class = parse(&format!(".class Lx;\n.super Ljava/lang/Object;\n.method public static main()V\n.registers 1\n{mnemonic} v0, :x\nreturn-void\n.end method\n")).unwrap();
             assert!(lower(&class).unwrap_err().contains(mnemonic));
         }
+    }
+
+    #[test]
+    fn tries_annotations_and_param_names_lower() {
+        let class = parse(".class Lx;\n.super Ljava/lang/Object;\n.annotation runtime LMeta;\n    b = 0x1t\n    kind = .enum LKind;->FAST:LKind;\n    nested = .subannotation LInner;\n        flag = true\n    .end subannotation\n.end annotation\n.field public count:I\n.annotation build LMeta;\n.end annotation\n.end field\n.method public static f(ILjava/lang/String;)V\n.registers 3\n.annotation system LMeta;\n.end annotation\n.param p0, \"count\"\n.param p1, \"name\"\n.try_start :try\nnop\n.try_end :end\nreturn-void\n:handler\nmove-exception v0\nreturn-void\n:all\nmove-exception v0\nreturn-void\n.catch Ljava/lang/Exception; {:try .. :end} :handler\n.catchall {:try .. :end} :all\n.end method\n").unwrap();
+        let program = lower(&class).unwrap();
+        let class = &program.classes[0];
+        assert_eq!(class.annotations[0].visibility, 1);
+        let elements = &class.annotations[0].elements;
+        assert_eq!(
+            elements
+                .iter()
+                .map(|(name, _)| program.strings[name.index()].as_ref())
+                .collect::<Vec<_>>(),
+            ["b", "kind", "nested"]
+        );
+        assert!(matches!(elements[0].1, AnnotationValue::Byte(1)));
+        assert!(matches!(elements[1].1, AnnotationValue::Enum(_)));
+        let AnnotationValue::Annotation(nested) = &elements[2].1 else {
+            panic!("nested annotation missing")
+        };
+        assert_eq!(nested.visibility, 0);
+        assert_eq!(class.instance_fields[0].annotations[0].visibility, 0);
+        let method = &class.direct_methods[0];
+        assert_eq!(method.annotations[0].visibility, 2);
+        let code = method.code.as_ref().unwrap();
+        assert_eq!(code.tries.len(), 1);
+        assert_eq!(
+            (code.tries[0].start, code.tries[0].end),
+            (InsnId(0), InsnId(1))
+        );
+        assert_eq!(code.tries[0].handlers.len(), 2);
+        assert!(code.tries[0].handlers[0].catch.is_some());
+        assert_eq!(code.tries[0].handlers[0].target, InsnId(2));
+        assert_eq!(code.tries[0].handlers[1].catch, None);
+        assert_eq!(code.tries[0].handlers[1].target, InsnId(4));
+        let locals = &code.debug.locals;
+        assert_eq!(locals.len(), 2);
+        assert_eq!(
+            (
+                program.strings[locals[0].name.unwrap().index()].as_ref(),
+                locals[0].register,
+                locals[0].start,
+                locals[0].end
+            ),
+            ("count", 1, InsnId(0), InsnId(6))
+        );
+        assert_eq!(
+            (
+                program.strings[locals[1].name.unwrap().index()].as_ref(),
+                locals[1].register
+            ),
+            ("name", 2)
+        );
+        let class = parse(".class Lx;\n.super Ljava/lang/Object;\n.method public static f(I)V\n.registers 2\n.param p0\n.annotation runtime LMeta;\n.end annotation\n.end param\nreturn-void\n.end method\n").unwrap();
+        assert!(
+            lower(&class)
+                .unwrap_err()
+                .contains("parameter annotations on p0 have no IR home yet")
+        );
     }
 }
