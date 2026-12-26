@@ -84,12 +84,13 @@ pub struct Annotation {
 }
 
 enum AnnotationTarget { Class, Field, Method, Param }
+enum PendingDest { Element(String), Array }
 
 struct AnnotationBuilder {
     annotation: Annotation,
     target: Option<AnnotationTarget>,
     array: Option<(String, Vec<AnnotationValue>)>,
-    pending: Option<String>,
+    pending: Option<PendingDest>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -286,6 +287,7 @@ fn annotation_value(parts: &[String], index: &mut usize, line: u32) -> Result<An
                 }
             }
         }
+        ".subannotation" => return Err(err(line, "malformed .subannotation in inline annotation array, expected it as a multiline array element")),
         _ => {}
     }
     if text.starts_with('"') { check_string_token(&text, line)?; return Ok(AnnotationValue::String(text)); }
@@ -325,6 +327,14 @@ fn annotation_start(head: &str, tokens: &[Token], line: u32, target: Option<Anno
     Ok(AnnotationBuilder { annotation: Annotation { visibility, ty, elements: Vec::new(), line }, target, array: None, pending: None })
 }
 
+fn subannotation_child(parts: &[String], line: u32, pending: PendingDest) -> Result<AnnotationBuilder, ParseError> {
+    if parts.iter().any(|part| part == "}") { return Err(err(line, "malformed .subannotation in annotation array, expected .end subannotation before }")); }
+    let tokens: Vec<Token> = parts.iter().map(|text| Token { text: text.clone(), line, col: 0 }).collect();
+    let mut child = annotation_start(".subannotation", &tokens, line, None)?;
+    child.pending = Some(pending);
+    Ok(child)
+}
+
 fn annotation_element(builder: &mut AnnotationBuilder, tokens: &[Token], line: u32) -> Result<Option<AnnotationBuilder>, ParseError> {
     let parts = annotation_tokens(tokens);
     if let Some((name, mut values)) = builder.array.take() {
@@ -336,10 +346,19 @@ fn annotation_element(builder: &mut AnnotationBuilder, tokens: &[Token], line: u
                 builder.annotation.elements.push((name, AnnotationValue::Array(values)));
                 return Ok(None);
             }
+            if parts[index] == ".subannotation" {
+                let child = subannotation_child(&parts[index..], line, PendingDest::Array)?;
+                builder.array = Some((name, values));
+                return Ok(Some(child));
+            }
             values.push(annotation_value(&parts, &mut index, line)?);
         }
         builder.array = Some((name, values));
         return Ok(None);
+    }
+    if parts == ["}"] {
+        if builder.annotation.visibility.is_none() { return Err(err(line, &format!("unterminated annotation {} started at line {}, expected .end subannotation before }}", builder.annotation.ty, builder.annotation.line))); }
+        return Err(err(line, "stray annotation array closer '}' without an open array value"));
     }
     let joined = parts.join(" ");
     let (name, _) = joined.split_once('=').ok_or_else(|| err(line, &format!("malformed annotation element '{joined}', expected name = value")))?;
@@ -359,17 +378,19 @@ fn annotation_element(builder: &mut AnnotationBuilder, tokens: &[Token], line: u
 }
 
 fn annotation_assign(builder: &mut AnnotationBuilder, name: String, parts: Vec<String>, line: u32) -> Result<Option<AnnotationBuilder>, ParseError> {
-    if parts.first().is_some_and(|part| part == ".subannotation") {
-        let tokens: Vec<Token> = parts.iter().map(|text| Token { text: text.clone(), line, col: 0 }).collect();
-        let mut child = annotation_start(".subannotation", &tokens, line, None)?;
-        child.pending = Some(name);
-        return Ok(Some(child));
-    }
+    if parts.first().is_some_and(|part| part == ".subannotation") { return Ok(Some(subannotation_child(&parts, line, PendingDest::Element(name))?)); }
     let mut index = 0;
-    if parts.first().is_some_and(|part| part == "{") && !parts.iter().any(|part| part == "}") {
+    if parts.first().is_some_and(|part| part == "{") && (!parts.iter().any(|part| part == "}") || parts.iter().any(|part| part == ".subannotation")) {
         index = 1;
         let mut values = Vec::new();
-        while index < parts.len() { values.push(annotation_value(&parts, &mut index, line)?); }
+        while index < parts.len() {
+            if parts[index] == ".subannotation" {
+                let child = subannotation_child(&parts[index..], line, PendingDest::Array)?;
+                builder.array = Some((name, values));
+                return Ok(Some(child));
+            }
+            values.push(annotation_value(&parts, &mut index, line)?);
+        }
         builder.array = Some((name, values));
         return Ok(None);
     }
@@ -636,15 +657,30 @@ pub fn parse(source: &str) -> Result<Class, ParseError> {
                 if top.array.is_some() { return Err(err(line, &format!("unterminated annotation array value in annotation started at line {}", top.annotation.line))); }
                 if (kind == "annotation") != top.annotation.visibility.is_some() { return Err(err(line, &format!(".end {kind} does not close annotation {} started at line {}", top.annotation.ty, top.annotation.line))); }
                 let done = annotations.pop().unwrap();
+                let trailing: Vec<Token> = tokens[2..].to_vec();
+                let mut child = None;
                 match annotations.last_mut() {
-                    Some(parent) => parent.annotation.elements.push((done.pending.unwrap(), AnnotationValue::Annotation(Box::new(done.annotation)))),
-                    None => match done.target.unwrap() {
-                        AnnotationTarget::Class => class.annotations.push(done.annotation),
-                        AnnotationTarget::Field => class.field_annotations.last_mut().unwrap().push(done.annotation),
-                        AnnotationTarget::Method => method.as_mut().unwrap().annotations.push(done.annotation),
-                        AnnotationTarget::Param => method.as_mut().unwrap().params.last_mut().unwrap().annotations.push(done.annotation),
+                    Some(parent) => match done.pending.unwrap() {
+                        PendingDest::Element(name) => {
+                            if !trailing.is_empty() { return Err(err(line, &format!("unexpected tokens after .end subannotation '{}'", trailing[0].text))); }
+                            parent.annotation.elements.push((name, AnnotationValue::Annotation(Box::new(done.annotation))));
+                        }
+                        PendingDest::Array => {
+                            parent.array.as_mut().unwrap().1.push(AnnotationValue::Annotation(Box::new(done.annotation)));
+                            if !trailing.is_empty() { child = annotation_element(parent, &trailing, line)?; }
+                        }
                     },
+                    None => {
+                        if !trailing.is_empty() { return Err(err(line, &format!("unexpected tokens after .end {kind} '{}'", trailing[0].text))); }
+                        match done.target.unwrap() {
+                            AnnotationTarget::Class => class.annotations.push(done.annotation),
+                            AnnotationTarget::Field => class.field_annotations.last_mut().unwrap().push(done.annotation),
+                            AnnotationTarget::Method => method.as_mut().unwrap().annotations.push(done.annotation),
+                            AnnotationTarget::Param => method.as_mut().unwrap().params.last_mut().unwrap().annotations.push(done.annotation),
+                        }
+                    }
                 }
+                if let Some(child) = child { annotations.push(child); }
             } else if head == ".annotation" {
                 return Err(err(line, "nested annotation must use .subannotation as an element value"));
             } else if head == ".end" {
@@ -967,6 +1003,28 @@ mod tests {
         for (element, message) in [("a = 1e100f", "annotation float value '1e100f' is out of range"), ("a = -1e100f", "annotation float value '-1e100f' is out of range"), ("a = 1e1000", "annotation double value '1e1000' is out of range")] {
             let error = parse(&format!(".class Lx;\n.annotation runtime LMeta;\n    {element}\n.end annotation\n")).unwrap_err();
             assert_eq!((error.line, error.message.as_str()), (3, message));
+        }
+    }
+
+    #[test]
+    fn subannotations_nest_inside_annotation_arrays() {
+        let class = parse(".class Lx;\n.annotation runtime LMeta;\n    empty = { }\n    list = { 1 .subannotation LInner;\n        flag = true\n        inner = { .subannotation LDeep;\n            x = 2\n        .end subannotation }\n    .end subannotation 3 }\n    direct = .subannotation LInner;\n        items = { }\n    .end subannotation\n.end annotation\n").unwrap();
+        let elements = &class.annotations[0].elements;
+        assert_eq!(elements[0].1, AnnotationValue::Array(Vec::new()));
+        let AnnotationValue::Array(list) = &elements[1].1 else { panic!("list missing") };
+        assert_eq!(list[0], AnnotationValue::Int(1));
+        assert_eq!(list[2], AnnotationValue::Int(3));
+        let AnnotationValue::Annotation(inner) = &list[1] else { panic!("inner missing") };
+        assert_eq!(inner.ty, "LInner;");
+        assert_eq!(inner.elements[0], ("flag".into(), AnnotationValue::Boolean(true)));
+        let AnnotationValue::Array(inner_list) = &inner.elements[1].1 else { panic!("inner list missing") };
+        let AnnotationValue::Annotation(deep) = &inner_list[0] else { panic!("deep missing") };
+        assert_eq!(deep.elements, [("x".into(), AnnotationValue::Int(2))]);
+        let AnnotationValue::Annotation(direct) = &elements[2].1 else { panic!("direct missing") };
+        assert_eq!(direct.elements, [("items".into(), AnnotationValue::Array(Vec::new()))]);
+        for (source, message) in [(".class Lx;\n.annotation runtime LMeta;\n    list = { .subannotation LInner; }\n.end annotation\n", "expected .end subannotation before }"), (".class Lx;\n.annotation runtime LMeta;\n    list = {\n        .subannotation LInner;\n    }\n.end annotation\n", "unterminated annotation LInner;"), (".class Lx;\n.annotation runtime LMeta;\n    }\n.end annotation\n", "stray annotation array closer"), (".class Lx;\n.annotation runtime LMeta;\n    list = {\n        1\n.end annotation\n", "unterminated annotation array value"), (".class Lx;\n.annotation runtime LMeta;\n    list = { { .subannotation LInner; } }\n.end annotation\n", "malformed .subannotation in inline annotation array")] {
+            let error = parse(source).unwrap_err();
+            assert!(error.message.contains(message), "{}", error.message);
         }
     }
 
