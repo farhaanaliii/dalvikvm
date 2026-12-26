@@ -332,19 +332,68 @@ fn value_of(value: &DexValue, dex: &DexFile, builder: &mut Builder) -> Annotatio
     }
 }
 
+fn parameter_annotations(
+    dex: &DexFile,
+    def: &crate::dex::ClassDef,
+    method: &crate::dex::EncodedMethod,
+    builder: &mut Builder,
+) -> Box<[Box<[Annotation]>]> {
+    let parameters = dex.protos[dex.methods[method.method_idx as usize].proto_idx as usize]
+        .parameters
+        .len();
+    let mut slots: Vec<Box<[Annotation]>> = def
+        .parameter_annotations
+        .get(&method.method_idx)
+        .map(|slots| {
+            slots
+                .iter()
+                .map(|list| annotations(list, dex, builder).into_boxed_slice())
+                .collect()
+        })
+        .unwrap_or_default();
+    while slots.len() < parameters {
+        slots.push(Box::default());
+    }
+    slots.into_boxed_slice()
+}
+
+fn annotation_default(
+    dex: &DexFile,
+    def: &crate::dex::ClassDef,
+    method: &crate::dex::EncodedMethod,
+    builder: &mut Builder,
+) -> Option<AnnotationValue> {
+    let name = &dex.strings[dex.methods[method.method_idx as usize].name_idx as usize];
+    def.annotations
+        .iter()
+        .find(|ann| ann.type_name == "Ldalvik/annotation/AnnotationDefault;")
+        .and_then(|ann| ann.elements.get("value"))
+        .and_then(|value| match value {
+            DexValue::Annotation(defaults) => defaults.elements.get(name),
+            _ => None,
+        })
+        .map(|value| value_of(value, dex, builder))
+}
+
 fn emit_class(
     dex: &DexFile,
     def: &crate::dex::ClassDef,
     builder: &mut Builder,
 ) -> Result<Class, String> {
-    let fields = |list: &[crate::dex::EncodedField], builder: &mut Builder| -> Vec<Field> {
+    let fields = |list: &[crate::dex::EncodedField],
+                  initial: &[DexValue],
+                  builder: &mut Builder|
+     -> Vec<Field> {
         list.iter()
-            .map(|field| {
+            .enumerate()
+            .map(|(index, field)| {
                 let name = &dex.strings[dex.fields[field.field_idx as usize].name_idx as usize];
                 Field {
                     reference: FieldId(field.field_idx),
                     access_flags: field.access_flags,
-                    initial_value: None,
+                    initial_value: initial
+                        .get(index)
+                        .map(|value| value_of(value, dex, builder)),
                     annotations: def
                         .field_annotations
                         .get(name)
@@ -385,6 +434,8 @@ fn emit_class(
                     ]
                     .into_boxed_slice(),
                     annotation_default: None,
+                    parameter_annotations: parameter_annotations(dex, def, method, builder),
+                    annotation_default: annotation_default(dex, def, method, builder),
                 })
             })
             .collect()
@@ -395,8 +446,8 @@ fn emit_class(
         superclass: (def.superclass_idx != u32::MAX).then_some(TypeId(def.superclass_idx)),
         interfaces: def.interfaces.iter().map(|i| TypeId(*i as u32)).collect(),
         source_file: (def.source_file_idx != u32::MAX).then_some(StringId(def.source_file_idx)),
-        static_fields: fields(&def.static_fields, builder).into_boxed_slice(),
-        instance_fields: fields(&def.instance_fields, builder).into_boxed_slice(),
+        static_fields: fields(&def.static_fields, &def.static_values, builder).into_boxed_slice(),
+        instance_fields: fields(&def.instance_fields, &[], builder).into_boxed_slice(),
         direct_methods: methods(&def.direct_methods, builder)?.into_boxed_slice(),
         virtual_methods: methods(&def.virtual_methods, builder)?.into_boxed_slice(),
         annotations: annotations(&def.annotations, dex, builder).into_boxed_slice(),
@@ -831,9 +882,17 @@ fn emit_debug(builder: &mut Builder, code_builder: &CodeBuilder) -> DebugInfo {
     let parsed = (|| -> Result<DebugInfo, String> {
         let mut line = reader.read_uleb128()?;
         let params = reader.read_uleb128()?;
+        let mut parameter_names = Vec::with_capacity(params as usize);
         for _ in 0..params {
-            let _ = reader.read_uleb128()?;
+            parameter_names.push(
+                reader
+                    .read_uleb128()?
+                    .checked_sub(1)
+                    .map(StringId),
+            );
         }
+        let mut prologue_end = None;
+        let mut epilogue_begin = None;
         let mut pc: i64 = 0;
         let mut lines = Vec::new();
         let mut locals: Vec<Local> = Vec::new();
@@ -907,6 +966,16 @@ fn emit_debug(builder: &mut Builder, code_builder: &CodeBuilder) -> DebugInfo {
                 }
                 0x07 => prologue = code_builder.target(pc).ok().map(InsnId),
                 0x08 => epilogue = code_builder.target(pc).ok().map(InsnId),
+                0x07 => {
+                    prologue_end = Some(InsnId(
+                        builder.target(pc).unwrap_or(builder.index_of.len() as u32),
+                    ));
+                }
+                0x08 => {
+                    epilogue_begin = Some(InsnId(
+                        builder.target(pc).unwrap_or(builder.index_of.len() as u32),
+                    ));
+                }
                 0x09 => {
                     let _ = reader.read_uleb128()?;
                 }
@@ -926,6 +995,9 @@ fn emit_debug(builder: &mut Builder, code_builder: &CodeBuilder) -> DebugInfo {
             parameter_names: Box::new([]),
             prologue_end: None,
             epilogue_begin: None,
+            parameter_names: parameter_names.into_boxed_slice(),
+            prologue_end,
+            epilogue_begin,
         })
     })();
     parsed.unwrap_or_default()
@@ -934,6 +1006,198 @@ fn emit_debug(builder: &mut Builder, code_builder: &CodeBuilder) -> DebugInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn metadata_dex() -> Vec<u8> {
+        fn u32_at(bytes: &mut [u8], offset: usize, value: u32) {
+            bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        fn u16_at(bytes: &mut [u8], offset: usize, value: u16) {
+            bytes[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
+        }
+        let strings = [
+            "LMeta;", "Ljava/lang/Object;", "LMark;",
+            "Ldalvik/annotation/AnnotationDefault;", "I",
+            "Ljava/lang/String;", "count", "label", "value", "work",
+            "hi", "II",
+        ];
+        let mut bytes = vec![0u8; 4096];
+        bytes[0..8].copy_from_slice(b"dex\n035\0");
+        // Layout: header, string ids, type ids, proto ids, field ids,
+        // method ids, class def, then data sections appended by cursor.
+        let string_ids = 112;
+        let type_ids = string_ids + strings.len() * 4;
+        let proto_ids = type_ids + 6 * 4;
+        let field_ids = proto_ids + 2 * 12;
+        let method_ids = field_ids + 2 * 8;
+        let class_def = method_ids + 2 * 8;
+        let mut cursor = class_def + 32;
+        let mut string_offsets = Vec::new();
+        for string in strings {
+            string_offsets.push(cursor);
+            bytes[cursor] = string.len() as u8;
+            bytes[cursor + 1..cursor + 1 + string.len()].copy_from_slice(string.as_bytes());
+            cursor += string.len() + 2;
+        }
+        for (i, offset) in string_offsets.iter().enumerate() {
+            u32_at(&mut bytes, string_ids + i * 4, *offset as u32);
+        }
+        for (i, string) in [0, 1, 2, 3, 4, 5].iter().enumerate() {
+            u32_at(&mut bytes, type_ids + i * 4, *string);
+        }
+        let params = cursor;
+        u32_at(&mut bytes, cursor, 1);
+        u16_at(&mut bytes, cursor + 4, 4);
+        cursor += 8;
+        // Proto 0: ()I, proto 1: (I)I.
+        u32_at(&mut bytes, proto_ids, 4);
+        u32_at(&mut bytes, proto_ids + 4, 4);
+        u32_at(&mut bytes, proto_ids + 12, 11);
+        u32_at(&mut bytes, proto_ids + 16, 4);
+        u32_at(&mut bytes, proto_ids + 20, params as u32);
+        // Fields count:I and label:String on LMeta;.
+        u16_at(&mut bytes, field_ids, 0);
+        u16_at(&mut bytes, field_ids + 2, 4);
+        u32_at(&mut bytes, field_ids + 4, 6);
+        u16_at(&mut bytes, field_ids + 8, 0);
+        u16_at(&mut bytes, field_ids + 10, 5);
+        u32_at(&mut bytes, field_ids + 12, 7);
+        // Methods value()I and work(I)I on LMeta;.
+        u16_at(&mut bytes, method_ids, 0);
+        u16_at(&mut bytes, method_ids + 2, 0);
+        u32_at(&mut bytes, method_ids + 4, 8);
+        u16_at(&mut bytes, method_ids + 8, 0);
+        u16_at(&mut bytes, method_ids + 10, 1);
+        u32_at(&mut bytes, method_ids + 12, 9);
+        // Debug info: one parameter named count, prologue, epilogue.
+        let debug = cursor;
+        bytes[cursor..cursor + 8].copy_from_slice(&[1, 1, 7, 0x07, 0x01, 0x01, 0x08, 0x00]);
+        cursor += 8;
+        // Code: const/4 v0, 0; return v0.
+        let code = cursor;
+        u16_at(&mut bytes, cursor, 2);
+        u16_at(&mut bytes, cursor + 2, 1);
+        u32_at(&mut bytes, cursor + 8, debug as u32);
+        u32_at(&mut bytes, cursor + 12, 2);
+        u16_at(&mut bytes, cursor + 16, 0x0012);
+        u16_at(&mut bytes, cursor + 18, 0x000f);
+        cursor += 20;
+        // Class data: 2 static fields, 2 direct methods.
+        let class_data = cursor;
+        bytes[cursor..cursor + 4].copy_from_slice(&[2, 0, 2, 0]);
+        bytes[cursor + 4..cursor + 8].copy_from_slice(&[0, 0x19, 1, 0x19]);
+        // Direct methods: value (diff 0, abstract, no code), then
+        // work (diff 1, public static, code offset uleb128).
+        let methods_at = class_data + 8;
+        bytes[methods_at..methods_at + 4].copy_from_slice(&[0, 0x81, 0x08, 0]);
+        bytes[methods_at + 4] = 1;
+        bytes[methods_at + 5] = 0x09;
+        let mut tail = methods_at + 6;
+        let mut offset = code;
+        loop {
+            bytes[tail] = (offset & 0x7f) as u8;
+            offset >>= 7;
+            tail += 1;
+            if offset == 0 {
+                break;
+            }
+            bytes[tail - 1] |= 0x80;
+        }
+        cursor = tail;
+        // Static values: int 42, string hi.
+        let static_values = cursor;
+        bytes[cursor..cursor + 5].copy_from_slice(&[2, 0x04, 42, 0x17, 10]);
+        cursor += 5;
+        // Parameter annotation item @LMark; and its set and ref list.
+        let param_item = cursor;
+        bytes[cursor..cursor + 3].copy_from_slice(&[1, 2, 0]);
+        cursor += 3;
+        let param_set = cursor;
+        u32_at(&mut bytes, cursor, 1);
+        u32_at(&mut bytes, cursor + 4, param_item as u32);
+        cursor += 8;
+        let param_refs = cursor;
+        u32_at(&mut bytes, cursor, 1);
+        u32_at(&mut bytes, cursor + 4, param_set as u32);
+        cursor += 8;
+        // Class annotation @AnnotationDefault(value=@LMeta;(value=7)).
+        let class_item = cursor;
+        bytes[cursor..cursor + 9]
+            .copy_from_slice(&[2, 3, 1, 8, 0x1d, 0, 1, 8, 0x04]);
+        bytes[cursor + 9] = 7;
+        cursor += 10;
+        let class_set = cursor;
+        u32_at(&mut bytes, cursor, 1);
+        u32_at(&mut bytes, cursor + 4, class_item as u32);
+        cursor += 8;
+        // Annotations directory: class set, no field or method sets,
+        // one parameter entry for method 1.
+        let directory = cursor;
+        u32_at(&mut bytes, cursor, class_set as u32);
+        u32_at(&mut bytes, cursor + 12, 1);
+        u32_at(&mut bytes, cursor + 16, 1);
+        u32_at(&mut bytes, cursor + 20, param_refs as u32);
+        cursor += 24;
+        // Class def.
+        u32_at(&mut bytes, class_def, 0);
+        u32_at(&mut bytes, class_def + 4, 0x601);
+        u32_at(&mut bytes, class_def + 8, 1);
+        u32_at(&mut bytes, class_def + 16, u32::MAX);
+        u32_at(&mut bytes, class_def + 20, directory as u32);
+        u32_at(&mut bytes, class_def + 24, class_data as u32);
+        u32_at(&mut bytes, class_def + 28, static_values as u32);
+        // Header.
+        u32_at(&mut bytes, 32, cursor as u32);
+        u32_at(&mut bytes, 36, 112);
+        u32_at(&mut bytes, 40, 0x1234_5678);
+        u32_at(&mut bytes, 56, strings.len() as u32);
+        u32_at(&mut bytes, 60, string_ids as u32);
+        u32_at(&mut bytes, 64, 6);
+        u32_at(&mut bytes, 68, type_ids as u32);
+        u32_at(&mut bytes, 72, 2);
+        u32_at(&mut bytes, 76, proto_ids as u32);
+        u32_at(&mut bytes, 80, 2);
+        u32_at(&mut bytes, 84, field_ids as u32);
+        u32_at(&mut bytes, 88, 2);
+        u32_at(&mut bytes, 92, method_ids as u32);
+        u32_at(&mut bytes, 96, 1);
+        u32_at(&mut bytes, 100, class_def as u32);
+        bytes.truncate(cursor);
+        let checksum = crate::dex::adler32(&bytes[12..]);
+        u32_at(&mut bytes, 8, checksum);
+        bytes
+    }
+
+    #[test]
+    fn metadata_survives_dex_to_ir() {
+        let dex = DexFile::parse(&metadata_dex()).unwrap();
+        let program = emit(&dex).unwrap();
+        let class = &program.classes[0];
+        assert_eq!(
+            class.static_fields[0].initial_value,
+            Some(AnnotationValue::Int(42))
+        );
+        assert!(matches!(
+            class.static_fields[1].initial_value,
+            Some(AnnotationValue::String(id)) if &*program.strings[id.index()] == "hi"
+        ));
+        let value = &class.direct_methods[0];
+        assert_eq!(value.annotation_default, Some(AnnotationValue::Int(7)));
+        assert!(value.parameter_annotations.is_empty());
+        let work = &class.direct_methods[1];
+        assert_eq!(work.parameter_annotations.len(), 1);
+        assert_eq!(work.parameter_annotations[0].len(), 1);
+        let mark = work.parameter_annotations[0][0].ty;
+        assert_eq!(
+            &*program.strings[program.types[mark.index()].index()],
+            "LMark;"
+        );
+        let debug = &work.code.as_ref().unwrap().debug;
+        assert_eq!(debug.parameter_names.len(), 1);
+        let name = debug.parameter_names[0].unwrap();
+        assert_eq!(&*program.strings[name.index()], "count");
+        assert_eq!(debug.prologue_end, Some(InsnId(0)));
+        assert_eq!(debug.epilogue_begin, Some(InsnId(1)));
+    }
 
     #[test]
     fn every_fixture_dex_emits_valid_ir() {
