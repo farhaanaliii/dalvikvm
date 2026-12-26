@@ -12,49 +12,14 @@ use super::parser::{
 };
 use crate::ir::*;
 
-#[derive(Default)]
-struct Builder {
-    strings: Vec<Arc<str>>,
-    string_ids: HashMap<String, StringId>,
-    types: Vec<StringId>,
-    type_ids: HashMap<String, TypeId>,
-    protos: Vec<Proto>,
-    proto_ids: HashMap<String, ProtoId>,
-    fields: Vec<FieldRef>,
-    field_ids: HashMap<String, FieldId>,
-    methods: Vec<MethodRef>,
-    method_ids: HashMap<String, MethodId>,
-    method_handles: Vec<MethodHandle>,
-    handle_ids: HashMap<String, MethodHandleId>,
-    call_sites: Vec<CallSite>,
-    site_ids: HashMap<String, CallSiteId>,
-}
+builder_pools!(strings: Arc<str>, types: StringId, protos: Proto, fields: FieldRef,
+    methods: MethodRef, method_handles: MethodHandle, call_sites: CallSite);
+builder_intern!();
 
 impl Builder {
-    fn string(&mut self, value: &str) -> StringId {
-        if let Some(id) = self.string_ids.get(value) {
-            return *id;
-        }
-        let id = StringId(self.strings.len() as u32);
-        self.strings.push(Arc::from(value));
-        self.string_ids.insert(value.into(), id);
-        id
-    }
-
-    fn ty(&mut self, descriptor: &str) -> TypeId {
-        if let Some(id) = self.type_ids.get(descriptor) {
-            return *id;
-        }
-        let name = self.string(descriptor);
-        let id = TypeId(self.types.len() as u32);
-        self.types.push(name);
-        self.type_ids.insert(descriptor.into(), id);
-        id
-    }
-
     fn proto(&mut self, signature: &str) -> Result<ProtoId, String> {
-        if let Some(id) = self.proto_ids.get(signature) {
-            return Ok(*id);
+        if let Some(id) = self.protos.get(signature) {
+            return Ok(ProtoId(id));
         }
         let (params, ret) = split_signature(signature)?;
         let shorty_text: String = std::iter::once(shorty_of(ret))
@@ -63,19 +28,16 @@ impl Builder {
         let shorty = self.string(&shorty_text);
         let return_type = self.ty(ret);
         let parameters: Vec<TypeId> = params.iter().map(|p| self.ty(p)).collect();
-        let id = ProtoId(self.protos.len() as u32);
-        self.protos.push(Proto {
+        Ok(ProtoId(self.protos.push(signature, Proto {
             shorty,
             return_type,
             parameters: parameters.into_boxed_slice(),
-        });
-        self.proto_ids.insert(signature.into(), id);
-        Ok(id)
+        })))
     }
 
     fn field(&mut self, reference: &str) -> Result<FieldId, String> {
-        if let Some(id) = self.field_ids.get(reference) {
-            return Ok(*id);
+        if let Some(id) = self.fields.get(reference) {
+            return Ok(FieldId(id));
         }
         let (class, rest) = reference
             .split_once("->")
@@ -88,15 +50,12 @@ impl Builder {
             ty: self.ty(ty),
             name: self.string(name),
         };
-        let id = FieldId(self.fields.len() as u32);
-        self.fields.push(field);
-        self.field_ids.insert(reference.into(), id);
-        Ok(id)
+        Ok(FieldId(self.fields.push(reference, field)))
     }
 
     fn method(&mut self, reference: &str) -> Result<MethodId, String> {
-        if let Some(id) = self.method_ids.get(reference) {
-            return Ok(*id);
+        if let Some(id) = self.methods.get(reference) {
+            return Ok(MethodId(id));
         }
         let (class, rest) = reference
             .split_once("->")
@@ -109,15 +68,12 @@ impl Builder {
             proto: self.proto(&rest[open..])?,
             name: self.string(&rest[..open]),
         };
-        let id = MethodId(self.methods.len() as u32);
-        self.methods.push(method);
-        self.method_ids.insert(reference.into(), id);
-        Ok(id)
+        Ok(MethodId(self.methods.push(reference, method)))
     }
 
     fn handle(&mut self, reference: &str) -> Result<MethodHandleId, String> {
-        if let Some(id) = self.handle_ids.get(reference) {
-            return Ok(*id);
+        if let Some(id) = self.method_handles.get(reference) {
+            return Ok(MethodHandleId(id));
         }
         let (kind, target) = reference
             .split_once('@')
@@ -131,10 +87,7 @@ impl Builder {
         } else {
             HandleTarget::Method(self.method(target)?)
         };
-        let id = MethodHandleId(self.method_handles.len() as u32);
-        self.method_handles.push(MethodHandle { kind, target });
-        self.handle_ids.insert(reference.into(), id);
-        Ok(id)
+        Ok(MethodHandleId(self.method_handles.push(reference, MethodHandle { kind, target })))
     }
 
     fn ast_value(&mut self, value: &AstValue) -> Result<AnnotationValue, String> {
@@ -205,8 +158,8 @@ impl Builder {
         args: &[String],
     ) -> Result<CallSiteId, String> {
         let key = format!("{reference} {bootstrap} {}", args.join(" "));
-        if let Some(id) = self.site_ids.get(&key) {
-            return Ok(*id);
+        if let Some(id) = self.call_sites.get(&key) {
+            return Ok(CallSiteId(id));
         }
         let open = reference
             .find('(')
@@ -225,10 +178,7 @@ impl Builder {
                 values.into_boxed_slice()
             },
         };
-        let id = CallSiteId(self.call_sites.len() as u32);
-        self.call_sites.push(site);
-        self.site_ids.insert(key, id);
-        Ok(id)
+        Ok(CallSiteId(self.call_sites.push(&key, site)))
     }
 }
 
@@ -846,15 +796,6 @@ impl Lower<'_> {
                 let proto = self.builder.proto(&ops[1])?;
                 Ok(make(Op::ConstMethodType, self.reg_max(&ops[0], 255, mnemonic)?, proto.0, 0))
             }
-            "check-cast" => {
-                let ty = self.builder.ty(&ops[1]);
-                Ok(make(
-                    Op::CheckCast,
-                    self.reg_max(&ops[0], 255, mnemonic)?,
-                    ty.0,
-                    Width::Object as u32,
-                ))
-            }
             "instance-of" | "array-length" | "new-array" => {
                 let (op, src) = match mnemonic {
                     "instance-of" => (Op::InstanceOf, self.builder.ty(&ops[2]).0),
@@ -1248,13 +1189,13 @@ pub fn lower(classes: &[AstClass]) -> Result<Program, String> {
     let mut lowered = Vec::with_capacity(classes.len());
     for class in classes { lowered.push(lower_class(&mut builder, class).map_err(|e| format!("{}: {e}", class.name))?); }
     let program = Program {
-        strings: builder.strings.into_boxed_slice(),
-        types: builder.types.into_boxed_slice(),
-        protos: builder.protos.into_boxed_slice(),
-        fields: builder.fields.into_boxed_slice(),
-        methods: builder.methods.into_boxed_slice(),
-        method_handles: builder.method_handles.into_boxed_slice(),
-        call_sites: builder.call_sites.into_boxed_slice(),
+        strings: builder.strings.items.into_boxed_slice(),
+        types: builder.types.items.into_boxed_slice(),
+        protos: builder.protos.items.into_boxed_slice(),
+        fields: builder.fields.items.into_boxed_slice(),
+        methods: builder.methods.items.into_boxed_slice(),
+        method_handles: builder.method_handles.items.into_boxed_slice(),
+        call_sites: builder.call_sites.items.into_boxed_slice(),
         classes: lowered.into_boxed_slice(),
     };
     program.validate()?;
@@ -1594,22 +1535,22 @@ mod tests {
         assert_eq!(site_value(&mut builder, "true").unwrap(), AnnotationValue::Boolean(true));
         assert_eq!(site_value(&mut builder, "false").unwrap(), AnnotationValue::Boolean(false));
         let AnnotationValue::String(id) = site_value(&mut builder, "\"a\\n\"").unwrap() else { panic!("string arg") };
-        assert_eq!(&*builder.strings[id.index()], "a\n");
+        assert_eq!(&*builder.strings.items[id.index()], "a\n");
         assert_eq!(site_value(&mut builder, "'a'").unwrap(), AnnotationValue::Char(97));
         assert_eq!(site_value(&mut builder, "0x7").unwrap(), AnnotationValue::Int(7));
         assert_eq!(site_value(&mut builder, "-3L").unwrap(), AnnotationValue::Long(-3));
         assert_eq!(site_value(&mut builder, "1.5f").unwrap(), AnnotationValue::Float(1.5));
         assert_eq!(site_value(&mut builder, "2.5").unwrap(), AnnotationValue::Double(2.5));
         let AnnotationValue::Type(id) = site_value(&mut builder, "Lx;").unwrap() else { panic!("type arg") };
-        assert_eq!(&*builder.strings[builder.types[id.index()].index()], "Lx;");
+        assert_eq!(&*builder.strings.items[builder.types.items[id.index()].index()], "Lx;");
         let AnnotationValue::Field(id) = site_value(&mut builder, "Lx;->f:I").unwrap() else { panic!("field arg") };
-        assert_eq!(&*builder.strings[builder.fields[id.index()].name.index()], "f");
+        assert_eq!(&*builder.strings.items[builder.fields.items[id.index()].name.index()], "f");
         // Proto and handle args are stored as Long ids, matching the
         // dex frontend. This is load-bearing for the central step.
         assert_eq!(site_value(&mut builder, "(I)V").unwrap(), AnnotationValue::Long(0));
-        assert_eq!(builder.protos.len(), 1);
+        assert_eq!(builder.protos.items.len(), 1);
         assert_eq!(site_value(&mut builder, "invoke-static@Lx;->boot()V").unwrap(), AnnotationValue::Long(0));
-        assert_eq!(builder.method_handles.len(), 1);
+        assert_eq!(builder.method_handles.items.len(), 1);
         assert_eq!(site_value(&mut builder, "'\\n'").unwrap(), AnnotationValue::Char(10));
         assert_eq!(site_value(&mut builder, "1t").unwrap(), AnnotationValue::Byte(1));
         assert_eq!(site_value(&mut builder, "1s").unwrap(), AnnotationValue::Short(1));

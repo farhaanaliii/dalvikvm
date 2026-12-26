@@ -58,6 +58,73 @@ id_type!(RegisterListId);
 id_type!(CallSiteId);
 id_type!(MethodHandleId);
 
+/// One intern pool: items in first-seen order, key lookup returns
+/// the existing id. Both frontends build program tables through
+/// this, so pool order and duplicate handling match by construction.
+pub(crate) struct Pool<T> {
+    pub(crate) items: Vec<T>,
+    ids: HashMap<String, u32>,
+}
+
+impl<T> Default for Pool<T> {
+    fn default() -> Self { Self { items: Vec::new(), ids: HashMap::new() } }
+}
+
+impl<T> Pool<T> {
+    pub(crate) fn get(&self, key: &str) -> Option<u32> { self.ids.get(key).copied() }
+
+    pub(crate) fn push(&mut self, key: &str, item: T) -> u32 {
+        let id = self.items.len() as u32;
+        self.items.push(item);
+        self.ids.insert(key.into(), id);
+        id
+    }
+
+    pub(crate) fn with_capacity(capacity: usize) -> Self {
+        Self { items: Vec::with_capacity(capacity), ids: HashMap::with_capacity(capacity) }
+    }
+
+    /// Positional pool entry: item keeps its pool index even when
+    /// a forged pool repeats a key; lookup keeps the first id.
+    pub(crate) fn push_first(&mut self, key: &str, item: T) -> u32 {
+        let id = self.items.len() as u32;
+        self.items.push(item);
+        self.ids.entry(key.into()).or_insert(id);
+        id
+    }
+
+    pub(crate) fn intern(&mut self, key: &str, make: impl FnOnce() -> T) -> u32 {
+        self.get(key).unwrap_or_else(|| self.push(key, make()))
+    }
+}
+
+macro_rules! builder_pools {
+    ($($field:ident: $item:ty),* $(,)?) => {
+        #[derive(Default)]
+        struct Builder { $($field: Pool<$item>,)* }
+    };
+}
+pub(crate) use builder_pools;
+
+macro_rules! builder_intern {
+    () => {
+        impl Builder {
+            fn string(&mut self, value: &str) -> StringId {
+                StringId(self.strings.intern(value, || Arc::from(value)))
+            }
+
+            fn ty(&mut self, descriptor: &str) -> TypeId {
+                if let Some(id) = self.types.get(descriptor) {
+                    return TypeId(id);
+                }
+                let name = self.string(descriptor);
+                TypeId(self.types.push(descriptor, name))
+            }
+        }
+    };
+}
+pub(crate) use builder_intern;
+
 /// Canonical operation. One variant per semantic operation family;
 /// the exact sub-operation rides in [`Insn::aux`] under the frozen
 /// IR numbering defined in this module ([`subop_limit`] and the

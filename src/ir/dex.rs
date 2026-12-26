@@ -10,36 +10,9 @@ use super::*;
 use crate::dex::{AnnotationValue as DexValue, BinaryReader, CodeItem, DexFile, EncodedAnnotation};
 use std::collections::HashMap;
 
-struct Builder {
-    strings: Vec<Arc<str>>,
-    string_ids: HashMap<Arc<str>, StringId>,
-    types: Vec<StringId>,
-    type_ids: HashMap<Arc<str>, TypeId>,
-}
+builder_pools!(strings: Arc<str>, types: StringId);
 
-impl Builder {
-    fn string(&mut self, value: &str) -> StringId {
-        if let Some(id) = self.string_ids.get(value) {
-            return *id;
-        }
-        let id = StringId(self.strings.len() as u32);
-        let owned: Arc<str> = Arc::from(value);
-        self.strings.push(Arc::clone(&owned));
-        self.string_ids.insert(owned, id);
-        id
-    }
-
-    fn ty(&mut self, descriptor: &str) -> TypeId {
-        if let Some(id) = self.type_ids.get(descriptor) {
-            return *id;
-        }
-        let string = self.string(descriptor);
-        let id = TypeId(self.types.len() as u32);
-        self.types.push(string);
-        self.type_ids.insert(Arc::from(descriptor), id);
-        id
-    }
-}
+builder_intern!();
 
 pub fn emit(dex: &DexFile) -> Result<Program, String> {
     emit_inner(dex, true)
@@ -72,25 +45,25 @@ fn emit_inner(dex: &DexFile, with_code: bool) -> Result<Program, String> {
         ));
     }
     let mut builder = Builder {
-        strings: Vec::with_capacity(dex.strings.len()),
-        string_ids: HashMap::with_capacity(dex.strings.len()),
-        types: Vec::with_capacity(dex.type_names.len()),
-        type_ids: HashMap::with_capacity(dex.type_names.len()),
+        strings: Pool::with_capacity(dex.strings.len()),
+        types: Pool::with_capacity(dex.type_names.len()),
     };
     // Ids are positional over the dex pools: StringId(i) and
     // TypeId(i) name pool entry i even when a forged pool repeats
     // a value, so no reference can shift. Interning maps keep the
     // first id per value for names added after the pools.
-    for (i, string) in dex.strings.iter().enumerate() {
-        builder.strings.push(Arc::from(string.as_str()));
+    for string in &dex.strings {
         if with_code {
-            builder.string_ids.entry(Arc::clone(&builder.strings[i])).or_insert(StringId(i as u32));
+            builder.strings.push_first(string, Arc::from(string.as_str()));
+        } else {
+            builder.strings.items.push(Arc::from(string.as_str()));
         }
     }
     for (i, name) in dex.type_names.iter().enumerate() {
-        builder.types.push(StringId(dex.types[i]));
         if with_code {
-            builder.type_ids.entry(Arc::from(name.as_str())).or_insert(TypeId(i as u32));
+            builder.types.push_first(name, StringId(dex.types[i]));
+        } else {
+            builder.types.items.push(StringId(dex.types[i]));
         }
     }
     let protos = dex
@@ -126,8 +99,8 @@ fn emit_inner(dex: &DexFile, with_code: bool) -> Result<Program, String> {
         classes.push(emit_class(dex, def, &mut builder, with_code)?);
     }
     let program = Program {
-        strings: builder.strings.into_boxed_slice(),
-        types: builder.types.into_boxed_slice(),
+        strings: builder.strings.items.into_boxed_slice(),
+        types: builder.types.items.into_boxed_slice(),
         protos,
         fields,
         methods,
