@@ -1462,7 +1462,7 @@ mod tests {
 
     #[test]
     fn integer_truncation_is_pinned() {
-        let class = parse(".class Lx;\n.super Ljava/lang/Object;\n.method public static f()V\n.registers 2\nconst v0, 4294967296\nconst/4 v0, 0x1234\nadd-int/lit8 v0, v0, 4294967296\nconst-wide v0, 9223372036854775807L\nreturn-void\n.end method\n").unwrap();
+        let class = parse_all(".class Lx;\n.super Ljava/lang/Object;\n.method public static f()V\n.registers 2\nconst v0, 4294967296\nconst/4 v0, 0x1234\nadd-int/lit8 v0, v0, 4294967296\nconst-wide v0, 9223372036854775807L\nreturn-void\n.end method\n").unwrap();
         let program = lower(&class).unwrap();
         let code = program.classes[0].direct_methods[0].code.as_ref().unwrap();
         assert_eq!(code.insns[0].src, 0);
@@ -1470,8 +1470,8 @@ mod tests {
         assert_eq!(code.insns[2].src, 0);
         assert_eq!(code.payloads[0], Payload::WideConst(i64::MAX));
 
-        let class = parse(".class Lx;\n.super Ljava/lang/Object;\n.method public static f()V\n.registers 2\nconst-wide v0, -9223372036854775808L\nreturn-void\n.end method\n").unwrap();
-        assert_eq!(lower(&class).unwrap_err(), "line 5: bad integer '-9223372036854775808'");
+        let class = parse_all(".class Lx;\n.super Ljava/lang/Object;\n.method public static f()V\n.registers 2\nconst-wide v0, -9223372036854775808L\nreturn-void\n.end method\n").unwrap();
+        assert_eq!(lower(&class).unwrap_err(), "Lx;: line 5: bad integer '-9223372036854775808'");
         let class = parse_all(".class Lx;\n.super Ljava/lang/Object;\n.method public static f()V\n.registers 2\nconst-wide v0, -9223372036854775808L\nreturn-void\n.end method\n").unwrap();
         assert_eq!(lower(&class).unwrap_err(), "Lx;: line 5: bad integer '-9223372036854775808'");
     }
@@ -1524,7 +1524,7 @@ mod tests {
 
     #[test]
     fn annotation_round_trip_shape_is_pinned() {
-        let class = parse(".class Lx;\n.super Ljava/lang/Object;\n.annotation build LMeta;\n    z = 0x1\n    a = \"two\"\n    nested = .subannotation LInner;\n        flag = true\n    .end subannotation\n.end annotation\n.annotation runtime LMeta;\n.end annotation\n.annotation system LMeta;\n.end annotation\n.annotation runtime LAnnotationDefault;\n    value = 0x2\n.end annotation\n").unwrap();
+        let class = parse_all(".class Lx;\n.super Ljava/lang/Object;\n.annotation build LMeta;\n    z = 0x1\n    a = \"two\"\n    nested = .subannotation LInner;\n        flag = true\n    .end subannotation\n.end annotation\n.annotation runtime LMeta;\n.end annotation\n.annotation system LMeta;\n.end annotation\n.annotation runtime LAnnotationDefault;\n    value = 0x2\n.end annotation\n").unwrap();
         let program = lower(&class).unwrap();
         let annotations = &program.classes[0].annotations;
         assert_eq!(annotations.iter().map(|a| a.visibility).collect::<Vec<_>>(), [0, 1, 2, 1]);
@@ -1535,7 +1535,7 @@ mod tests {
         // not merged into anything.
         assert_eq!(&*program.strings[program.types[annotations[3].ty.index()].index()], "LAnnotationDefault;");
         assert_eq!(annotations[3].elements.len(), 1);
-        let duplicate = parse(".class Lx;\n.super Ljava/lang/Object;\n.annotation runtime LMeta;\n    a = 0x1\n    a = 0x2\n.end annotation\n").unwrap_err();
+        let duplicate = parse_all(".class Lx;\n.super Ljava/lang/Object;\n.annotation runtime LMeta;\n    a = 0x1\n    a = 0x2\n.end annotation\n").unwrap_err();
         assert_eq!(duplicate.message, "duplicate annotation element 'a'");
         assert_eq!(duplicate.line, 5);
     }
@@ -1554,7 +1554,7 @@ mod tests {
             text.push_str(".end subannotation\n");
         }
         text.push_str(".end annotation\n");
-        let program = lower(&parse(&text).unwrap()).unwrap();
+        let program = lower(&parse_all(&text).unwrap()).unwrap();
         let mut annotation = &program.classes[0].annotations[0];
         for _ in 0..depth {
             let AnnotationValue::Annotation(next) = &annotation.elements[0].1 else { panic!("nested annotation") };
@@ -1688,7 +1688,7 @@ mod tests {
         // The single interning-order snapshot for cuts 7, 8, and 1.
         // A pure renumbering must fail here even when every
         // semantic test still passes.
-        let program = lower(&parse(include_str!("../../../tests/fixtures/ir/Hello.smali")).unwrap()).unwrap();
+        let program = lower(&parse_all(include_str!("../../../tests/fixtures/ir/Hello.smali")).unwrap()).unwrap();
         assert_eq!(
             program.strings.iter().map(|s| s.as_ref()).collect::<Vec<_>>(),
             ["LHello;", "Ljava/lang/Object;", "Hello.java", "V", "<init>", "VL", "[Ljava/lang/String;", "main", "Ljava/lang/System;", "Ljava/io/PrintStream;", "out", "hello", "Ljava/lang/String;", "println"]

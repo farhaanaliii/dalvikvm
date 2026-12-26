@@ -1217,18 +1217,18 @@ mod tests {
 
     #[test]
     fn payload_integer_edges_are_pinned() {
-        let packed = |key: &str| parse(&format!(".class Lx;\n.method public static f(I)V\n.registers 1\npacked-switch p0, :data\nreturn-void\n:case\nreturn-void\n:data\n.packed-switch {key}\n:case\n.end packed-switch\n.end method\n"));
+        let packed = |key: &str| parse_one(&format!(".class Lx;\n.method public static f(I)V\n.registers 1\npacked-switch p0, :data\nreturn-void\n:case\nreturn-void\n:data\n.packed-switch {key}\n:case\n.end packed-switch\n.end method\n"));
         assert_eq!(packed("2147483647").unwrap().methods[0].payloads[0].kind, PayloadKind::PackedSwitch { first_key: i32::MAX, targets: vec![2] });
         assert_eq!(packed("-2147483648").unwrap().methods[0].payloads[0].kind, PayloadKind::PackedSwitch { first_key: i32::MIN, targets: vec![2] });
         assert_eq!(packed("2147483648").unwrap_err().message, "malformed .packed-switch first key '2147483648'");
         assert_eq!(packed("-2147483649").unwrap_err().message, "malformed .packed-switch first key '-2147483649'");
 
-        let sparse = |key: &str| parse(&format!(".class Lx;\n.method public static f(I)V\n.registers 1\nsparse-switch p0, :data\nreturn-void\n:case\nreturn-void\n:data\n.sparse-switch\n{key} -> :case\n.end sparse-switch\n.end method\n"));
+        let sparse = |key: &str| parse_one(&format!(".class Lx;\n.method public static f(I)V\n.registers 1\nsparse-switch p0, :data\nreturn-void\n:case\nreturn-void\n:data\n.sparse-switch\n{key} -> :case\n.end sparse-switch\n.end method\n"));
         assert_eq!(sparse("2147483647").unwrap().methods[0].payloads[0].kind, PayloadKind::SparseSwitch { keys: vec![i32::MAX], targets: vec![2] });
         assert_eq!(sparse("-2147483648").unwrap().methods[0].payloads[0].kind, PayloadKind::SparseSwitch { keys: vec![i32::MIN], targets: vec![2] });
         assert_eq!(sparse("2147483648").unwrap_err().message, "malformed .sparse-switch key '2147483648'");
 
-        let array = |width: u8, value: &str| parse(&format!(".class Lx;\n.method public static f()V\n.registers 1\nreturn-void\n:data\n.array-data {width}\n{value}\n.end array-data\n.end method\n"));
+        let array = |width: u8, value: &str| parse_one(&format!(".class Lx;\n.method public static f()V\n.registers 1\nreturn-void\n:data\n.array-data {width}\n{value}\n.end array-data\n.end method\n"));
         assert_eq!(array(8, "18446744073709551615L").unwrap().methods[0].payloads[0].kind, PayloadKind::FillArray { element_width: 8, data: vec![0xff; 8] });
         assert_eq!(array(8, "18446744073709551616L").unwrap_err().message, ".array-data element '18446744073709551616L' does not fit element width 8");
         assert_eq!(array(1, "255").unwrap().methods[0].payloads[0].kind, PayloadKind::FillArray { element_width: 1, data: vec![0xff] });
