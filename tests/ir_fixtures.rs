@@ -489,7 +489,7 @@ fn modern_ops_frontend_gaps() {
             .err()
             .unwrap_or_else(|| panic!("{mnemonic}: named gap closed, move this pin to a lowering fixture"));
         let needle = if mnemonic == "invoke-custom" {
-            "bad call site".to_string()
+            "malformed invoke-custom descriptor".to_string()
         } else {
             "has no runtime encoding yet".to_string()
         };

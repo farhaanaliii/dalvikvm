@@ -180,7 +180,7 @@ fn parse_catch(head: &str, tokens: &[Token], line: u32) -> Result<PendingHandler
     let parts = texts(&tokens[1..]);
     let (catch, rest) = if head == ".catch" {
         let (ty, rest) = parts.split_first().ok_or_else(|| err(line, ".catch needs a type, {:start .. :end} and :handler"))?;
-        if !(ty.starts_with('L') && ty.ends_with(';')) { return Err(err(line, &format!(".catch type must be a class descriptor, got '{ty}'"))); }
+        check_descriptor(".catch", ty, line, true)?;
         (Some(ty.clone()), rest)
     } else { (None, parts.as_slice()) };
     let joined = rest.join(" ");
@@ -254,7 +254,7 @@ fn annotation_value(parts: &[String], index: &mut usize, line: u32) -> Result<An
         ".enum" => {
             let reference = parts.get(*index).ok_or_else(|| err(line, ".enum annotation value needs a field reference"))?.clone();
             *index += 1;
-            if !reference.contains("->") { return Err(err(line, &format!("unknown annotation value '.enum {reference}'"))); }
+            check_reference(".enum annotation value", &reference, line, true)?;
             return Ok(AnnotationValue::Enum(reference));
         }
         "{" => {
@@ -271,8 +271,8 @@ fn annotation_value(parts: &[String], index: &mut usize, line: u32) -> Result<An
     }
     if text.starts_with('"') && text.ends_with('"') && text.len() >= 2 { return Ok(AnnotationValue::String(text)); }
     if text.starts_with('\'') { return annotation_char(&text).map(AnnotationValue::Char).ok_or_else(unknown); }
-    if (text.starts_with('L') && text.ends_with(';')) || text.starts_with('[') { return Ok(AnnotationValue::Type(text)); }
-    if text.contains("->") && text.rsplit(':').next().is_some_and(|ty| !ty.is_empty()) { return Ok(AnnotationValue::Field(text)); }
+    if text.contains("->") { check_reference("annotation field value", &text, line, false)?; return Ok(AnnotationValue::Field(text)); }
+    if text.starts_with('L') || text.starts_with('[') { check_descriptor("annotation type value", &text, line, false)?; return Ok(AnnotationValue::Type(text)); }
     if let Some(core) = text.strip_suffix('t') { return i8::try_from(ranged(annotation_int(core))?).map(AnnotationValue::Byte).map_err(|_| unknown()); }
     if let Some(core) = text.strip_suffix('s') { return i16::try_from(ranged(annotation_int(core))?).map(AnnotationValue::Short).map_err(|_| unknown()); }
     if let Some(core) = text.strip_suffix('c') { return u16::try_from(ranged(annotation_int(core))?).map(AnnotationValue::Char).map_err(|_| unknown()); }
@@ -298,7 +298,7 @@ fn annotation_start(head: &str, tokens: &[Token], line: u32, target: Option<Anno
         let [ty] = parts.as_slice() else { return Err(err(line, ".subannotation needs a type, as in .subannotation Lx;")); };
         (None, ty.clone())
     };
-    if !(ty.starts_with('L') && ty.ends_with(';')) { return Err(err(line, &format!("annotation type must be a class descriptor, got '{ty}'"))); }
+    check_descriptor(head, &ty, line, true)?;
     Ok(AnnotationBuilder { annotation: Annotation { visibility, ty, elements: Vec::new(), line }, target, array: None, pending: None })
 }
 
@@ -462,8 +462,8 @@ fn check_descriptor(head: &str, text: &str, line: u32, class_only: bool) -> Resu
     if valid { Ok(()) } else { Err(err(line, &format!("malformed {head} descriptor '{text}', expected {}", if class_only { "a class descriptor like Lpackage/Name;" } else { "a type descriptor" }))) }
 }
 
-fn check_method_signature(signature: &str, line: u32) -> Result<(), ParseError> {
-    let malformed = || err(line, &format!("malformed .method descriptor '{signature}', expected name(<parameter types>)<return type>"));
+fn check_method_signature(head: &str, signature: &str, line: u32) -> Result<(), ParseError> {
+    let malformed = || err(line, &format!("malformed {head} descriptor '{signature}', expected name(<parameter types>)<return type>"));
     let open = signature.find('(').ok_or_else(malformed)?;
     let name = &signature[..open];
     if name.is_empty() || name.chars().any(|ch| matches!(ch, '.' | ';' | '[' | '(' | ')' | ':') || ch.is_control()) { return Err(malformed()); }
@@ -474,6 +474,29 @@ fn check_method_signature(signature: &str, line: u32) -> Result<(), ParseError> 
         if at >= signature.len() { return Err(malformed()); }
     }
     if descriptor_end(&signature[at + 1..], true) != Some(signature.len() - at - 1) { return Err(malformed()); }
+    Ok(())
+}
+
+fn check_reference(head: &str, text: &str, line: u32, enum_only: bool) -> Result<(), ParseError> {
+    let malformed = || err(line, &format!("malformed {head} reference '{text}', expected Lowner;->name:type or Lowner;->name(<parameter types>)<return type>"));
+    let (owner, member) = text.split_once("->").ok_or_else(malformed)?;
+    if descriptor_end(owner, false) != Some(owner.len()) || !owner.starts_with('L') { return Err(malformed()); }
+    if member.contains('(') {
+        if enum_only { return Err(malformed()); }
+        return check_method_signature(head, member, line);
+    }
+    let (name, ty) = member.split_once(':').ok_or_else(malformed)?;
+    if name.is_empty() || name.chars().any(|ch| matches!(ch, '.' | ';' | '[' | '(' | ')' | ':') || ch.is_control()) { return Err(malformed()); }
+    if descriptor_end(ty, false) != Some(ty.len()) || (enum_only && !ty.starts_with('L')) { return Err(malformed()); }
+    Ok(())
+}
+
+fn check_operand_descriptors(mnemonic: &str, operands: &[String], line: u32) -> Result<(), ParseError> {
+    for operand in operands {
+        if operand.starts_with('"') { continue; }
+        if operand.contains("->") { check_reference(mnemonic, operand.split_once('@').map_or(operand, |(_, reference)| reference), line, false)?; }
+        else if operand.starts_with('L') || operand.starts_with('[') { check_descriptor(mnemonic, operand, line, false)?; }
+    }
     Ok(())
 }
 
@@ -559,7 +582,7 @@ fn parse_local(tokens: &[Token], line: u32, method: &Method) -> Result<Local, Pa
         _ => return Err(err(line, &format!("malformed .local, expected .local v<N>, \"name\":<type>, got '{}'", parts.join(" ")))),
     };
     if name.as_ref().is_some_and(|name| !(name.starts_with('"') && name.ends_with('"') && name.len() >= 2)) { return Err(err(line, &format!("malformed .local name '{}', expected a quoted string", name.unwrap()))); }
-    if ty.as_ref().is_some_and(|ty| ty.is_empty()) { return Err(err(line, "malformed .local type, expected a type descriptor after ':'")); }
+    if let Some(ty) = &ty { check_descriptor(".local", ty, line, false)?; }
     if signature.as_ref().is_some_and(|signature| !(signature.starts_with('"') && signature.ends_with('"') && signature.len() >= 2)) { return Err(err(line, &format!("malformed .local signature '{}', expected a quoted string", signature.unwrap()))); }
     Ok(Local { name, ty, signature, start: method.insns.len(), end: method.insns.len(), register: debug_register(register, line, ".local")?, line })
 }
@@ -709,11 +732,11 @@ pub fn parse(source: &str) -> Result<Class, ParseError> {
                 _ if head.starts_with('.') => {
                     return Err(err(line, &format!("unsupported directive {head} in method")));
                 }
-                _ => current.insns.push(Insn {
-                    mnemonic: head.into(),
-                    operands: texts(&tokens[1..]),
-                    line,
-                }),
+                _ => {
+                    let operands = texts(&tokens[1..]);
+                    check_operand_descriptors(head, &operands, line)?;
+                    current.insns.push(Insn { mnemonic: head.into(), operands, line });
+                }
             }
             continue;
         }
@@ -764,7 +787,7 @@ pub fn parse(source: &str) -> Result<Class, ParseError> {
                 field_open = false;
                 let parts = texts(&tokens[1..]);
                 let (signature, access) = parts.split_last().ok_or_else(|| err(line, ".method needs a signature"))?;
-                check_method_signature(signature, line)?;
+                check_method_signature(".method", signature, line)?;
                 check_access(".method", access, line)?;
                 if access.iter().any(|word| word == "constructor") && !matches!(signature.split('(').next(), Some("<init>" | "<clinit>")) { return Err(err(line, &format!("access flag 'constructor' is not valid on .method {signature}"))); }
                 if class.methods.iter().any(|method| &method.signature == signature) { return Err(err(line, &format!("duplicate .method {signature} in this class"))); }
@@ -1158,6 +1181,25 @@ mod tests {
         assert_eq!(implements.message, "duplicate .implements La; in this file");
         let method = parse(".class Lx;\n.method public f()V\n.registers 1\nreturn-void\n.end method\n.method private f()V\n.registers 1\nreturn-void\n.end method\n").unwrap_err();
         assert_eq!(method.message, "duplicate .method f()V in this class");
+    }
+
+    #[test]
+    fn operand_descriptors_are_validated_centrally() {
+        let valid = parse(".class Lx;\n.super Ljava/lang/Object;\n.annotation runtime LMeta;\nty = [Ljava/lang/String;\nfield = Lx;->count:I\nkind = .enum LKind;->FAST:LKind;\n.end annotation\n.method public static f()V\n.registers 2\n.local v0, \"items\":[Ljava/lang/String;\nconst-class v0, [I\ncheck-cast v0, Ljava/lang/String;\nsget v0, Lx;->count:I\ninvoke-static {v0}, Lx;->make([I)Ljava/lang/String;\n.end local v0\nnop\nreturn-void\n:handler\nmove-exception v0\nreturn-void\n.catch Ljava/lang/Exception; {:try .. :end} :handler\n:try\nnop\n:end\nnop\n.end method\n").unwrap();
+        assert_eq!(valid.methods[0].insns.len(), 10);
+        for (source, message) in [
+            (".class Lx;\n.method public static f()V\n.registers 1\nnop\n:handler\nmove-exception v0\nreturn-void\n.catch Lbad {:try .. :end} :handler\n:try\nnop\n:end\nnop\n.end method\n", "malformed .catch descriptor 'Lbad', expected a class descriptor like Lpackage/Name;"),
+            (".class Lx;\n.annotation runtime Lbad\n.end annotation\n", "malformed .annotation descriptor 'Lbad', expected a class descriptor like Lpackage/Name;"),
+            (".class Lx;\n.annotation runtime LMeta;\nty = [Q\n.end annotation\n", "malformed annotation type value descriptor '[Q', expected a type descriptor"),
+            (".class Lx;\n.annotation runtime LMeta;\nfield = Lx;->count:Q\n.end annotation\n", "malformed annotation field value reference 'Lx;->count:Q', expected Lowner;->name:type or Lowner;->name(<parameter types>)<return type>"),
+            (".class Lx;\n.annotation runtime LMeta;\nkind = .enum LKind;->FAST:I\n.end annotation\n", "malformed .enum annotation value reference 'LKind;->FAST:I', expected Lowner;->name:type or Lowner;->name(<parameter types>)<return type>"),
+            (".class Lx;\n.method public static f()V\n.registers 1\n.local v0, \"count\":Q\nnop\nreturn-void\n.end method\n", "malformed .local descriptor 'Q', expected a type descriptor"),
+            (".class Lx;\n.method public static f()V\n.registers 1\ncheck-cast v0, Lbad\nreturn-void\n.end method\n", "malformed check-cast descriptor 'Lbad', expected a type descriptor"),
+            (".class Lx;\n.method public static f()V\n.registers 1\nsget v0, Lx;->count:Q\nreturn-void\n.end method\n", "malformed sget reference 'Lx;->count:Q', expected Lowner;->name:type or Lowner;->name(<parameter types>)<return type>"),
+            (".class Lx;\n.method public static f()V\n.registers 1\ninvoke-static {}, Lx;->make(Q)V\nreturn-void\n.end method\n", "malformed invoke-static descriptor 'make(Q)V', expected name(<parameter types>)<return type>"),
+        ] {
+            assert_eq!(parse(source).unwrap_err().message, message, "{source}");
+        }
     }
 
     #[test]
