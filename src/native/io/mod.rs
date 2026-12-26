@@ -172,8 +172,50 @@ fn zip_stream_ref(vm: &Vm, id: u32) -> Option<ZipStreamRef> {
     None
 }
 
+// Guest code wraps entry streams (BufferedInputStream over a
+// classpath jar entry is the common shape), so the reader is found
+// by walking the wrapper chain, not only on the stream itself. A
+// wrapper holding buffered or pushed-back bytes must drain those
+// first, so the walk stops there and the buffered paths serve them.
+fn zip_stream_in_chain(vm: &Vm, id: u32) -> Option<ZipStreamRef> {
+    let mut cur = id;
+    for _ in 0..64 {
+        if let Some(reader) = zip_stream_ref(vm, cur) {
+            return Some(reader);
+        }
+        let fields = match vm.heap.get(cur) {
+            Some(DalvikObject::Instance { fields, .. }) => fields,
+            _ => return None,
+        };
+        let buffered = match fields.get(crate::vm::FIELD_BUF) {
+            Some(&buf_id) => {
+                let pos = fields.get(crate::vm::FIELD_POS).copied().unwrap_or(0) as usize;
+                let count = fields.get(crate::vm::FIELD_COUNT).copied().unwrap_or(0) as usize;
+                matches!(vm.heap.get(buf_id), Some(DalvikObject::Array { data: ArrayData::Byte(bytes), .. }) if pos < count.min(bytes.len()))
+            }
+            None => false,
+        };
+        let pushed_back = match fields.get("pb_buf") {
+            Some(&pb_id) => {
+                let pb_pos = fields.get("pb_pos").copied().unwrap_or(0) as usize;
+                matches!(vm.heap.get(pb_id), Some(DalvikObject::Array { data: ArrayData::Byte(bytes), .. }) if pb_pos < bytes.len())
+            }
+            None => false,
+        };
+        if buffered || pushed_back {
+            return None;
+        }
+        let next = fields.get(crate::vm::FIELD_IN).copied().unwrap_or(0);
+        if next == 0 || next == cur {
+            return None;
+        }
+        cur = next;
+    }
+    None
+}
+
 pub(crate) fn read_zip_stream_chunk(vm: &Vm, id: u32, out: &mut [u8]) -> Option<Result<usize, String>> {
-    let result = match zip_stream_ref(vm, id)? {
+    let result = match zip_stream_in_chain(vm, id)? {
         ZipStreamRef::Entry(reader) => reader.lock().unwrap().read(out),
         ZipStreamRef::Input(state) => match state.lock().unwrap().current.as_mut() {
             Some(reader) => reader.read(out),
@@ -184,7 +226,7 @@ pub(crate) fn read_zip_stream_chunk(vm: &Vm, id: u32, out: &mut [u8]) -> Option<
 }
 
 fn zip_stream_remaining(vm: &Vm, id: u32) -> Option<u64> {
-    Some(match zip_stream_ref(vm, id)? {
+    Some(match zip_stream_in_chain(vm, id)? {
         ZipStreamRef::Entry(reader) => reader.lock().unwrap().remaining(),
         ZipStreamRef::Input(state) => state.lock().unwrap().current.as_ref().map(|reader| reader.remaining()).unwrap_or(0),
     })
@@ -1373,6 +1415,20 @@ fn resolve_buf_stream(vm: &Vm, id: u32) -> Result<Option<(u32, u32, usize, usize
 }
 
 fn drain_buf_stream(vm: &mut Vm, id: u32, max: usize) -> Result<Option<Vec<i8>>, String> {
+    if zip_stream_remaining(vm, id).is_some() {
+        let mut bytes: Vec<i8> = Vec::new();
+        let mut chunk = [0u8; 8192];
+        while bytes.len() < max {
+            let want = (max - bytes.len()).min(chunk.len());
+            let n = read_zip_stream_chunk(vm, id, &mut chunk[..want]).unwrap()?;
+            if n == 0 {
+                break;
+            }
+            bytes.extend(chunk[..n].iter().map(|&b| b as i8));
+        }
+        return Ok(Some(bytes));
+    }
+
     let Some((cur, buf_id, pos, count)) = resolve_buf_stream(vm, id)? else {
         return Ok(None);
     };

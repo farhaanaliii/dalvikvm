@@ -463,3 +463,199 @@ fn zip_input_stream_entries_stream_sequentially() {
     )
     .unwrap();
 }
+
+// Classpath jars are read through a wrapper: a compiler enumerates
+// the entries, then reads each class entry through a
+// BufferedInputStream over ZipFile.getInputStream. Bulk reads must
+// find the entry reader behind the wrapper, not fail on it.
+#[test]
+fn classpath_jar_entries_read_through_wrapper_stream() {
+    let string_class = vec![b'S'; 5000];
+    let activity_class = vec![b'A'; 3000];
+    let path = temp_zip(
+        "classpath",
+        &stored_zip_bytes(&[
+            ("java/lang/String.class", &string_class),
+            ("android/app/Activity.class", &activity_class),
+        ]),
+    );
+    let mut vm = Vm::new();
+    let zip_id = instance(&mut vm, "Ljava/util/zip/ZipFile;");
+    let path_id = vm.heap.alloc_string(&path.to_string_lossy());
+    invoke_native(
+        &mut vm,
+        "java/util/zip/ZipFile",
+        "<init>",
+        "VL",
+        None,
+        false,
+        &[zip_id, path_id],
+    )
+    .unwrap();
+    let size = invoke_native(
+        &mut vm,
+        "java/util/zip/ZipFile",
+        "size",
+        "I",
+        None,
+        false,
+        &[zip_id],
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(size, 2);
+
+    let enum_id = invoke_native(
+        &mut vm,
+        "java/util/zip/ZipFile",
+        "entries",
+        "L",
+        None,
+        false,
+        &[zip_id],
+    )
+    .unwrap()
+    .unwrap() as u32;
+    let mut names = Vec::new();
+    loop {
+        let more = invoke_native(
+            &mut vm,
+            "java/util/zip/ZipFile$ZipFileEnumeration",
+            "hasMoreElements",
+            "Z",
+            None,
+            false,
+            &[enum_id],
+        )
+        .unwrap()
+        .unwrap();
+        if more == 0 {
+            break;
+        }
+        let entry_id = invoke_native(
+            &mut vm,
+            "java/util/zip/ZipFile$ZipFileEnumeration",
+            "nextElement",
+            "L",
+            None,
+            false,
+            &[enum_id],
+        )
+        .unwrap()
+        .unwrap() as u32;
+        let name_id = invoke_native(
+            &mut vm,
+            "java/util/zip/ZipEntry",
+            "getName",
+            "L",
+            None,
+            false,
+            &[entry_id],
+        )
+        .unwrap()
+        .unwrap() as u32;
+        names.push(vm.heap.get_string(name_id).unwrap().to_string());
+    }
+    assert_eq!(
+        names,
+        vec![
+            "java/lang/String.class".to_string(),
+            "android/app/Activity.class".to_string()
+        ]
+    );
+
+    for (name, expected) in [
+        ("java/lang/String.class", &string_class),
+        ("android/app/Activity.class", &activity_class),
+    ] {
+        let name_id = vm.heap.alloc_string(name);
+        let entry_id = invoke_native(
+            &mut vm,
+            "java/util/zip/ZipFile",
+            "getEntry",
+            "LL",
+            None,
+            false,
+            &[zip_id, name_id],
+        )
+        .unwrap()
+        .unwrap() as u32;
+        assert_ne!(entry_id, 0, "{name} entry lost");
+        let stream_id = invoke_native(
+            &mut vm,
+            "java/util/zip/ZipFile",
+            "getInputStream",
+            "LL",
+            None,
+            false,
+            &[zip_id, entry_id],
+        )
+        .unwrap()
+        .unwrap() as u32;
+        let wrapped_id = instance(&mut vm, "Ljava/io/BufferedInputStream;");
+        invoke_native(
+            &mut vm,
+            "java/io/BufferedInputStream",
+            "<init>",
+            "VL",
+            None,
+            false,
+            &[wrapped_id, stream_id],
+        )
+        .unwrap();
+
+        if name.contains("String") {
+            let buf_id = vm.heap.alloc(DalvikObject::Array {
+                element_type: dalvikvm::vm::intern_class_name("B"),
+                data: ArrayData::Byte(vec![0; 8192]),
+            });
+            let mut got = Vec::new();
+            loop {
+                let n = invoke_native(
+                    &mut vm,
+                    "java/io/BufferedInputStream",
+                    "read",
+                    "I[BII",
+                    Some("([BII)I"),
+                    false,
+                    &[wrapped_id, buf_id, 0, 8192],
+                )
+                .unwrap_or_else(|e| panic!("{name} wrapped bulk read failed: {e}"))
+                .unwrap() as u32 as i32;
+                if n < 0 {
+                    break;
+                }
+                if let Some(DalvikObject::Array {
+                    data: ArrayData::Byte(bytes),
+                    ..
+                }) = vm.heap.get(buf_id)
+                {
+                    got.extend(bytes[..n as usize].iter().map(|&b| b as u8));
+                }
+            }
+            assert_eq!(&got, expected, "{name} bytes through wrapper");
+        } else {
+            let bytes_id = invoke_native(
+                &mut vm,
+                "java/io/BufferedInputStream",
+                "readAllBytes",
+                "[B",
+                Some("()[B"),
+                false,
+                &[wrapped_id],
+            )
+            .unwrap_or_else(|e| panic!("{name} wrapped readAllBytes failed: {e}"))
+            .unwrap() as u32;
+            let got = match vm.heap.get(bytes_id) {
+                Some(DalvikObject::Array {
+                    data: ArrayData::Byte(bytes),
+                    ..
+                }) => bytes.iter().map(|&b| b as u8).collect::<Vec<u8>>(),
+                _ => panic!("readAllBytes result missing"),
+            };
+            assert_eq!(&got, expected, "{name} bytes through wrapper");
+        }
+    }
+
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
