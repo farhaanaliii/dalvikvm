@@ -295,10 +295,12 @@ fn annotation_value(parts: &[String], index: &mut usize, line: u32) -> Result<An
     if let Some(core) = text.strip_suffix(['L', 'l']) { return i64::try_from(ranged(annotation_int(core))?).map(AnnotationValue::Long).map_err(|_| unknown()); }
     if let Some(core) = text.strip_suffix('f') {
         let value = match core { "Infinity" | "+Infinity" => f32::INFINITY, "-Infinity" => f32::NEG_INFINITY, "NaN" => f32::NAN, _ => core.parse::<f32>().map_err(|_| unknown())? };
+        if value.is_infinite() && !core.contains("Infinity") { return Err(err(line, &format!("annotation float value '{text}' is out of range"))); }
         return Ok(AnnotationValue::Float(value.to_bits()));
     }
     if text.contains(['.', 'e', 'E']) || matches!(text.as_str(), "Infinity" | "+Infinity" | "-Infinity" | "NaN") {
         let value = match text.as_str() { "Infinity" | "+Infinity" => f64::INFINITY, "-Infinity" => f64::NEG_INFINITY, "NaN" => f64::NAN, _ => text.parse::<f64>().map_err(|_| unknown())? };
+        if value.is_infinite() && !text.contains("Infinity") { return Err(err(line, &format!("annotation double value '{text}' is out of range"))); }
         return Ok(AnnotationValue::Double(value.to_bits()));
     }
     i32::try_from(ranged(annotation_int(&text))?).map(AnnotationValue::Int).map_err(|_| unknown())
@@ -930,6 +932,17 @@ mod tests {
             let error = parse(&format!(".class Lx;\n.annotation runtime LMeta;\n    {element}\n.end annotation\n")).unwrap_err();
             assert_eq!(error.line, 3);
             assert!(error.message.contains(message), "{}", error.message);
+        }
+    }
+
+    #[test]
+    fn float_and_double_forms_keep_exact_bits_and_name_overflow() {
+        let class = parse(".class Lx;\n.annotation runtime LMeta;\n    a = -0.0f\n    b = NaNf\n    c = Infinityf\n    d = -0.0\n    e = NaN\n    f = Infinity\n    g = 1e3f\n    h = 1e3\n.end annotation\n").unwrap();
+        let values: Vec<&AnnotationValue> = class.annotations[0].elements.iter().map(|(_, value)| value).collect();
+        assert_eq!(values, [&AnnotationValue::Float((-0.0f32).to_bits()), &AnnotationValue::Float(f32::NAN.to_bits()), &AnnotationValue::Float(f32::INFINITY.to_bits()), &AnnotationValue::Double((-0.0f64).to_bits()), &AnnotationValue::Double(f64::NAN.to_bits()), &AnnotationValue::Double(f64::INFINITY.to_bits()), &AnnotationValue::Float(1000.0f32.to_bits()), &AnnotationValue::Double(1000.0f64.to_bits())]);
+        for (element, message) in [("a = 1e100f", "annotation float value '1e100f' is out of range"), ("a = -1e100f", "annotation float value '-1e100f' is out of range"), ("a = 1e1000", "annotation double value '1e1000' is out of range")] {
+            let error = parse(&format!(".class Lx;\n.annotation runtime LMeta;\n    {element}\n.end annotation\n")).unwrap_err();
+            assert_eq!((error.line, error.message.as_str()), (3, message));
         }
     }
 
