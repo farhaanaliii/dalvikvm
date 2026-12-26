@@ -486,13 +486,13 @@ impl CodeBuilder<'_> {
             *reg = decoded.get_arg(index) as u16;
         }
         let range = range.then_some((decoded.literal as u16, decoded.arg_count as u16));
-        self.registers(range, &regs[..decoded.arg_count as usize])
+        self.registers(range, &regs[..(decoded.arg_count as usize).min(5)])
     }
 
     fn modern_registers(&mut self, stream: &[u16], pc: usize, aa: u16, range: bool) -> Result<RegisterListId, String> {
         let word = stream[pc + 2];
         let regs = [word & 0xf, (word >> 4) & 0xf, (word >> 8) & 0xf, word >> 12, aa & 0xf];
-        self.registers(range.then_some((word, aa)), &regs[..(aa >> 4) as usize])
+        self.registers(range.then_some((word, aa)), &regs[..if range { 0 } else { (aa >> 4) as usize }])
     }
 
     fn payload(&mut self, payload: Payload) -> PayloadId {
