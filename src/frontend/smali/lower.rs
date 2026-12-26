@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::parser::{
-    char_literal, unescape, Annotation as AstAnnotation, AnnotationValue as AstValue, Class as AstClass,
+    char_literal, parse_double, parse_float, unescape, Annotation as AstAnnotation, AnnotationValue as AstValue, Class as AstClass,
     Local as AstLocal, Method as AstMethod, Param as AstParam, Payload as AstPayload,
     PayloadKind as AstPayloadKind,
 };
@@ -156,14 +156,15 @@ impl Builder {
             _ if text.starts_with('\'') => AnnotationValue::Char(char_literal(text)?),
             _ if text.ends_with(['L', 'l']) => AnnotationValue::Long(parse_int(text)?),
             _ if text.ends_with(['f', 'F']) => AnnotationValue::Float(
-                text[..text.len() - 1]
-                    .parse()
-                    .map_err(|_| format!("bad float literal '{text}'"))?,
+                parse_float(&text[..text.len() - 1])
+                    .ok_or_else(|| format!("bad float literal '{text}'"))?,
             ),
-            _ if text.contains('.') || text.contains(['e', 'E']) && !text.starts_with("0x") => {
+            _ if text.contains('.') || text.contains(['e', 'E']) && !text.starts_with("0x")
+                || matches!(text, "Infinity" | "+Infinity" | "-Infinity" | "NaN") =>
+            {
                 AnnotationValue::Double(
-                    text.parse()
-                        .map_err(|_| format!("bad double literal '{text}'"))?,
+                    parse_double(text)
+                        .ok_or_else(|| format!("bad double literal '{text}'"))?,
                 )
             }
             _ => AnnotationValue::Int(parse_int(text)? as i32),
@@ -323,7 +324,30 @@ fn shorty_of(descriptor: &str) -> char {
 
 fn access_flags(words: &[String]) -> Result<u32, String> {
     let mut flags = 0u32;
+    let mut restriction = false;
     for word in words {
+        // Hidden-API restriction values live above the access bits,
+        // shifted 19, matching the dex encoded field/method flags.
+        let hidden = match word.as_str() {
+            "whitelist" => Some((0, false)),
+            "greylist" => Some((1, false)),
+            "blacklist" => Some((2, false)),
+            "greylist-max-o" => Some((3, false)),
+            "greylist-max-p" => Some((4, false)),
+            "greylist-max-q" => Some((5, false)),
+            "greylist-max-r" => Some((6, false)),
+            "core-platform-api" => Some((8, true)),
+            "test-api" => Some((16, true)),
+            _ => None,
+        };
+        if let Some((value, domain)) = hidden {
+            if !domain {
+                if restriction { return Err(format!("multiple hidden-api restriction flags, '{word}' conflicts with an earlier restriction")); }
+                restriction = true;
+            }
+            flags |= value << 19;
+            continue;
+        }
         flags |= match word.as_str() {
             "public" => 0x1,
             "private" => 0x2,
@@ -716,7 +740,7 @@ impl Lower<'_> {
             if ops.len() != 3 {
                 return Err(bad("destination, source, literal"));
             }
-            let literal = parse_int(&ops[2])?;
+            let literal = if ops[2].starts_with('\'') { i64::from(char_literal(&ops[2])?) } else { parse_int(&ops[2])? };
             let fits = if subop < 8 {
                 i16::try_from(literal).is_ok()
             } else {
@@ -865,7 +889,7 @@ impl Lower<'_> {
                 Ok(make(Op::Return, self.reg_max(&ops[0], 255, mnemonic)?, 0, kind as u32))
             }
             "const/4" | "const/16" | "const" | "const/high16" => {
-                let value: i64 = parse_int(&ops[1])?;
+                let value: i64 = const_literal(&ops[1], false, mnemonic)?;
                 let fits = match mnemonic {
                     "const/4" => (-8..8).contains(&value),
                     "const/16" => i16::try_from(value).is_ok(),
@@ -889,7 +913,7 @@ impl Lower<'_> {
                 ))
             }
             "const-wide/16" | "const-wide/32" | "const-wide" | "const-wide/high16" => {
-                let value: i64 = parse_int(&ops[1])?;
+                let value: i64 = const_literal(&ops[1], true, mnemonic)?;
                 let fits = match mnemonic {
                     "const-wide/16" => i16::try_from(value).is_ok(),
                     "const-wide/32" => i32::try_from(value).is_ok(),
@@ -989,6 +1013,23 @@ impl Lower<'_> {
             other => Err(format!("unsupported smali mnemonic '{other}'")),
         }
     }
+}
+
+fn const_literal(text: &str, wide: bool, mnemonic: &str) -> Result<i64, String> {
+    if text.starts_with('\'') { return char_literal(text).map(i64::from); }
+    let unsigned = text.strip_prefix(['-', '+']).unwrap_or(text);
+    if unsigned.starts_with("0x") { return parse_int(text); }
+    if let Some(core) = text.strip_suffix(['f', 'F']) {
+        if wide { return Err(format!("{mnemonic} float literal '{text}' does not fit a wide const, use a double literal")); }
+        if mnemonic.contains("high16") { return Err(format!("{mnemonic} float literal '{text}' would be truncated by the high16 mask")); }
+        return parse_float(core).map(|value| i64::from(value.to_bits() as i32)).ok_or_else(|| format!("bad float literal '{text}'"));
+    }
+    if text.contains('.') || text.contains(['e', 'E']) || matches!(text, "Infinity" | "+Infinity" | "-Infinity" | "NaN") {
+        if !wide { return Err(format!("{mnemonic} double literal '{text}' does not fit a 32-bit const, use an f suffix")); }
+        if mnemonic.contains("high16") { return Err(format!("{mnemonic} double literal '{text}' would be truncated by the high16 mask")); }
+        return parse_double(text).map(|value| value.to_bits() as i64).ok_or_else(|| format!("bad double literal '{text}'"));
+    }
+    parse_int(text)
 }
 
 fn parse_int(text: &str) -> Result<i64, String> {
@@ -2147,5 +2188,29 @@ mod tests {
         assert_eq!(items.len(), 2);
         assert!(matches!(&items[0], AnnotationValue::Annotation(inner) if inner.elements[0].1 == AnnotationValue::Boolean(true)));
         assert!(matches!(&items[1], AnnotationValue::Annotation(inner) if inner.elements[0].1 == AnnotationValue::Boolean(false)));
+    }
+
+    #[test]
+    fn const_literals_and_hidden_api_flags_lower() {
+        let class = parse(".class Lx;\n.super Ljava/lang/Object;\n.field public blacklist count:I\n.method public greylist-max-q core-platform-api f()V\n.registers 4\nconst v0, 'a'\nconst v1, 1.5f\nconst-wide v2, 2.5\nreturn-void\n.end method\n").unwrap();
+        let program = lower(&class).unwrap();
+        let class = &program.classes[0];
+        assert_eq!(class.instance_fields[0].access_flags, 0x1 | (2 << 19));
+        let method = &class.virtual_methods[0];
+        assert_eq!(method.access_flags, 0x1 | (5 << 19) | (8 << 19));
+        let insns = &method.code.as_ref().unwrap().insns;
+        assert_eq!(insns[0].src, 97);
+        assert_eq!(insns[1].src, 1.5f32.to_bits());
+        assert_eq!(method.code.as_ref().unwrap().payloads[0], Payload::WideConst(2.5f64.to_bits() as i64));
+        for (body, needle) in [
+            ("const v0, 1.5\nreturn-void", "double literal"),
+            ("const-wide v0, 1.5f\nreturn-void", "float literal"),
+            ("const/high16 v0, 1.5f\nreturn-void", "high16 mask"),
+        ] {
+            let class = parse(&format!(".class Lx;\n.super Ljava/lang/Object;\n.method public static f()V\n.registers 2\n{body}\n.end method\n")).unwrap();
+            assert!(lower(&class).unwrap_err().contains(needle), "{body}");
+        }
+        let class = parse(".class Lx;\n.super Ljava/lang/Object;\n.field public blacklist whitelist count:I\n").unwrap();
+        assert!(lower(&class).unwrap_err().contains("multiple hidden-api restriction"));
     }
 }

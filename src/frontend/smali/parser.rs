@@ -227,6 +227,14 @@ fn annotation_tokens(tokens: &[Token]) -> Vec<String> {
     out
 }
 
+pub(super) fn parse_float(core: &str) -> Option<f32> {
+    match core { "Infinity" | "+Infinity" => Some(f32::INFINITY), "-Infinity" => Some(f32::NEG_INFINITY), "NaN" => Some(f32::NAN), _ => core.parse().ok() }
+}
+
+pub(super) fn parse_double(core: &str) -> Option<f64> {
+    match core { "Infinity" | "+Infinity" => Some(f64::INFINITY), "-Infinity" => Some(f64::NEG_INFINITY), "NaN" => Some(f64::NAN), _ => core.parse().ok() }
+}
+
 fn annotation_int(text: &str) -> Option<i128> {
     let (sign, digits) = match text.strip_prefix('-') { Some(rest) => (-1i128, rest), None => (1, text.strip_prefix('+').unwrap_or(text)) };
     let value = match digits.strip_prefix("0x") { Some(hex) => i128::from_str_radix(hex, 16).ok()?, None => digits.parse::<i128>().ok()? };
@@ -363,12 +371,12 @@ fn annotation_value(parts: &[String], index: &mut usize, line: u32) -> Result<An
     if let Some(core) = text.strip_suffix('c') { return u16::try_from(ranged(annotation_int(core))?).map(AnnotationValue::Char).map_err(|_| unknown()); }
     if let Some(core) = text.strip_suffix(['L', 'l']) { return i64::try_from(ranged(annotation_int(core))?).map(AnnotationValue::Long).map_err(|_| unknown()); }
     if let Some(core) = text.strip_suffix('f') {
-        let value = match core { "Infinity" | "+Infinity" => f32::INFINITY, "-Infinity" => f32::NEG_INFINITY, "NaN" => f32::NAN, _ => core.parse::<f32>().map_err(|_| unknown())? };
+        let value = parse_float(core).ok_or_else(unknown)?;
         if value.is_infinite() && !core.contains("Infinity") { return Err(err(line, &format!("annotation float value '{text}' is out of range"))); }
         return Ok(AnnotationValue::Float(value.to_bits()));
     }
     if text.contains(['.', 'e', 'E']) || matches!(text.as_str(), "Infinity" | "+Infinity" | "-Infinity" | "NaN") {
-        let value = match text.as_str() { "Infinity" | "+Infinity" => f64::INFINITY, "-Infinity" => f64::NEG_INFINITY, "NaN" => f64::NAN, _ => text.parse::<f64>().map_err(|_| unknown())? };
+        let value = parse_double(&text).ok_or_else(unknown)?;
         if value.is_infinite() && !text.contains("Infinity") { return Err(err(line, &format!("annotation double value '{text}' is out of range"))); }
         return Ok(AnnotationValue::Double(value.to_bits()));
     }
@@ -402,7 +410,7 @@ fn annotation_element(builder: &mut AnnotationBuilder, tokens: &[Token], line: u
     if builder.array.is_some() && parts.first().is_some_and(|part| part == ".subannotation") {
         let tokens: Vec<Token> = parts.iter().map(|text| Token { text: text.clone(), line, col: 0 }).collect();
         let mut child = annotation_start(".subannotation", &tokens, line, None)?;
-        child.array_element = true;
+        child.pending = Some(PendingDest::Array);
         return Ok(Some(child));
     }
     if let Some((name, mut values)) = builder.array.take() {
