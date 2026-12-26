@@ -635,7 +635,14 @@ fn parse_local(tokens: &[Token], line: u32, method: &Method) -> Result<Local, Pa
 }
 
 pub fn parse(source: &str) -> Result<Class, ParseError> {
+    let mut classes = parse_all(source)?;
+    if classes.len() != 1 { return Err(err(1, "multiple .class in this file")); }
+    Ok(classes.pop().unwrap())
+}
+
+pub fn parse_all(source: &str) -> Result<Vec<Class>, ParseError> {
     let lines = lex(source).map_err(|e| err(e.line, &e.message))?;
+    let mut classes: Vec<Class> = Vec::new();
     let mut class = Class::default();
     let mut method: Option<Method> = None;
     let mut pending: Vec<PendingHandler> = Vec::new();
@@ -681,6 +688,9 @@ pub fn parse(source: &str) -> Result<Class, ParseError> {
                     }
                 }
                 if let Some(child) = child { annotations.push(child); }
+            } else if head == ".class" {
+                let top = annotations.last().unwrap();
+                return Err(err(line, &format!(".class inside annotation, unterminated annotation {} started at line {}", top.annotation.ty, top.annotation.line)));
             } else if head == ".annotation" {
                 return Err(err(line, "nested annotation must use .subannotation as an element value"));
             } else if head == ".end" {
@@ -697,7 +707,7 @@ pub fn parse(source: &str) -> Result<Class, ParseError> {
             if head == ".end" && tokens.get(1).is_some_and(|t| t.text == expected) {
                 let done = payload.take().unwrap();
                 payload_finish(done, method.as_mut().unwrap())?;
-            } else if head == ".end" {
+            } else if head == ".end" || head == ".class" {
                 let open = payload.as_ref().unwrap();
                 return Err(err(line, &format!("unterminated payload .{expected} :{} started at line {}", open.label, open.line)));
             } else {
@@ -730,8 +740,10 @@ pub fn parse(source: &str) -> Result<Class, ParseError> {
                         if current.debug_locals[index].start >= current.debug_locals[index].end { return Err(err(current.debug_locals[index].line, &format!(".local {} has an empty range", current.debug_locals[index].register))); }
                     }
                     resolve_tries(current, std::mem::take(&mut pending))?;
+                    param_open = None;
                     class.methods.push(method.take().unwrap());
                 }
+                ".class" => return Err(err(line, ".class inside .method, unterminated .method")),
                 ".try_start" | ".try_end" => {
                     if tokens.len() != 2 { return Err(err(line, &format!("malformed {head}, expected {head} :label, got '{}'", texts(&tokens[1..]).join(" ")))); }
                     let name = label_name(tokens[1].text.as_str(), line, head)?;
@@ -811,11 +823,19 @@ pub fn parse(source: &str) -> Result<Class, ParseError> {
         if member_seen && head == ".annotation" && !field_open { return Err(err(line, ".annotation for the class must come before .field and .method")); }
         match head {
             ".class" => {
-                if !class.name.is_empty() { return Err(err(line, "duplicate .class in this file")); }
                 let parts = texts(&tokens[1..]);
                 let (name, access) = parts.split_last().ok_or_else(|| err(line, ".class needs a type"))?;
                 check_descriptor(".class", name, line, true)?;
                 check_access(".class", access, line)?;
+                if class.name == *name || classes.iter().any(|done| done.name == *name) { return Err(err(line, &format!("duplicate .class {name} in this file"))); }
+                if !class.name.is_empty() {
+                    if let Some((param_line, _)) = param_open { return Err(err(line, &format!("unterminated .param started at line {param_line}"))); }
+                    if !pending.is_empty() { return Err(err(line, "unterminated try/catch in previous class")); }
+                    if !active_locals.is_empty() { return Err(err(line, "unterminated .local in previous class")); }
+                    classes.push(std::mem::take(&mut class));
+                    member_seen = false;
+                    field_open = false;
+                }
                 class.name = name.clone();
                 class.access = access.to_vec();
             }
@@ -895,11 +915,14 @@ pub fn parse(source: &str) -> Result<Class, ParseError> {
             "unterminated .method",
         ));
     }
+    if let Some((param_line, _)) = param_open {
+        return Err(err(param_line, &format!("unterminated .param started at line {param_line}")));
+    }
     if class.name.is_empty() {
         return Err(err(1, "missing .class"));
     }
-
-    Ok(class)
+    classes.push(class);
+    Ok(classes)
 }
 
 #[cfg(test)]
@@ -1301,7 +1324,7 @@ mod tests {
         assert_eq!(valid.interfaces, ["La;", "Lb;"]);
         assert_eq!(valid.methods.len(), 2);
         let class = parse(".class Lx;\n.class Ly;\n").unwrap_err();
-        assert_eq!((class.line, class.message.as_str()), (2, "duplicate .class in this file"));
+        assert_eq!(class.message, "multiple .class in this file");
         let superclass = parse(".class Lx;\n.super La;\n.super Lb;\n").unwrap_err();
         assert_eq!(superclass.message, "duplicate .super in this file");
         let source = parse(".class Lx;\n.source \"a\"\n.source \"b\"\n").unwrap_err();
@@ -1348,6 +1371,39 @@ mod tests {
         ] {
             assert_eq!(parse(source).unwrap_err().message, message, "{source}");
         }
+    }
+
+    #[test]
+    fn multiple_classes_parse_in_source_order_with_reset_state() {
+        let classes = parse_all(".class public La;\n.super Ljava/lang/Object;\n.source \"a.java\"\n.implements Li;\n.annotation runtime LMeta;\n.end annotation\n.field public count:I\n.annotation build LMeta;\n.end annotation\n.method public static f()V\n.registers 1\nreturn-void\n.end method\n.class public Lb;\n.super La;\n.source \"b.java\"\n.annotation runtime LMeta;\n.end annotation\n.field public count:I\n.method public static f()V\n.registers 1\nreturn-void\n.end method\n").unwrap();
+        assert_eq!(classes.iter().map(|class| class.name.as_str()).collect::<Vec<_>>(), ["La;", "Lb;"]);
+        assert_eq!((classes[0].superclass.as_deref(), classes[0].source_file.as_deref(), classes[0].interfaces.len(), classes[0].annotations.len(), classes[0].field_annotations[0].len()), (Some("Ljava/lang/Object;"), Some("\"a.java\""), 1, 1, 1));
+        assert_eq!((classes[1].superclass.as_deref(), classes[1].source_file.as_deref(), classes[1].interfaces.len(), classes[1].annotations.len(), classes[1].field_annotations[0].len()), (Some("La;"), Some("\"b.java\""), 0, 1, 0));
+        assert_eq!((classes[0].fields.len(), classes[1].fields.len(), classes[0].methods.len(), classes[1].methods.len()), (1, 1, 1, 1));
+        let field_open = parse_all(".class La;\n.field public count:I\n.class Lb;\n.annotation runtime LMeta;\n.end annotation\n").unwrap();
+        assert_eq!((field_open[0].annotations.len(), field_open[1].annotations.len(), field_open[1].fields.len()), (0, 1, 0));
+    }
+
+    #[test]
+    fn multiple_class_errors_name_the_boundary_problem() {
+        for (source, line, message) in [
+            ("", 1, "missing .class"),
+            (".super Ljava/lang/Object;\n", 1, ".class must come before .super"),
+            (".class La;\n.class La;\n", 2, "duplicate .class La; in this file"),
+            (".class La;\n.class Lb;\n.class La;\n", 3, "duplicate .class La; in this file"),
+            (".class La;\n.class\n", 2, ".class needs a type"),
+            (".class La;\n.class Lbad\n", 2, "malformed .class descriptor 'Lbad', expected a class descriptor like Lpackage/Name;"),
+            (".class La;\n.method public f()V\n.class Lb;\n.end method\n", 3, ".class inside .method, unterminated .method"),
+            (".class La;\n.annotation runtime LMeta;\n.class Lb;\n.end annotation\n", 3, ".class inside annotation, unterminated annotation LMeta; started at line 2"),
+            (".class La;\n.method public f()V\n.registers 1\n:data\n.array-data 1\n.class Lb;\n.end array-data\n.end method\n", 6, "unterminated payload .array-data :data started at line 5"),
+            (".class La;\n.method public f(I)V\n.param p0\n.annotation runtime LMeta;\n.end annotation\n.class Lb;\n.end param\n.end method\n", 6, "unterminated .param started at line 3, expected .end param"),
+        ] {
+            let error = parse_all(source).unwrap_err();
+            assert_eq!((error.line, error.message.as_str()), (line, message), "{source}");
+        }
+        let param = parse_all(".class La;\n.method public f(I)V\n.param p0, \"value\"\n.registers 2\nreturn-void\n.end method\n.class Lb;\n.method public g(I)V\n.param p0\n.annotation runtime LMeta;\n.end annotation\n.end param\n.registers 2\nreturn-void\n.end method\n").unwrap();
+        assert_eq!((param[0].methods[0].params.len(), param[0].methods[0].params[0].annotations.len()), (1, 0));
+        assert_eq!((param[1].methods[0].params.len(), param[1].methods[0].params[0].annotations.len()), (1, 1));
     }
 
     #[test]

@@ -739,12 +739,12 @@ fn hostile_audit_pins() {
         assert!(error.contains(needle), "{name}: error must name the defect: {error}");
     }
 
-    // DuplicateClass is still accepted and merged to one class: named
-    // gap, pinned exact so a fix flips it.
+    // DuplicateClass in one file is rejected by name at parse time.
     let smali = read(&dir, "DuplicateClass.smali");
-    let dex = dalvikvm::parse_smali(&smali)
-        .unwrap_or_else(|error| panic!("DuplicateClass gap closed ({error}), move this pin"));
-    assert_eq!(dex.class_defs.len(), 1, "DuplicateClass: accepted merged class count");
+    let error = dalvikvm::parse_smali(&smali)
+        .err()
+        .unwrap_or_else(|| panic!("DuplicateClass must fail cleanly, frontend accepted it"));
+    assert!(error.contains("duplicate .class LDuplicateClass; in this file"), "DuplicateClass: error must name the defect: {error}");
 }
 
 #[test]
