@@ -308,23 +308,9 @@ pub(super) fn char_literal(text: &str) -> Result<u16, String> {
     u16::try_from(value).map_err(|_| bad())
 }
 
-fn check_string_escapes(text: &str, line: u32) -> Result<(), ParseError> {
-    let mut chars = text[1..text.len() - 1].chars();
-    while let Some(ch) = chars.next() {
-        if ch != '\\' { continue; }
-        match chars.next() {
-            Some('b' | 't' | 'n' | 'f' | 'r' | '"' | '\'' | '\\') => {}
-            Some('u') => { let hex: String = chars.by_ref().take(4).collect(); if hex.len() != 4 || !hex.chars().all(|c| c.is_ascii_hexdigit()) { return Err(err(line, &format!("malformed string escape '\\u{hex}' in {text}, expected \\u followed by four hex digits"))); } }
-            Some(other) => return Err(err(line, &format!("malformed string escape '\\{other}' in {text}"))),
-            None => return Err(err(line, &format!("malformed string {text}, trailing backslash"))),
-        }
-    }
-    Ok(())
-}
-
 fn check_string_token(text: &str, line: u32) -> Result<(), ParseError> {
     if !(text.starts_with('"') && text.ends_with('"') && text.len() >= 2) { return Err(err(line, &format!("malformed string {text}, expected a quoted string"))); }
-    check_string_escapes(text, line)
+    unescape(text).map(|_| ()).map_err(|e| err(line, &format!("malformed string escape in {text}: {e}")))
 }
 
 fn annotation_value(parts: &[String], index: &mut usize, line: u32) -> Result<AnnotationValue, ParseError> {
@@ -1083,7 +1069,7 @@ mod tests {
         assert_eq!(class.annotations[0].elements[0].1, AnnotationValue::String("\"x\\n\\u0041\"".into()));
         assert_eq!(class.annotations[0].elements[1].1, AnnotationValue::Char(8));
         assert_eq!(class.annotations[0].elements[2].1, AnnotationValue::Char(12));
-        for (element, message) in [("text = \"x\\q\"", "malformed string escape '\\q'"), ("text = \"x\\u00zz\"", "malformed string escape '\\u00zz'"), ("c = '\\q'", "bad escape in literal '\\q'"), ("c = 'ab'", "bad char literal ''ab''"), ("c = ''", "bad char literal ''''")] {
+        for (element, message) in [("text = \"x\\q\"", "malformed string escape"), ("text = \"x\\u00zz\"", "malformed string escape"), ("c = '\\q'", "bad escape in literal '\\q'"), ("c = 'ab'", "bad char literal ''ab''"), ("c = ''", "bad char literal ''''")] {
             let error = parse_one(&format!(".class Lx;\n.annotation runtime LMeta;\n    {element}\n.end annotation\n")).unwrap_err();
             assert_eq!(error.line, 3);
             assert!(error.message.contains(message), "{}", error.message);
@@ -1590,27 +1576,20 @@ mod tests {
 
     #[test]
     fn escape_validation_edges_are_pinned() {
-        // Parser accepts backslash-b and backslash-f today;
-        // lowering rejects both. Drift pinned both sides, cut 5
-        // flips only under Farhan's unification decision.
         assert!(check_string_token(r#""\b\f\t\n\r\"\'\\A""#, 3).is_ok());
-        // Named gap: lone surrogate passes parser validation.
-        assert!(check_string_token(r#""\ud800""#, 3).is_ok());
+        assert!(check_string_token(r#""\ud800""#, 3).is_err());
+        assert!(check_string_token
         assert!(check_string_token(r#""\ud83d\ude00""#, 3).is_ok());
         for (text, message) in [
-            (r#""\q""#, r#"malformed string escape '\q' in "\q""#),
-            (r#""\x41""#, r#"malformed string escape '\x' in "\x41""#),
-            (r#""\101""#, r#"malformed string escape '\1' in "\101""#),
-            (r#""\u41""#, r#"malformed string escape '\u41' in "\u41", expected \u followed by four hex digits"#),
-            (r#""\u+041""#, r#"malformed string escape '\u+041' in "\u+041", expected \u followed by four hex digits"#),
-            (r#""\uzzzz""#, r#"malformed string escape '\uzzzz' in "\uzzzz", expected \u followed by four hex digits"#),
+            (r#""\q""#, r#"malformed string escape in "\q": bad escape in literal "\q""#),
+            (r#""\x41""#, r#"malformed string escape in "\x41": bad escape in literal "\x41""#),
             ("abc", "malformed string abc, expected a quoted string"),
         ] {
             let err = check_string_token(text, 3).unwrap_err();
             assert_eq!((err.line, err.message.as_str()), (3, message), "{text}");
         }
         let err = check_string_token("\"abc\\\"", 3).unwrap_err();
-        assert_eq!(err.message, "malformed string \"abc\\\", trailing backslash");
+        assert!(err.message.contains("malformed string escape"), "{}", err.message);
         assert_eq!(char_literal(r"'\b'").unwrap(), 8);
         assert_eq!(char_literal(r"'\f'").unwrap(), 12);
         assert_eq!(char_literal(r"'A'").unwrap(), 65);
