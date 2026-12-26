@@ -13,7 +13,6 @@ pub mod lower;
 pub mod parser;
 
 pub fn parse_to_ir(source: &str) -> Result<crate::ir::Program, String> {
-    let class = parser::parse(source)
-        .map_err(|e| format!("smali line {}: {}", e.line, e.message))?;
-    lower::lower(&class)
+    let classes = parser::parse_all(source).map_err(|e| format!("smali line {}: {}", e.line, e.message))?;
+    lower::lower(&classes)
 }

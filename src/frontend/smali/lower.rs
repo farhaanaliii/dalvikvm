@@ -1044,8 +1044,7 @@ fn lower_method(
     })
 }
 
-pub fn lower(class: &AstClass) -> Result<Program, String> {
-    let mut builder = Builder::default();
+fn lower_class(builder: &mut Builder, class: &AstClass) -> Result<Class, String> {
     let ty = builder.ty(&class.name);
     let superclass = class.superclass.as_deref().map(|s| builder.ty(s));
     let interfaces: Vec<TypeId> = class.interfaces.iter().map(|i| builder.ty(i)).collect();
@@ -1084,14 +1083,29 @@ pub fn lower(class: &AstClass) -> Result<Program, String> {
     let mut direct_methods = Vec::new();
     let mut virtual_methods = Vec::new();
     for method in &class.methods {
-        let lowered = lower_method(&mut builder, &class.name, method)?;
+        let lowered = lower_method(builder, &class.name, method)?;
         let name = &method.signature[..method.signature.find('(').unwrap()];
-        if lowered.access_flags & 0xa != 0 || name.starts_with('<') {
-            direct_methods.push(lowered);
-        } else {
-            virtual_methods.push(lowered);
-        }
+        if lowered.access_flags & 0xa != 0 || name.starts_with('<') { direct_methods.push(lowered); } else { virtual_methods.push(lowered); }
     }
+    Ok(Class {
+        ty,
+        access_flags: access_flags(&class.access)?,
+        superclass,
+        interfaces: interfaces.into_boxed_slice(),
+        source_file,
+        static_fields: static_fields.into_boxed_slice(),
+        instance_fields: instance_fields.into_boxed_slice(),
+        direct_methods: direct_methods.into_boxed_slice(),
+        virtual_methods: virtual_methods.into_boxed_slice(),
+        annotations,
+    })
+}
+
+pub fn lower(classes: &[AstClass]) -> Result<Program, String> {
+    if classes.is_empty() { return Err("no classes to lower".into()); }
+    let mut builder = Builder::default();
+    let mut lowered = Vec::with_capacity(classes.len());
+    for class in classes { lowered.push(lower_class(&mut builder, class).map_err(|e| format!("{}: {e}", class.name))?); }
     let program = Program {
         strings: builder.strings.into_boxed_slice(),
         types: builder.types.into_boxed_slice(),
@@ -1100,19 +1114,7 @@ pub fn lower(class: &AstClass) -> Result<Program, String> {
         methods: builder.methods.into_boxed_slice(),
         method_handles: builder.method_handles.into_boxed_slice(),
         call_sites: builder.call_sites.into_boxed_slice(),
-        classes: vec![Class {
-            ty,
-            access_flags: access_flags(&class.access)?,
-            superclass,
-            interfaces: interfaces.into_boxed_slice(),
-            source_file,
-            static_fields: static_fields.into_boxed_slice(),
-            instance_fields: instance_fields.into_boxed_slice(),
-            direct_methods: direct_methods.into_boxed_slice(),
-            virtual_methods: virtual_methods.into_boxed_slice(),
-            annotations,
-        }]
-        .into_boxed_slice(),
+        classes: lowered.into_boxed_slice(),
     };
     program.validate()?;
     Ok(program)
@@ -1120,13 +1122,12 @@ pub fn lower(class: &AstClass) -> Result<Program, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::parser::parse;
+    use super::super::parser::{parse, parse_all};
     use super::*;
 
     #[test]
     fn hello_lowers_to_canonical_ir() {
-        let program = lower(&parse(include_str!("../../../tests/fixtures/ir/Hello.smali")).unwrap())
-            .unwrap();
+        let program = lower(&[parse(include_str!("../../../tests/fixtures/ir/Hello.smali")).unwrap()]).unwrap();
         let class = &program.classes[0];
         assert_eq!(class.direct_methods.len(), 2);
         let main = &class.direct_methods[1];
@@ -1142,7 +1143,7 @@ mod tests {
     #[test]
     fn arithmetic_families_lower() {
         let class = parse(".class Lx;\n.super Ljava/lang/Object;\n.method public static f(II)I\n.registers 4\nadd-int v0, p0, p1\nmul-long/2addr v0, v1\nadd-double v2, v2, v0\nneg-int v1, v0\nint-to-short v1, v1\nadd-int/lit16 v1, v0, 0x1234\nrsub-int v1, v0, 0x1\nushr-int/lit8 v1, v0, 0x2\nreturn v1\n.end method\n").unwrap();
-        let program = lower(&class).unwrap();
+        let program = lower(&[class]).unwrap();
         let code = program.classes[0].direct_methods[0].code.as_ref().unwrap();
         let got: Vec<_> = code
             .insns
@@ -1168,7 +1169,7 @@ mod tests {
     #[test]
     fn array_family_lowers() {
         let class = parse(".class Lx;\n.super Ljava/lang/Object;\n.method public static f([I[I)[I\n.registers 4\naget v0, p0, v1\naget-wide v0, p0, v1\naput-object v0, p1, v1\naput-short v0, p1, v1\nfilled-new-array {v0, v1}, [I\nfilled-new-array/range {v0 .. v1}, [Ljava/lang/String;\nreturn-object v0\n.end method\n").unwrap();
-        let program = lower(&class).unwrap();
+        let program = lower(&[class]).unwrap();
         let code = program.classes[0].direct_methods[0].code.as_ref().unwrap();
         let got: Vec<_> = code
             .insns
@@ -1195,7 +1196,7 @@ mod tests {
     #[test]
     fn compare_family_lowers() {
         let class = parse(".class Lx;\n.super Ljava/lang/Object;\n.method public static f(JFFDD)I\n.registers 9\ncmp-long v0, p0, p2\ncmpl-float v0, p2, p3\ncmpg-float v0, p3, p2\ncmpl-double v0, p4, p6\ncmpg-double v0, p6, p4\nreturn v0\n.end method\n").unwrap();
-        let program = lower(&class).unwrap();
+        let program = lower(&[class]).unwrap();
         let code = program.classes[0].direct_methods[0].code.as_ref().unwrap();
         let got: Vec<_> = code
             .insns
@@ -1218,7 +1219,7 @@ mod tests {
     #[test]
     fn invoke_and_const_method_family_lowers() {
         let class = parse(".class Lx;\n.super Ljava/lang/Object;\n.method public static f()V\n.registers 4\ninvoke-polymorphic {v0, v1}, Ljava/lang/invoke/MethodHandle;->invoke([Ljava/lang/Object;)Ljava/lang/Object;, (I)Ljava/lang/Object;\ninvoke-polymorphic/range {v0 .. v1}, Ljava/lang/invoke/MethodHandle;->invokeExact([Ljava/lang/Object;)Ljava/lang/Object;, (I)Ljava/lang/Object;\ninvoke-custom {v0}, site(I)V, invoke-static@Lx;->boot(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;, \"arg\", 0x7\ninvoke-custom/range {v0 .. v0}, site2(I)V, invoke-static@Lx;->boot(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;\nconst-method-handle v2, invoke-static@Lx;->boot(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;\nconst-method-handle v2, static-get@Lx;->field:I\nconst-method-type v3, (II)I\nreturn-void\n.end method\n").unwrap();
-        let program = lower(&class).unwrap();
+        let program = lower(&[class]).unwrap();
         let code = program.classes[0].direct_methods[0].code.as_ref().unwrap();
         let ops: Vec<_> = code.insns.iter().map(|i| (i.op, i.dst)).collect();
         assert_eq!(
@@ -1256,7 +1257,7 @@ mod tests {
     #[test]
     fn high16_masks_instead_of_shifting() {
         let class = parse(".class Lx;\n.super Ljava/lang/Object;\n.method public static f()V\n.registers 2\nconst/high16 v0, -2147483648\nconst/high16 v0, 0x12345678\nconst-wide/high16 v0, 0x123456789abcdef0L\nreturn-void\n.end method\n").unwrap();
-        let program = lower(&class).unwrap();
+        let program = lower(&[class]).unwrap();
         let code = program.classes[0].direct_methods[0].code.as_ref().unwrap();
         assert_eq!(code.insns[0].src, 0x8000_0000);
         assert_eq!(code.insns[0].src as i32, -2147483648);
@@ -1267,7 +1268,7 @@ mod tests {
     #[test]
     fn switch_and_fill_payloads_lower() {
         let class = parse(".class Lx;\n.super Ljava/lang/Object;\n.method public static f(I)I\n.registers 2\npacked-switch p0, :pswitch\nconst/4 v0, 0x0\nreturn v0\n:one\nconst/4 v0, 0x1\nreturn v0\n:two\nconst/4 v0, 0x2\nreturn v0\n:pswitch\n.packed-switch 0x1\n:one\n:two\n.end packed-switch\n.end method\n.method public static g(I)I\n.registers 2\nsparse-switch p0, :sswitch\nconst/4 v0, 0x0\nreturn v0\n:big\nconst/4 v0, 0x1\nreturn v0\n:sswitch\n.sparse-switch\n-0x5 -> :big\n0x64 -> :big\n.end sparse-switch\n.end method\n.method public static h()[I\n.registers 2\nfill-array-data v0, :data\nreturn-object v0\n:data\n.array-data 4\n0x7\n0x8\n.end array-data\n.end method\n").unwrap();
-        let program = lower(&class).unwrap();
+        let program = lower(&[class]).unwrap();
         let methods = &program.classes[0].direct_methods;
         let packed = methods[0].code.as_ref().unwrap();
         assert_eq!(
@@ -1304,14 +1305,14 @@ mod tests {
         );
         for mnemonic in ["packed-switch", "sparse-switch", "fill-array-data"] {
             let class = parse(&format!(".class Lx;\n.super Ljava/lang/Object;\n.method public static main()V\n.registers 1\n{mnemonic} v0, :x\nreturn-void\n.end method\n")).unwrap();
-            assert!(lower(&class).unwrap_err().contains(mnemonic));
+            assert!(lower(&[class]).unwrap_err().contains(mnemonic));
         }
     }
 
     #[test]
     fn tries_annotations_and_param_names_lower() {
         let class = parse(".class Lx;\n.super Ljava/lang/Object;\n.annotation runtime LMeta;\n    b = 0x1t\n    kind = .enum LKind;->FAST:LKind;\n    nested = .subannotation LInner;\n        flag = true\n    .end subannotation\n.end annotation\n.field public count:I\n.annotation build LMeta;\n.end annotation\n.end field\n.method public static f(ILjava/lang/String;)V\n.registers 3\n.annotation system LMeta;\n.end annotation\n.param p0, \"count\"\n.param p1, \"name\"\n.try_start :try\nnop\n.try_end :end\nreturn-void\n:handler\nmove-exception v0\nreturn-void\n:all\nmove-exception v0\nreturn-void\n.catch Ljava/lang/Exception; {:try .. :end} :handler\n.catchall {:try .. :end} :all\n.end method\n").unwrap();
-        let program = lower(&class).unwrap();
+        let program = lower(&[class]).unwrap();
         let class = &program.classes[0];
         assert_eq!(class.annotations[0].visibility, 1);
         let elements = &class.annotations[0].elements;
@@ -1362,7 +1363,7 @@ mod tests {
         );
         let class = parse(".class Lx;\n.super Ljava/lang/Object;\n.method public static f(I)V\n.registers 2\n.param p0\n.annotation runtime LMeta;\n.end annotation\n.end param\nreturn-void\n.end method\n").unwrap();
         assert!(
-            lower(&class)
+            lower(&[class])
                 .unwrap_err()
                 .contains("parameter annotations on p0 have no IR home yet")
         );
@@ -1622,5 +1623,30 @@ mod tests {
         assert_eq!(program.protos.len(), 3);
         assert_eq!(program.fields.len(), 1);
         assert_eq!(program.methods.len(), 4);
+    fn multiple_classes_share_one_builder_and_tables() {
+        let classes = parse_all(".class public La;\n.super Ljava/lang/Object;\n.method public static main()V\n.registers 2\nsget v0, Lb;->count:I\ninvoke-static {}, Lb;->make()I\nmove-result v0\nconst-string v1, \"shared\"\nreturn-void\n.end method\n.class public Lb;\n.super Ljava/lang/Object;\n.field public static count:I\n.method public static make()I\n.registers 1\nconst/4 v0, 0x7\nreturn v0\n.end method\n.method public static text()Ljava/lang/String;\n.registers 1\nconst-string v0, \"shared\"\nreturn-object v0\n.end method\n").unwrap();
+        let program = lower(&classes).unwrap();
+        let names: Vec<&str> = program.classes.iter().map(|class| program.strings[program.types[class.ty.0 as usize].0 as usize].as_ref()).collect();
+        assert_eq!(names, ["La;", "Lb;"]);
+        assert_eq!(program.fields.len(), 1);
+        assert_eq!(program.classes[1].static_fields[0].reference, FieldId(0));
+        assert_eq!(program.methods.len(), 3);
+        assert_eq!(program.classes[1].direct_methods[0].reference, MethodId(1));
+        assert_eq!(program.strings.iter().filter(|value| value.as_ref() == "shared").count(), 1);
+        assert_eq!(program.strings.iter().filter(|value| value.as_ref() == "Lb;").count(), 1);
+        assert_eq!(program.types.iter().filter(|ty| program.strings[ty.0 as usize].as_ref() == "Lb;").count(), 1);
+    }
+
+    #[test]
+    fn lowering_errors_name_the_class() {
+        let classes = parse_all(".class La;\n.super Ljava/lang/Object;\n.class Lb;\n.super Ljava/lang/Object;\n.field public static count:I = 0x7\n").unwrap();
+        assert_eq!(lower(&classes).unwrap_err(), "Lb;: static field initial values have no IR home yet");
+        assert_eq!(lower(&[]).unwrap_err(), "no classes to lower");
+    }
+
+    #[test]
+    fn unknown_mnemonic_fails_by_name() {
+        let class = parse(".class Lx;\n.super Ljava/lang/Object;\n.method public static main()V\n.registers 1\npacked-switch v0, :x\nreturn-void\n.end method\n").unwrap();
+        assert!(lower(&[class]).unwrap_err().contains("packed-switch"));
     }
 }
