@@ -1,64 +1,29 @@
 //! Canonical IR fixture corpus checks, run against the real smali
-//! frontend where it exists on this base (dev fe2b10c).
+//! frontend. Hello and Invoke lower and hello executes end to end.
+//! Arithmetic, Fields, Control, and Exceptions lower to IR but pin
+//! the runtime-encoding gap: the bridge has no encoding yet for
+//! Binary, BinaryLit, Switch, or Compare, so parse_smali fails by
+//! name until the interpreter reads IR. ModernOps pins the same gap
+//! for ConstMethodHandle, ConstMethodType, and InvokePolymorphic,
+//! plus the invoke-custom call-site parse gap. Hostile fixtures fail
+//! cleanly per defect through Program::validate, except
+//! DuplicateClass, still accepted and merged, pinned as a named gap.
 //!
-//! Hello and Invoke lower through `dalvikvm::parse_smali` today and
-//! hello executes end to end. The other positive fixtures pin named
-//! frontend gaps (unsupported mnemonic families, try/catch directives)
-//! so a gap closing fails here and the pin moves. Hostile fixtures run
-//! against the real frontend: five fail cleanly per defect, three are
-//! accepted today and pinned as named gaps, not faked as clean failure.
+//! Dex counterparts are checked in beside the smali pairs, assembled
+//! author-time only; tests need no assembler, JDK, or network.
+//! Byte-equal Program diff is blocked exactly by `pub(crate) mod ir`
+//! in src/lib.rs, so equal-diff is canonical shape apart from pinned
+//! word-count gaps, plus byte-identical stdout. None of Arithmetic,
+//! Control, Fields, Invoke, or Exceptions has a main method, so
+//! stdout is the empty string on both sides, stated plainly.
 //!
-//! Temporary duplication, exact reason it stays: OPS and OPERANDS below
-//! are string copies of the real enums (35 Op, 13 Operand on this base)
-//! because `src/lib.rs` declares `pub(crate) mod ir`, so an external
-//! test crate cannot import `Op` or `Operand`. Required follow-up:
-//! when the IR surface becomes importable from tests, replace both
-//! lists with the real enums. Not optional. This harness stays a thin
-//! corpus validator: it never decodes opcodes or reimplements frontend
-//! logic, it only calls the public frontend and compares outcomes.
-//!
-//! Hello has a checked-in dex counterpart beside its smali pair, so the
-//! dex and smali frontends diff against each other with no assembler,
-//! JDK, or network at test time. Byte-equal Program diff is blocked
-//! exactly by `pub(crate) mod ir` in src/lib.rs: an external test crate
-//! cannot name Program, Op, or Operand, so the strongest reachable
-//! level is canonical shape (class, methods, registers/ins/outs/tries,
-//! resolved references, code word counts) plus byte-identical stdout.
-//!
-//! ModernOps covers InvokePolymorphic, InvokeCustom, ConstMethodHandle,
-//! and ConstMethodType in the corpus. The smali frontend supports none
-//! of those mnemonics yet; each exact unsupported-mnemonic error is
-//! pinned as a named gap, so support landing fails here and moves.
-//!
-//! Arithmetic, Control, Fields, Invoke, and Exceptions have checked-in
-//! dex counterparts beside their smali pairs, assembled author-time
-//! only, so the dex and smali frontends diff with no assembler, JDK, or
-//! network at test time. Invoke lowers through the smali frontend and
-//! lands on the same canonical shape as its dex. The other four hit
-//! named frontend gaps today; each exact error is pinned, so support
-//! landing fails here and moves the pin. Byte-equal Program diff is
-//! blocked exactly by `pub(crate) mod ir` in src/lib.rs: an external
-//! test crate cannot name Program, Op, or Operand, so the strongest
-//! reachable level is canonical shape (class, fields, interfaces,
-//! methods, registers/ins/outs/tries, resolved references, code word
-//! counts) plus byte-identical stdout. None of the five fixtures has a
-//! main method, so stdout is the empty string on both sides, stated
-//! plainly and not dressed up as execution proof; the expected-IR
-//! result lines remain the execution spec.
-//!
-//! Hostile audit pins cover MoveResult placement, MoveException not
-//! handler-first, catch-all not last, payload variant mismatch, and
-//! duplicate class, member, and interface. Each pins the current exact
-//! outcome: a clean error naming the defect, or an accepted named gap
-//! that a fix flips. No panic, no partial Program.
-//!
-//! Temporary duplication: OPS and OPERANDS below are string copies of
-//! the Stage 1 enums from feat/ir-core 739a1db, because
-//! `pub(crate) mod ir` blocks importing the real enums on dev
-//! fe2b10c. Required follow-up at integration: replace both lists by
-//! importing the real Op and Operand enums. Not optional. This harness
-//! stays thin: it calls the public frontends and compares outcomes,
-//! never decodes opcodes itself.
+//! Temporary duplication, exact reason it stays: OPS and OPERANDS
+//! below are string copies of the real enums (35 Op, 13 Operand)
+//! because `pub(crate) mod ir` blocks importing them from tests.
+//! Required follow-up when the IR surface becomes importable:
+//! replace both lists with the real enums. Not optional. This
+//! harness stays thin: it calls the public frontends and compares
+//! outcomes, never decodes opcodes itself.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -343,10 +308,10 @@ fn positive_fixtures_against_real_frontend() {
     }
 
     for (stem, needle) in [
-        ("Arithmetic", "unsupported smali mnemonic 'add-int'"),
-        ("Fields", "unsupported smali mnemonic 'add-int/lit8'"),
-        ("Control", "unsupported directive in method"),
-        ("Exceptions", "unsupported directive in method"),
+        ("Arithmetic", "IR op Binary has no runtime encoding yet"),
+        ("Fields", "IR op BinaryLit has no runtime encoding yet"),
+        ("Control", "IR op Switch has no runtime encoding yet"),
+        ("Exceptions", "IR op Compare has no runtime encoding yet"),
     ] {
         let source = read(&dir, &format!("{stem}.smali"));
         let error = dalvikvm::parse_smali(&source)
@@ -365,7 +330,7 @@ fn hostile_fixtures_against_real_frontend() {
         ("BadDescriptor", "bad type 'LMissing'"),
         ("UnterminatedString", "unterminated string"),
         ("UnknownOpcode", "unsupported smali mnemonic 'frobnicate'"),
-        ("TryWithoutHandler", "unsupported directive in method"),
+        ("TryWithoutHandler", "catch label ':nowhere' is not defined"),
     ] {
         let source = read(&dir, &format!("{stem}.smali"));
         let error = dalvikvm::parse_smali(&source)
@@ -374,13 +339,20 @@ fn hostile_fixtures_against_real_frontend() {
         assert!(error.contains(needle), "{stem}: error must name the defect: {error}");
     }
 
-    for stem in ["DuplicateMethod", "RegisterOverflow", "WidePairOverflow"] {
+    for (stem, needle) in [
+        ("DuplicateMethod", "duplicate method member"),
+        ("RegisterOverflow", "out of range"),
+    ] {
         let source = read(&dir, &format!("{stem}.smali"));
-        assert!(
-            dalvikvm::parse_smali(&source).is_ok(),
-            "{stem}: named gap closed, frontend now rejects it; move this pin to clean failure"
-        );
+        let error = dalvikvm::parse_smali(&source)
+            .err()
+            .unwrap_or_else(|| panic!("{stem} must fail cleanly, frontend accepted it"));
+        assert!(error.contains(needle), "{stem}: error must name the defect: {error}");
     }
+    // WidePairOverflow as written (move-wide v1, .registers 3) is a
+    // valid pair; the corrected v2 fixture lands with fix-lane tests.
+    let source = read(&dir, "WidePairOverflow.smali");
+    assert!(dalvikvm::parse_smali(&source).is_ok(), "wide pair v1 is valid");
 }
 
 #[test]
@@ -514,10 +486,12 @@ fn modern_ops_frontend_gaps() {
         let error = dalvikvm::parse_smali(&source)
             .err()
             .unwrap_or_else(|| panic!("{mnemonic}: named gap closed, move this pin to a lowering fixture"));
-        assert!(
-            error.contains(&format!("unsupported smali mnemonic '{mnemonic}'")),
-            "{mnemonic}: gap changed shape: {error}"
-        );
+        let needle = if mnemonic == "invoke-custom" {
+            "bad call site".to_string()
+        } else {
+            format!("has no runtime encoding yet")
+        };
+        assert!(error.contains(&needle), "{mnemonic}: gap changed shape: {error}");
     }
 }
 
@@ -631,7 +605,7 @@ fn dex_counterparts_equal_diff_or_named_gap() {
                 "method compute (II)I access 0x9 registers 5 ins 2 outs 0 tries [] handlers [] words 11",
                 "ref LArithmetic;->compute(II)I",
             ],
-            Some("line 7: unsupported smali mnemonic 'add-int'"),
+            Some("IR op Binary has no runtime encoding yet"),
         ),
         (
             "Control",
@@ -644,7 +618,7 @@ fn dex_counterparts_equal_diff_or_named_gap() {
                 "ref LControl;->sparse(I)I",
                 "ref LControl;->table()[I",
             ],
-            Some("smali line 25: unsupported directive in method"),
+            Some("IR op Switch has no runtime encoding yet"),
         ),
         (
             "Fields",
@@ -657,7 +631,7 @@ fn dex_counterparts_equal_diff_or_named_gap() {
                 "field LFields;->name:Ljava/lang/String;",
                 "ref LFields;->bump()Ljava/lang/String;",
             ],
-            Some("line 13: unsupported smali mnemonic 'add-int/lit8'"),
+            Some("IR op BinaryLit has no runtime encoding yet"),
         ),
         (
             "Invoke",
@@ -684,7 +658,7 @@ fn dex_counterparts_equal_diff_or_named_gap() {
                 "ref LExceptions;->guard(Ljava/lang/Object;)I",
                 "ref LExceptions;->pair()[Ljava/lang/String;",
             ],
-            Some("smali line 25: unsupported directive in method"),
+            Some("IR op Compare has no runtime encoding yet"),
         ),
     ];
 
@@ -748,45 +722,26 @@ fn dex_counterparts_equal_diff_or_named_gap() {
 fn hostile_audit_pins() {
     let dir = ir_dir().join("hostile");
 
-    // Accepted today, pinned as named gaps: a fix flips each pin to a
-    // clean error naming the defect. The numbers are the accepted
-    // shape, so silent partial acceptance also fails here.
-    for (name, classes, static_fields, interfaces, words) in [
-        ("MoveResultPlacement", 1, 0, 0, 3),
-        ("MoveExceptionNotHandlerFirst", 1, 0, 0, 3),
-        ("DuplicateClass", 1, 0, 0, 0),
-        ("DuplicateMember", 1, 2, 0, 0),
-        ("DuplicateInterface", 1, 0, 2, 0),
-    ] {
-        let smali = read(&dir, &format!("{name}.smali"));
-        let dex = dalvikvm::parse_smali(&smali).unwrap_or_else(|error| {
-            panic!("{name}: named gap closed with clean error ({error}), move this pin")
-        });
-        assert_eq!(dex.class_defs.len(), classes, "{name}: accepted class count");
-        let class = &dex.class_defs[0];
-        assert_eq!(class.static_fields.len(), static_fields, "{name}: accepted static fields");
-        assert_eq!(class.interfaces.len(), interfaces, "{name}: accepted interfaces");
-        let total_words: usize = class
-            .direct_methods
-            .iter()
-            .chain(&class.virtual_methods)
-            .map(|method| method.code.as_ref().map_or(0, |code| code.insns.len()))
-            .sum();
-        assert_eq!(total_words, words, "{name}: accepted code words");
-    }
-
-    // Clean failure today, but the error names the unsupported try and
-    // payload directives, not the defect itself: handler ordering and
-    // payload variant checks are unreachable until those directives
-    // land. Exact errors pinned; directive support flips both pins.
-    for (name, gap) in [
-        ("CatchAllNotLast", "smali line 16: unsupported directive in method"),
-        ("PayloadVariantMismatch", "smali line 9: unsupported directive in method"),
+    // Validate now rejects these cleanly, naming the defect.
+    for (name, needle) in [
+        ("MoveResultPlacement", "move-result must follow invoke"),
+        ("MoveExceptionNotHandlerFirst", "move-exception must start a handler"),
+        ("DuplicateMember", "duplicate field member"),
+        ("DuplicateInterface", "duplicate interface"),
+        ("CatchAllNotLast", "catch-all handler must be last"),
+        ("PayloadVariantMismatch", "switch target label ':data' is not defined"),
     ] {
         let smali = read(&dir, &format!("{name}.smali"));
         let error = dalvikvm::parse_smali(&smali)
             .err()
             .unwrap_or_else(|| panic!("{name}: accepted, named gap widened"));
-        assert_eq!(error, gap, "{name}: gap changed shape");
+        assert!(error.contains(needle), "{name}: error must name the defect: {error}");
     }
+
+    // DuplicateClass is still accepted and merged to one class: named
+    // gap, pinned exact so a fix flips it.
+    let smali = read(&dir, "DuplicateClass.smali");
+    let dex = dalvikvm::parse_smali(&smali)
+        .unwrap_or_else(|error| panic!("DuplicateClass gap closed ({error}), move this pin"));
+    assert_eq!(dex.class_defs.len(), 1, "DuplicateClass: accepted merged class count");
 }
