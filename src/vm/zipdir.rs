@@ -135,6 +135,38 @@ enum ZipEntryInner {
     Deflate(Box<flate2::read::DeflateDecoder<EntryFile>>),
 }
 
+// Decoder state is tens of kilobytes and classpath reads open
+// thousands of small entries in sequence, so released decoders
+// are pooled per thread and reset for the next entry instead of
+// allocating and initialising fresh state per entry. The pool
+// is bounded; concurrent readers past it allocate as before.
+thread_local! {
+    static DECODER_POOL: std::cell::RefCell<Vec<Box<flate2::read::DeflateDecoder<EntryFile>>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn take_decoder(entry_file: EntryFile) -> Box<flate2::read::DeflateDecoder<EntryFile>> {
+    DECODER_POOL.with(|pool| match pool.borrow_mut().pop() {
+        Some(mut decoder) => {
+            decoder.reset(entry_file);
+            decoder
+        }
+        None => Box::new(flate2::read::DeflateDecoder::new_with_buf(
+            entry_file,
+            vec![0u8; 8192],
+        )),
+    })
+}
+
+fn return_decoder(decoder: Box<flate2::read::DeflateDecoder<EntryFile>>) {
+    DECODER_POOL.with(|pool| {
+        let mut pool = pool.borrow_mut();
+        if pool.len() < 4 {
+            pool.push(decoder);
+        }
+    });
+}
+
 impl ZipEntryInner {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         match self {
@@ -176,6 +208,12 @@ impl std::fmt::Debug for ZipEntryReader {
             .field("size", &self.size)
             .field("actual", &self.actual)
             .finish()
+    }
+}
+
+impl Drop for ZipEntryReader {
+    fn drop(&mut self) {
+        self.release();
     }
 }
 
@@ -287,10 +325,7 @@ impl ZipEntryReader {
         let inner = if meta.method == 0 {
             ZipEntryInner::Stored(entry_file)
         } else {
-            ZipEntryInner::Deflate(Box::new(flate2::read::DeflateDecoder::new_with_buf(
-                entry_file,
-                vec![0u8; meta.comp_size.clamp(1, 8192) as usize],
-            )))
+            ZipEntryInner::Deflate(take_decoder(entry_file))
         };
 
         Ok(ZipEntryReader {
@@ -337,11 +372,17 @@ impl ZipEntryReader {
             ZipEntryInner::Stored(inner) => inner.file.clone(),
             ZipEntryInner::Deflate(inner) => inner.get_ref().file.clone(),
         };
-        self.inner = ZipEntryInner::Stored(EntryFile {
-            file,
-            pos: 0,
-            end: 0,
-        });
+        let inner = std::mem::replace(
+            &mut self.inner,
+            ZipEntryInner::Stored(EntryFile {
+                file,
+                pos: 0,
+                end: 0,
+            }),
+        );
+        if let ZipEntryInner::Deflate(decoder) = inner {
+            return_decoder(decoder);
+        }
         self.buffer = Vec::new();
         self.buf_pos = 0;
         self.buf_len = 0;
