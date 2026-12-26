@@ -70,12 +70,12 @@ value, bad heap size, unknown `-verbose:` tag, and unknown option all
 fail with a short message and usage, never silently. Help text is
 written for this VM; do not paste original ART help back in.
 Input kinds are checked in one central place in `src/main.rs`
-(`check_input_kinds`) before loading: dex runs today, `.smali`
-input is detected and refused by name because the smali frontend
-(planned second frontend into the same canonical IR, no dex or
-smali writer) is not implemented yet. Do not claim smali execution
-in help, README, or COMPATIBILITY until that frontend lands and
-is tested.
+(`check_input_kinds`) before loading: dex and `.smali` classpath
+entries load through their frontends into the same canonical IR
+(no dex or smali writer); a `.smali` class argument and `.class`
+or `.java` entries fail by name. The smali frontend is a minimal
+slice; claim only the tested subset in help, README, and
+COMPATIBILITY.
 
 Profiles in `Cargo.toml`: `release` is `opt-level = 3`, thin LTO,
 `codegen-units = 1` and is the only profile performance numbers may come

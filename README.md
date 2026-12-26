@@ -83,13 +83,13 @@ Android runtime. Dex is parsed once, methods are predecoded with
 their caches baked in, and execution runs against native Rust state
 for the class library.
 
-Input frontends: dex is the frontend that runs today. Smali is
-planned as a second frontend into the same canonical IR the dex
-frontend produces, so both inputs would execute through one
-interpreter. That smali frontend is not implemented yet: the CLI
-detects `.smali` input and fails by name instead of pretending to
-run it. There is no dex writer and no smali writer; this VM reads
-and executes, it does not emit bytecode or smali text.
+Input frontends: dex and smali both lower to the same canonical
+IR and execute through one interpreter. The smali frontend is a
+minimal slice today: class, fields, methods, labels, and the
+common instruction families; unsupported directives and
+mnemonics fail by name instead of pretending to run. There is
+no dex writer and no smali writer; this VM reads and executes,
+it does not emit bytecode or smali text.
 
 ### Execution pipeline
 
@@ -238,7 +238,7 @@ dalvikvm [options] class [argument ...]
 - `class` is a dotted name (`com.example.Main`) or a descriptor (`Lcom/example/Main;`). Its `public static void main(String[] args)` runs.
 - Everything after the class name is passed to `main` unchanged, even if it starts with a dash. `--` stops option parsing explicitly.
 - There is no `-jar` option, same as the original. Put the dex file (or an `.apk` containing `classes.dex`) on `-cp` and name the class.
-- A `.smali` class argument or classpath entry, mixed smali and dex classpath entries, and `.class` or `.java` classpath entries fail by name with usage and exit 1. Smali execution is planned, not implemented; see Architecture.
+- A `.smali` file on `-cp` runs through the minimal smali frontend; a `.smali` class argument and `.class` or `.java` classpath entries fail by name with usage and exit 1. See Architecture.
 - With no class, it prints `Class name required` and exits 1. Unknown options, a missing or empty `-cp` value, an empty `-Xbootclasspath:` value, a `-D` with no property name, a bad heap size, and an unknown or empty `-verbose:` tag are errors too, never silently ignored.
 
 #### Options that do something

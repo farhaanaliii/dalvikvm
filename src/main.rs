@@ -35,9 +35,9 @@ unchanged. There is no -jar option; put the dex file on -cp instead.
 An .apk, or a .jar packaged with classes.dex inside (how D8/ECJ ship
 in some Android toolchains), also works on -cp: the dex inside runs.
 A normal Java .jar of JVM .class files does not run.
-Smali (.smali) input is planned, not implemented in this build:
-a .smali class argument or classpath entry fails with an error
-naming the file. Assemble smali to dex externally and run that.
+A .smali file on -cp runs through the smali frontend (minimal
+slice: unsupported directives and mnemonics fail by name). The
+class argument itself is still a class name, not a file.
 
 Options that do something here:
   -cp <path>              classpath: .dex file, archive containing dex
@@ -130,25 +130,16 @@ const MAX_THREADS: usize = 64;
 
 fn has_ext(path: &str, ext: &str) -> bool { Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case(ext)) }
 
-// One central check for input kinds, before any loading. Dex runs
-// today; smali is a planned second frontend and must fail by name,
-// never fall through to the dex parser or a class lookup.
+// One central check for input kinds, before any loading. Dex and
+// smali classpath entries load through their frontends; a smali
+// class argument and .class/.java entries fail by name, never
+// falling through to the dex parser or a class lookup.
 fn check_input_kinds(class_name: &str, entries: &[&str]) {
     if has_ext(class_name, "smali") {
-        cli_error(&format!("'{}' is a smali source file, not a class name. Smali input is planned, not implemented in this build; assemble it to dex externally and run the dex.", class_name));
+        cli_error(&format!("'{}' is a smali source file, not a class name. Put it on -cp and name the class.", class_name));
     }
 
-    let mixed = entries.iter().any(|entry| has_ext(entry, "smali")) && entries.iter().any(|entry| !has_ext(entry, "smali") && !has_ext(entry, "class") && !has_ext(entry, "java"));
     for entry in entries {
-        if has_ext(entry, "smali") {
-            if !Path::new(entry).exists() {
-                cli_error(&format!("Smali input is planned, not implemented in this build: '{}' (also not found). Assemble it to dex externally and run the dex.", entry));
-            }
-            if mixed {
-                cli_error(&format!("Mixed smali and dex classpath entries are not supported: '{}' is smali. Run one input kind at a time; smali input is planned, not implemented in this build.", entry));
-            }
-            cli_error(&format!("Smali input is planned, not implemented in this build: '{}'. Assemble it to dex externally and run the dex.", entry));
-        }
         if has_ext(entry, "class") || has_ext(entry, "java") {
             cli_error(&format!("Unsupported classpath entry '{}': expected a .dex file, an archive containing dex (.apk, or .jar with classes.dex), or a directory of .dex files.", entry));
         }
@@ -299,6 +290,15 @@ fn load_dex_from_path(path_str: &str, verbose: bool, threads: usize) -> Result<V
     let mut result = Vec::new();
 
     if path.is_file() {
+        if has_ext(path_str, "smali") {
+            let source = fs::read_to_string(path).map_err(|e| format!("Failed to read '{}': {}", path_str, e))?;
+            let dex = dalvikvm::parse_smali(&source).map_err(|e| format!("'{}': {}", path_str, e))?;
+            if verbose {
+                eprintln!("[Loaded smali: {}]", path_str);
+            }
+            result.push(Arc::new(dex));
+            return Ok(result);
+        }
         let data = fs::read(path).map_err(|e| format!("Failed to read '{}': {}", path_str, e))?;
         if data.starts_with(b"PK\x03\x04") {
             let cursor = std::io::Cursor::new(&data);

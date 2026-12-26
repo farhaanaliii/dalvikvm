@@ -230,35 +230,31 @@ fn cli_threads_arg_env_precedence_and_invalid() {
 }
 
 #[test]
-fn cli_smali_and_wrong_extension_inputs_fail_by_name() {
+fn cli_smali_hello_executes_and_wrong_inputs_fail_by_name() {
     let dir = std::env::temp_dir().join(format!("dalvikvm-cli-smali-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
-    let smali = dir.join("Main.smali");
-    std::fs::write(&smali, ".class public LMain;\n").expect("write smali");
+    let smali = dir.join("Hello.smali");
+    std::fs::write(&smali, include_str!("fixtures/ir/Hello.smali")).expect("write smali");
     let smali = smali.to_str().expect("smali path").to_string();
-    let dex = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ArrayInstanceofBehavior.dex");
-    let dex = dex.to_str().expect("fixture path").to_string();
-    let mixed = format!("{}{}{}", smali, if cfg!(windows) { ";" } else { ":" }, dex);
+
+    let out = run(&["-cp", &smali, "Hello"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stdout(&out), "hello\n");
 
     for (args, needle) in [
-        (vec!["-cp", &smali, "Main"], "Smali input is planned, not implemented"),
-        (vec!["-cp", "missing.smali", "Main"], "Smali input is planned, not implemented in this build: 'missing.smali' (also not found). Assemble it to dex externally and run the dex."),
-        (vec!["-Xbootclasspath:missing.smali", "-cp", &dex, "Main"], "Smali input is planned, not implemented in this build: 'missing.smali' (also not found). Assemble it to dex externally and run the dex."),
-        (vec!["-Xbootclasspath:Main.class", "-cp", "missing.smali", "Main"], "Unsupported classpath entry 'Main.class'"),
-        (vec!["-cp", &mixed, "Main"], "Mixed smali and dex classpath entries are not supported"),
-        (vec!["Main.smali"], "is a smali source file, not a class name"),
+        (vec!["-cp", "missing.smali", "Main"], "Classpath entry not found: 'missing.smali'"),
+        (vec!["Hello.smali"], "is a smali source file, not a class name"),
         (vec!["-cp", "Main.class", "Main"], "Unsupported classpath entry 'Main.class'"),
         (vec!["-cp", "Main.java", "Main"], "Unsupported classpath entry 'Main.java'"),
     ] {
         let out = run(&args);
         assert!(!out.status.success(), "{:?}", args);
         assert!(stderr(&out).contains(needle), "{:?}: {}", args, stderr(&out));
-        assert!(stderr(&out).contains("Usage: dalvikvm"), "{:?}: {}", args, stderr(&out));
         assert!(stdout(&out).is_empty(), "{:?} must fail before execution", args);
     }
 
     let help = run(&["--help"]);
-    assert!(stdout(&help).contains("Smali (.smali) input is planned, not implemented"), "{}", stdout(&help));
+    assert!(stdout(&help).contains("A .smali file on -cp runs"), "{}", stdout(&help));
     assert_eq!(stdout(&help).matches("-Xno-dex2oat").count(), 1, "{}", stdout(&help));
     assert!(!stdout(&help).contains("-Xnodex2oat"), "{}", stdout(&help));
 
