@@ -1472,6 +1472,8 @@ mod tests {
 
         let class = parse(".class Lx;\n.super Ljava/lang/Object;\n.method public static f()V\n.registers 2\nconst-wide v0, -9223372036854775808L\nreturn-void\n.end method\n").unwrap();
         assert_eq!(lower(&class).unwrap_err(), "line 5: bad integer '-9223372036854775808'");
+        let class = parse_all(".class Lx;\n.super Ljava/lang/Object;\n.method public static f()V\n.registers 2\nconst-wide v0, -9223372036854775808L\nreturn-void\n.end method\n").unwrap();
+        assert_eq!(lower(&class).unwrap_err(), "Lx;: line 5: bad integer '-9223372036854775808'");
     }
 
     #[test]
