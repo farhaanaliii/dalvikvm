@@ -836,7 +836,11 @@ impl Program {
                 return Err(format!("duplicate class definition for {name}"));
             }
         }
+        let mut seen_classes = std::collections::HashSet::new();
         for class in &self.classes {
+            if !seen_classes.insert(class.ty) {
+                return Err(format!("duplicate class {} in program", class.ty.0));
+            }
             self.validate_class(class)?;
         }
         Ok(())
@@ -875,8 +879,26 @@ impl Program {
             "method member",
         )?;
         self.check_type(class.ty, "class")?;
-        if let Some(superclass) = class.superclass {
-            self.check_type(superclass, "superclass")?;
+        match class.superclass {
+            Some(superclass) => self.check_type(superclass, "superclass")?,
+            None => {
+                let descriptor = &self.strings[self.types[class.ty.index()].index()];
+                if descriptor.as_ref() != "Ljava/lang/Object;" {
+                    return Err(format!("class {descriptor} is missing superclass"));
+                }
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        for field in class.static_fields.iter().chain(&class.instance_fields) {
+            if !seen.insert(field.reference) {
+                return Err(format!("duplicate field {} in class", field.reference.0));
+            }
+        }
+        let mut seen_methods = std::collections::HashSet::new();
+        for method in class.direct_methods.iter().chain(&class.virtual_methods) {
+            if !seen_methods.insert(method.reference) {
+                return Err(format!("duplicate method {} in class", method.reference.0));
+            }
         }
         for interface in &class.interfaces {
             self.check_type(*interface, "interface")?;
@@ -1041,13 +1063,16 @@ impl Program {
         let Some(code) = &method.code else {
             return Ok(());
         };
+        if method.access_flags & 0x500 != 0 {
+            return Err("abstract/native method has code".to_string());
+        }
         self.validate_code(code, parameters)
     }
 
     pub(crate) fn validate_code(&self, code: &Code, parameters: usize) -> Result<(), String> {
         if code.ins > code.registers {
             return Err(format!(
-                "ins {} exceeds {} registers",
+                "code ins {} exceeds registers {}",
                 code.ins, code.registers
             ));
         }
@@ -1283,6 +1308,170 @@ impl Program {
             if insn.op == Op::Return && insn.aux == ReturnKind::Void as u32 && insn.dst != 0 {
                 return Err(format!("insn {i} void return dst must be 0"));
             }
+            // Central register bounds, wide pairs included: the
+            // one place both frontends are checked, never per
+            // mnemonic. Dst is a register except for the flag
+            // homes (invoke family, filled-new-array) and the
+            // no-register ops.
+            let check_reg = |reg: u16, wide: bool, what: &str| -> Result<(), String> {
+                let need = u32::from(reg) + u32::from(wide);
+                if need >= u32::from(code.registers) {
+                    return Err(if wide {
+                        format!(
+                            "insn {i} register v{reg} wide pair exceeds registers {}",
+                            code.registers
+                        )
+                    } else {
+                        format!(
+                            "insn {i} {what} register v{reg} exceeds registers {}",
+                            code.registers
+                        )
+                    });
+                }
+                Ok(())
+            };
+            let sub = insn.subop();
+            let dst_wide = match insn.op {
+                Op::Move | Op::MoveResult => insn.aux == Width::Wide as u32,
+                Op::Return => insn.aux == ReturnKind::Wide as u32,
+                Op::Const => wide_const,
+                Op::Binary => (11..=21).contains(&sub) || (27..=31).contains(&sub),
+                Op::Unary => matches!(sub, 2 | 3 | 5 | 6 | 8 | 11 | 13 | 16),
+                Op::ArrayGet | Op::ArrayPut | Op::InstanceGet | Op::InstancePut
+                | Op::StaticGet | Op::StaticPut => sub == 1,
+                _ => false,
+            };
+            if !matches!(
+                insn.op,
+                Op::Nop
+                    | Op::Goto
+                    | Op::Invoke
+                    | Op::InvokeCustom
+                    | Op::InvokePolymorphic
+                    | Op::FilledNewArray
+            ) && !(insn.op == Op::Return && insn.aux == ReturnKind::Void as u32)
+            {
+                check_reg(insn.dst, dst_wide, "dst")?;
+            }
+            if insn.operand == Operand::Reg {
+                let src_wide = match insn.op {
+                    Op::Move => insn.aux == Width::Wide as u32,
+                    Op::Binary => dst_wide,
+                    Op::Unary => matches!(sub, 2 | 3 | 5 | 9 | 10 | 11 | 15 | 16 | 17),
+                    Op::Compare => matches!(sub, 0 | 3 | 4),
+                    _ => false,
+                };
+                let src = u16::try_from(insn.src)
+                    .map_err(|_| format!("insn {i} source register {} exceeds u16", insn.src))?;
+                check_reg(src, src_wide, "src")?;
+            }
+            if matches!(aux_kind, AuxKind::SecondReg | AuxKind::SubOpReg)
+                && !(insn.op == Op::Branch && sub >= 6)
+            {
+                let aux_wide = match insn.op {
+                    Op::Binary => dst_wide,
+                    Op::Compare => matches!(sub, 0 | 3 | 4),
+                    _ => false,
+                };
+                check_reg(insn.aux_reg(), aux_wide, "aux")?;
+            }
+            // Reference indexes ride a u16 dex index word, except
+            // const-string which has the jumbo form.
+            if matches!(
+                insn.operand,
+                Operand::TypeRef
+                    | Operand::FieldRef
+                    | Operand::MethodRef
+                    | Operand::ProtoRef
+                    | Operand::CallSiteRef
+                    | Operand::MethodHandleRef
+            ) && insn.src > u32::from(u16::MAX)
+            {
+                return Err(format!(
+                    "insn {i} reference index {} exceeds u16 encoding",
+                    insn.src
+                ));
+            }
+            // Register lists: bounds, range consecutiveness, and
+            // invoke word count against the proto, centrally.
+            let list = match aux_kind {
+                AuxKind::Invoke | AuxKind::RegisterList => {
+                    code.register_lists.get(insn.aux as usize)
+                }
+                AuxKind::InvokePolymorphic => match code.payloads.get(insn.aux as usize) {
+                    Some(Payload::InvokePolymorphic { registers, .. }) => {
+                        code.register_lists.get(*registers as usize)
+                    }
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let Some(list) = list {
+                for reg in list.iter() {
+                    check_reg(*reg, false, "list")?;
+                }
+                if insn.is_range()
+                    && list.windows(2).any(|pair| pair[1] != pair[0].saturating_add(1))
+                {
+                    return Err(format!(
+                        "insn {i} range register list is not consecutive"
+                    ));
+                }
+                if insn.is_range() && list.len() > u8::MAX as usize {
+                    return Err(format!(
+                        "insn {i} range register count {} exceeds 255",
+                        list.len()
+                    ));
+                }
+                let proto_words = |proto: ProtoId| -> usize {
+                    self.protos[proto.index()]
+                        .parameters
+                        .iter()
+                        .map(|param| {
+                            let descriptor =
+                                &self.strings[self.types[param.index()].index()];
+                            if matches!(descriptor.as_ref(), "J" | "D") {
+                                2
+                            } else {
+                                1
+                            }
+                        })
+                        .sum()
+                };
+                let want = match insn.op {
+                    Op::Invoke => {
+                        let method = &self.methods[insn.src as usize];
+                        proto_words(method.proto)
+                            + usize::from(insn.invoke_kind() != Some(InvokeKind::Static))
+                    }
+                    Op::InvokePolymorphic => match code.payloads.get(insn.aux as usize) {
+                        Some(Payload::InvokePolymorphic { proto, .. }) => {
+                            proto_words(*proto) + 1
+                        }
+                        _ => 0,
+                    },
+                    Op::InvokeCustom => {
+                        proto_words(self.call_sites[insn.src as usize].proto)
+                    }
+                    Op::FilledNewArray => {
+                        let descriptor = &self.strings[self.types[insn.src as usize].index()];
+                        if matches!(descriptor.as_ref(), "[J" | "[D") && list.len() % 2 != 0 {
+                            return Err(format!(
+                                "insn {i} filled-new-array register list {} words for wide element",
+                                list.len()
+                            ));
+                        }
+                        list.len()
+                    }
+                    _ => list.len(),
+                };
+                if list.len() != want {
+                    return Err(format!(
+                        "insn {i} invoke register list {} words for proto {want} words",
+                        list.len()
+                    ));
+                }
+            }
         }
         for payload in code.payloads.iter() {
             let targets = match payload {
@@ -1332,6 +1521,18 @@ impl Program {
             }
         }
         for local in &code.debug.locals {
+            let wide = local.ty.is_some_and(|ty| {
+                matches!(
+                    self.strings[self.types[ty.index()].index()].as_ref(),
+                    "J" | "D"
+                )
+            });
+            if u32::from(local.register) + u32::from(wide) >= u32::from(code.registers) {
+                return Err(format!(
+                    "local register v{} exceeds registers {}",
+                    local.register, code.registers
+                ));
+            }
             if local.start.index() > local.end.index() || local.end.index() > count {
                 return Err(format!(
                     "local range {}..{} out of range",

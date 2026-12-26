@@ -2,7 +2,7 @@
 //! families below lower exactly; anything else fails visibly by
 //! name instead of guessing. No writer, no printer.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::parser::{
@@ -292,7 +292,12 @@ fn split_signature(signature: &str) -> Result<(Vec<&str>, &str), String> {
         params.push(ty);
         rest = tail;
     }
-    Ok((params, &signature[close + 1..]))
+    let ret = &signature[close + 1..];
+    let (ret, tail) = take_type(ret)?;
+    if !tail.is_empty() || params.contains(&"V") {
+        return Err(format!("bad signature '{signature}'"));
+    }
+    Ok((params, ret))
 }
 
 fn take_type(text: &str) -> Result<(&str, &str), String> {
@@ -421,15 +426,31 @@ struct Lower<'a> {
 
 impl Lower<'_> {
     fn reg(&self, text: &str) -> Result<u16, String> {
-        let (kind, number) = text.split_at(1);
+        let (kind, number) = text
+            .split_at_checked(1)
+            .ok_or_else(|| format!("bad register '{text}'"))?;
         let number: u16 = number
             .parse()
             .map_err(|_| format!("bad register '{text}'"))?;
         match kind {
-            "v" => Ok(number),
-            "p" => Ok(self.registers - self.ins + number),
+            "v" if number < self.registers => Ok(number),
+            "p" if number < self.ins => Ok(self.registers - self.ins + number),
+            "v" | "p" => Err(format!(
+                "register {text} is outside .registers {} (.locals/ins {})",
+                self.registers, self.ins
+            )),
             _ => Err(format!("bad register '{text}'")),
         }
+    }
+
+    fn reg_max(&self, text: &str, max: u16, mnemonic: &str) -> Result<u16, String> {
+        let reg = self.reg(text)?;
+        if reg > max {
+            return Err(format!(
+                "{mnemonic} register {text} ({reg}) exceeds encoding limit {max}, use the wide form"
+            ));
+        }
+        Ok(reg)
     }
 
     fn reg_list(&mut self, operands: &[String]) -> Result<(u32, bool), String> {
@@ -461,6 +482,9 @@ impl Lower<'_> {
                 if let Some((first, last)) = part.split_once("..") {
                     range = true;
                     let (first, last) = (self.reg(first.trim())?, self.reg(last.trim())?);
+                    if last < first {
+                        return Err(format!("register range in '{joined}' runs backwards"));
+                    }
                     if regs.is_empty() && span.is_none() && range_from.is_none() {
                         span = Some((first, last));
                     } else {
@@ -469,6 +493,9 @@ impl Lower<'_> {
                     }
                 } else if let Some(first) = range_from.take() {
                     let last = self.reg(part)?;
+                    if last < first {
+                        return Err(format!("register range in '{joined}' runs backwards"));
+                    }
                     if regs.is_empty() && span.is_none() {
                         span = Some((first, last));
                     } else {
@@ -483,6 +510,9 @@ impl Lower<'_> {
         }
         if range_from.is_some() {
             return Err(format!("bad register list '{joined}'"));
+        }
+        if regs.len() > u16::MAX as usize {
+            return Err(format!("register list '{joined}' is too long"));
         }
         let count = match span {
             Some((first, last)) if last >= first => (last - first + 1) as usize,
@@ -557,6 +587,29 @@ impl Lower<'_> {
 
     fn insn(&mut self, mnemonic: &str, ops: &[String]) -> Result<Insn, String> {
         let bad = |want: &str| format!("{mnemonic} expects {want}, got {ops:?}");
+        // One central operand-count table for the fixed-shape
+        // families below, so a short operand list fails by name
+        // instead of panicking on an index. Families above the
+        // final match check their own counts beside their tables.
+        let want = match mnemonic {
+            "nop" | "return-void" => Some(0),
+            "move-result" | "move-result-wide" | "move-result-object" | "move-exception"
+            | "return" | "return-wide" | "return-object" | "throw" | "monitor-enter"
+            | "monitor-exit" | "goto" | "goto/16" | "goto/32" => Some(1),
+            "move" | "move/from16" | "move/16" | "move-wide" | "move-wide/from16"
+            | "move-wide/16" | "move-object" | "move-object/from16" | "move-object/16"
+            | "const/4" | "const/16" | "const" | "const/high16" | "const-wide/16"
+            | "const-wide/32" | "const-wide" | "const-wide/high16" | "const-string"
+            | "const-string/jumbo" | "const-class" | "new-instance" | "check-cast"
+            | "array-length" => Some(2),
+            "instance-of" | "new-array" => Some(3),
+            _ => None,
+        };
+        if let Some(want) = want
+            && ops.len() != want
+        {
+            return Err(bad(&format!("{want} operands")));
+        }
         let make = |op: Op, dst: u16, src: u32, aux: u32| Insn {
             op,
             operand: operand_spec(op).0,
@@ -588,11 +641,12 @@ impl Lower<'_> {
                 }
                 let field = self.builder.field(ops.last().unwrap())?;
                 let aux = if instance {
-                    subop | (self.reg(&ops[1])? as u32) << 16
+                    subop | (self.reg_max(&ops[1], 15, mnemonic)? as u32) << 16
                 } else {
                     subop
                 };
-                return Ok(make(op, self.reg(&ops[0])?, field.0, aux));
+                let dst = self.reg_max(&ops[0], if instance { 15 } else { 255 }, mnemonic)?;
+                return Ok(make(op, dst, field.0, aux));
             }
         }
         for (name, kind) in [
@@ -699,10 +753,19 @@ impl Lower<'_> {
             if ops.len() != 3 {
                 return Err(bad("destination, source, literal"));
             }
+            let literal = parse_int(&ops[2])?;
+            let fits = if subop < 8 {
+                i16::try_from(literal).is_ok()
+            } else {
+                i8::try_from(literal).is_ok()
+            };
+            if !fits {
+                return Err(format!("{mnemonic} literal {literal} does not fit its encoding"));
+            }
             return Ok(make(
                 Op::BinaryLit,
                 self.reg(&ops[0])?,
-                parse_int(&ops[2])? as i32 as u32,
+                literal as i32 as u32,
                 subop as u32 | (self.reg(&ops[1])? as u32) << 16,
             ));
         }
@@ -760,35 +823,62 @@ impl Lower<'_> {
                 | if zero {
                     0
                 } else {
-                    (self.reg(&ops[1])? as u32) << 16
+                    (self.reg_max(&ops[1], 15, mnemonic)? as u32) << 16
                 };
             return Ok(make(
                 Op::Branch,
-                self.reg(&ops[0])?,
+                self.reg_max(&ops[0], 15, mnemonic)?,
                 self.label(ops.last().unwrap())?,
                 aux,
             ));
         }
         match mnemonic {
             "nop" => Ok(make(Op::Nop, 0, 0, 0)),
-            "move" | "move/from16" | "move/16" => Ok(make(
-                Op::Move,
-                self.reg(&ops[0])?,
-                self.reg(&ops[1])? as u32,
-                Width::Single as u32,
-            )),
-            "move-wide" | "move-wide/from16" | "move-wide/16" => Ok(make(
-                Op::Move,
-                self.reg(&ops[0])?,
-                self.reg(&ops[1])? as u32,
-                Width::Wide as u32,
-            )),
-            "move-object" | "move-object/from16" | "move-object/16" => Ok(make(
-                Op::Move,
-                self.reg(&ops[0])?,
-                self.reg(&ops[1])? as u32,
-                Width::Object as u32,
-            )),
+            "move" | "move/from16" | "move/16" => {
+                let (dst_max, src_max) = if mnemonic.ends_with("/16") {
+                    (u16::MAX, u16::MAX)
+                } else if mnemonic.ends_with("/from16") {
+                    (255, u16::MAX)
+                } else {
+                    (15, 15)
+                };
+                Ok(make(
+                    Op::Move,
+                    self.reg_max(&ops[0], dst_max, mnemonic)?,
+                    self.reg_max(&ops[1], src_max, mnemonic)? as u32,
+                    Width::Single as u32,
+                ))
+            }
+            "move-wide" | "move-wide/from16" | "move-wide/16" => {
+                let (dst_max, src_max) = if mnemonic.ends_with("/16") {
+                    (u16::MAX, u16::MAX)
+                } else if mnemonic.ends_with("/from16") {
+                    (255, u16::MAX)
+                } else {
+                    (15, 15)
+                };
+                Ok(make(
+                    Op::Move,
+                    self.reg_max(&ops[0], dst_max, mnemonic)?,
+                    self.reg_max(&ops[1], src_max, mnemonic)? as u32,
+                    Width::Wide as u32,
+                ))
+            }
+            "move-object" | "move-object/from16" | "move-object/16" => {
+                let (dst_max, src_max) = if mnemonic.ends_with("/16") {
+                    (u16::MAX, u16::MAX)
+                } else if mnemonic.ends_with("/from16") {
+                    (255, u16::MAX)
+                } else {
+                    (15, 15)
+                };
+                Ok(make(
+                    Op::Move,
+                    self.reg_max(&ops[0], dst_max, mnemonic)?,
+                    self.reg_max(&ops[1], src_max, mnemonic)? as u32,
+                    Width::Object as u32,
+                ))
+            }
             "move-result" | "move-result-wide" | "move-result-object" | "move-exception" => {
                 let width = match mnemonic {
                     "move-result-wide" => Width::Wide,
@@ -800,7 +890,7 @@ impl Lower<'_> {
                 } else {
                     Op::MoveResult
                 };
-                Ok(make(op, self.reg(&ops[0])?, 0, width as u32))
+                Ok(make(op, self.reg_max(&ops[0], 255, mnemonic)?, 0, width as u32))
             }
             "return-void" => Ok(make(Op::Return, 0, 0, ReturnKind::Void as u32)),
             "return" | "return-wide" | "return-object" => {
@@ -809,10 +899,20 @@ impl Lower<'_> {
                     "return-object" => ReturnKind::Object,
                     _ => ReturnKind::Single,
                 };
-                Ok(make(Op::Return, self.reg(&ops[0])?, 0, kind as u32))
+                Ok(make(Op::Return, self.reg_max(&ops[0], 255, mnemonic)?, 0, kind as u32))
             }
             "const/4" | "const/16" | "const" | "const/high16" => {
                 let value: i64 = parse_int(&ops[1])?;
+                let fits = match mnemonic {
+                    "const/4" => (-8..8).contains(&value),
+                    "const/16" => i16::try_from(value).is_ok(),
+                    _ => i32::try_from(value).is_ok(),
+                };
+                if !fits {
+                    return Err(format!(
+                        "{mnemonic} value {value} does not fit its encoding"
+                    ));
+                }
                 let value = if mnemonic == "const/high16" {
                     value & 0xffff_0000
                 } else {
@@ -820,13 +920,23 @@ impl Lower<'_> {
                 };
                 Ok(make(
                     Op::Const,
-                    self.reg(&ops[0])?,
+                    self.reg_max(&ops[0], 255, mnemonic)?,
                     value as i32 as u32,
                     ConstKind::I32 as u32,
                 ))
             }
             "const-wide/16" | "const-wide/32" | "const-wide" | "const-wide/high16" => {
                 let value: i64 = parse_int(&ops[1])?;
+                let fits = match mnemonic {
+                    "const-wide/16" => i16::try_from(value).is_ok(),
+                    "const-wide/32" => i32::try_from(value).is_ok(),
+                    _ => true,
+                };
+                if !fits {
+                    return Err(format!(
+                        "{mnemonic} value {value} does not fit its encoding"
+                    ));
+                }
                 let value = if mnemonic == "const-wide/high16" {
                     value & !0xffff_ffff_ffff
                 } else {
@@ -837,14 +947,14 @@ impl Lower<'_> {
                 Ok(Insn {
                     op: Op::Const,
                     operand: Operand::Lit64,
-                    dst: self.reg(&ops[0])?,
+                    dst: self.reg_max(&ops[0], 255, mnemonic)?,
                     src: 0,
                     aux: index,
                 })
             }
             "const-string" | "const-string/jumbo" => {
                 let id = self.builder.string(&unescape(&ops[1])?);
-                Ok(make(Op::ConstString, self.reg(&ops[0])?, id.0, 0))
+                Ok(make(Op::ConstString, self.reg_max(&ops[0], 255, mnemonic)?, id.0, 0))
             }
             "const-class" | "new-instance" => {
                 let op = if mnemonic == "const-class" {
@@ -853,27 +963,27 @@ impl Lower<'_> {
                     Op::NewInstance
                 };
                 let ty = self.builder.ty(&ops[1]);
-                Ok(make(op, self.reg(&ops[0])?, ty.0, 0))
+                Ok(make(op, self.reg_max(&ops[0], 255, mnemonic)?, ty.0, 0))
             }
             "const-method-handle" => {
                 if ops.len() != 2 {
                     return Err(bad("destination, method-handle"));
                 }
                 let handle = self.builder.handle(&ops[1])?;
-                Ok(make(Op::ConstMethodHandle, self.reg(&ops[0])?, handle.0, 0))
+                Ok(make(Op::ConstMethodHandle, self.reg_max(&ops[0], 255, mnemonic)?, handle.0, 0))
             }
             "const-method-type" => {
                 if ops.len() != 2 {
                     return Err(bad("destination, signature"));
                 }
                 let proto = self.builder.proto(&ops[1])?;
-                Ok(make(Op::ConstMethodType, self.reg(&ops[0])?, proto.0, 0))
+                Ok(make(Op::ConstMethodType, self.reg_max(&ops[0], 255, mnemonic)?, proto.0, 0))
             }
             "check-cast" => {
                 let ty = self.builder.ty(&ops[1]);
                 Ok(make(
                     Op::CheckCast,
-                    self.reg(&ops[0])?,
+                    self.reg_max(&ops[0], 255, mnemonic)?,
                     ty.0,
                     Width::Object as u32,
                 ))
@@ -882,24 +992,24 @@ impl Lower<'_> {
                 let ty = self.builder.ty(&ops[2]);
                 Ok(make(
                     Op::InstanceOf,
-                    self.reg(&ops[0])?,
+                    self.reg_max(&ops[0], 15, mnemonic)?,
                     ty.0,
-                    self.reg(&ops[1])? as u32,
+                    self.reg_max(&ops[1], 15, mnemonic)? as u32,
                 ))
             }
             "array-length" => Ok(make(
                 Op::ArrayLength,
-                self.reg(&ops[0])?,
-                self.reg(&ops[1])? as u32,
+                self.reg_max(&ops[0], 15, mnemonic)?,
+                self.reg_max(&ops[1], 15, mnemonic)? as u32,
                 0,
             )),
             "new-array" => {
                 let ty = self.builder.ty(&ops[2]);
                 Ok(make(
                     Op::NewArray,
-                    self.reg(&ops[0])?,
+                    self.reg_max(&ops[0], 15, mnemonic)?,
                     ty.0,
-                    self.reg(&ops[1])? as u32,
+                    self.reg_max(&ops[1], 15, mnemonic)? as u32,
                 ))
             }
             "throw" | "monitor-enter" | "monitor-exit" => {
@@ -908,7 +1018,7 @@ impl Lower<'_> {
                     "monitor-enter" => (Op::Monitor, 0),
                     _ => (Op::Monitor, 1),
                 };
-                Ok(make(op, 0, self.reg(&ops[0])? as u32, aux))
+                Ok(make(op, 0, self.reg_max(&ops[0], 255, mnemonic)? as u32, aux))
             }
             "goto" | "goto/16" | "goto/32" => {
                 Ok(make(Op::Goto, 0, self.label(&ops[0])?, 0))
@@ -977,6 +1087,13 @@ fn lower_debug(builder: &mut Builder, method: &AstMethod, registers: u16, ins: u
     if !has_code && has_debug {
         return Err(format!("method {} has debug info but no code to attach it to", method.signature));
     }
+    let mut parameter_names: Vec<Option<StringId>> = vec![None; slots.iter().filter(|(_, _, index)| index.is_some()).count()];
+    for param in &method.params {
+        let (_, _, index) = param_slot(param, ins, slots)?;
+        if let (Some(index), Some(name)) = (index, &param.name) {
+            parameter_names[index] = debug_string(builder, Some(name), param.line)?;
+        }
+    }
     Ok(DebugInfo {
         lines: method.debug_lines.iter().map(|(index, line)| (InsnId(*index as u32), *line)).collect(),
         locals: locals.into_boxed_slice(),
@@ -1017,16 +1134,36 @@ fn lower_method(
     let reference = builder.method(&reference)?;
     let (params, _) = split_signature(&method.signature[open..])?;
     let flags = access_flags(&method.access)?;
-    let param_words: u16 = params
+    let param_words: u32 = params
         .iter()
         .map(|p| if matches!(*p, "J" | "D") { 2 } else { 1 })
         .sum();
-    let ins = param_words + u16::from(flags & 0x8 == 0);
+    let ins = u16::try_from(param_words + u32::from(flags & 0x8 == 0))
+        .map_err(|_| format!("method {} has too many parameter words", method.signature))?;
     let registers = match (method.registers, method.locals) {
         (Some(registers), _) => registers,
-        (None, Some(locals)) => locals + ins,
+        (None, Some(locals)) => locals.checked_add(ins).ok_or_else(|| {
+            format!("method {} .locals {locals} plus ins {ins} overflows", method.signature)
+        })?,
         (None, None) => ins,
     };
+    let mut seen_labels = HashSet::new();
+    for (name, _) in &method.labels {
+        if !seen_labels.insert(name) {
+            return Err(format!(
+                "duplicate label ':{name}' in method {}",
+                method.signature
+            ));
+        }
+    }
+    if flags & 0x500 != 0 && !method.insns.is_empty() {
+        return Err(format!(
+            "{} method {} has a body of {} instructions",
+            if flags & 0x400 != 0 { "abstract" } else { "native" },
+            method.signature,
+            method.insns.len()
+        ));
+    }
     if registers < ins {
         return Err(format!(
             "method {} registers {registers} is below ins {ins}",
@@ -1151,6 +1288,15 @@ fn lower_method(
 }
 
 fn lower_class(builder: &mut Builder, class: &AstClass) -> Result<Class, String> {
+    if class.superclass.is_none() && class.name != "Ljava/lang/Object;" {
+        return Err(format!("class {} is missing .super", class.name));
+    }
+    let mut seen_interfaces = HashSet::new();
+    for interface in &class.interfaces {
+        if !seen_interfaces.insert(interface) {
+            return Err(format!("duplicate interface {interface} in class {}", class.name));
+        }
+    }
     let ty = builder.ty(&class.name);
     let superclass = class.superclass.as_deref().map(|s| builder.ty(s));
     let interfaces: Vec<TypeId> = class.interfaces.iter().map(|i| builder.ty(i)).collect();
@@ -1168,6 +1314,7 @@ fn lower_class(builder: &mut Builder, class: &AstClass) -> Result<Class, String>
     }
     let mut static_fields = Vec::new();
     let mut instance_fields = Vec::new();
+    let mut seen_fields = HashSet::new();
     for (index, field) in class.fields.iter().enumerate() {
         let (signature, access): (&str, &[String]) =
             match field.iter().position(|word| word == "=") {
@@ -1179,6 +1326,9 @@ fn lower_class(builder: &mut Builder, class: &AstClass) -> Result<Class, String>
                     (signature, access)
                 }
             };
+        if !seen_fields.insert(signature.to_string()) {
+            return Err(format!("duplicate field {signature} in class {}", class.name));
+        }
         let flags = access_flags(access)?;
         let reference = builder.field(&format!("{}->{signature}", class.name))?;
         let initial_value = class.field_initial_values[index].as_ref().map(|value| builder.ast_value(value)).transpose()?;
@@ -1204,6 +1354,7 @@ fn lower_class(builder: &mut Builder, class: &AstClass) -> Result<Class, String>
             _ => None,
         })
         .unwrap_or_default();
+    let mut seen_methods = HashSet::new();
     for method in &class.methods {
         let name = &method.signature[..method.signature.find('(').unwrap()];
         let lowered = lower_method(
@@ -1962,5 +2113,61 @@ mod tests {
         assert_eq!(program.strings[name.index()].as_ref(), "count");
         assert_eq!(debug.prologue_end, Some(InsnId(0)));
         assert_eq!(debug.epilogue_begin, Some(InsnId(1)));
+    }
+
+    #[test]
+    fn validation_rejects_bad_inputs_by_name() {
+        let wrap = |body: &str| {
+            format!(".class Lx;\n.super Ljava/lang/Object;\n.method public static f()V\n.registers 4\n{body}\n.end method\n")
+        };
+        let cases: Vec<(String, &str)> = vec![
+            (wrap(":x\nnop\n:x\nreturn-void"), "duplicate label ':x'"),
+            (".class Lx;\n.method public static f()V\n.registers 1\nreturn-void\n.end method\n".into(), "missing .super"),
+            (".class Lx;\n.super Ljava/lang/Object;\n.field public a:I\n.field private a:I\n".into(), "duplicate field a:I"),
+            (".class Lx;\n.super Ljava/lang/Object;\n.method public static f()V\n.registers 1\nreturn-void\n.end method\n.method public f()V\n.registers 1\nreturn-void\n.end method\n".into(), "duplicate method f()V"),
+            (".class Lx;\n.super Ljava/lang/Object;\n.method public abstract f()V\n.registers 1\nreturn-void\n.end method\n".into(), "abstract method f()V has a body"),
+            (wrap("const/4 v0, 0x1234\nreturn-void"), "const/4 value 4660 does not fit"),
+            (wrap("const v0, 0x123456789\nreturn-void"), "const value 4886718345 does not fit"),
+            (wrap("add-int/lit8 v0, v0, 0x1234\nreturn-void"), "add-int/lit8 literal 4660 does not fit"),
+            (wrap("move v0\nreturn-void"), "move expects 2 operands"),
+            (wrap("return"), "return expects 1 operands"),
+            (wrap("const v0\nreturn-void"), "const expects 2 operands"),
+            (wrap("goto"), "goto expects 1 operands"),
+            (wrap("check-cast v0\nreturn-void"), "check-cast expects 2 operands"),
+            (wrap("const/4 v7, 0x1\nreturn-void"), "register v7 is outside"),
+            (".class Lx;\n.super Ljava/lang/Object;\n.method public static f(I)V\n.registers 4\nmove v0, p9\nreturn-void\n.end method\n".into(), "register p9 is outside"),
+            (".class Lx;\n.super Ljava/lang/Object;\n.method public static f(J)J\n.registers 2\nmove-wide v1, p0\nreturn-wide v1\n.end method\n".into(), "register v1 wide pair"),
+            (wrap("invoke-static {v0}, Lx;->g(II)V\nreturn-void"), "invoke register list 1 words for proto 2 words"),
+            (wrap("invoke-static/range {v0 .. v2}, Lx;->g(I)V\nreturn-void"), "invoke register list 3 words for proto 1 words"),
+            (wrap("invoke-static {v0}, Lx;->g(J)V\nreturn-void"), "invoke register list 1 words for proto 2 words"),
+            (wrap("filled-new-array {v0}, [J\nreturn-void"), "filled-new-array register list 1 words for wide element"),
+            (wrap("invoke-static/range {v0 .. v1, v3}, Lx;->g(III)V\nreturn-void"), "range register list is not consecutive"),
+        ];
+        for (source, want) in cases {
+            let class = parse(&source).unwrap();
+            let err = lower(&class).unwrap_err();
+            assert!(err.contains(want), "want {want:?} in {err:?} for {source:?}");
+        }
+        // Hostile fixtures wired to the real frontend: every pair
+        // fails cleanly except WidePairOverflow as written, whose
+        // v1 pair (v1, v2) and p0 (= v1) are inside .registers 3.
+        for name in [
+            "BadDescriptor", "DuplicateMethod", "RegisterOverflow", "TryWithoutHandler",
+            "UndefinedLabel", "UnknownOpcode", "UnterminatedString",
+        ] {
+            let source = match name {
+                "BadDescriptor" => include_str!("../../../tests/fixtures/ir/hostile/BadDescriptor.smali"),
+                "DuplicateMethod" => include_str!("../../../tests/fixtures/ir/hostile/DuplicateMethod.smali"),
+                "RegisterOverflow" => include_str!("../../../tests/fixtures/ir/hostile/RegisterOverflow.smali"),
+                "TryWithoutHandler" => include_str!("../../../tests/fixtures/ir/hostile/TryWithoutHandler.smali"),
+                "UndefinedLabel" => include_str!("../../../tests/fixtures/ir/hostile/UndefinedLabel.smali"),
+                "UnknownOpcode" => include_str!("../../../tests/fixtures/ir/hostile/UnknownOpcode.smali"),
+                _ => include_str!("../../../tests/fixtures/ir/hostile/UnterminatedString.smali"),
+            };
+            let result = parse(source).map_err(|e| e.message).and_then(|class| lower(&class));
+            assert!(result.is_err(), "{name} must fail, got {result:?}");
+        }
+        let wide = parse(include_str!("../../../tests/fixtures/ir/hostile/WidePairOverflow.smali")).unwrap();
+        lower(&wide).unwrap();
     }
 }
