@@ -7,7 +7,8 @@ use std::sync::Arc;
 
 use super::parser::{
     Annotation as AstAnnotation, AnnotationValue as AstValue, Class as AstClass,
-    Method as AstMethod, Payload as AstPayload, PayloadKind as AstPayloadKind,
+    Local as AstLocal, Method as AstMethod, Payload as AstPayload,
+    PayloadKind as AstPayloadKind,
 };
 use crate::ir::*;
 
@@ -907,6 +908,69 @@ fn parse_int(text: &str) -> Result<i64, String> {
     Ok(sign * value)
 }
 
+fn debug_string(builder: &mut Builder, text: Option<&str>, line: u32) -> Result<Option<StringId>, String> {
+    text.map(|text| unescape(text).map(|value| builder.string(&value)).map_err(|e| format!("line {line}: {e}"))).transpose()
+}
+
+fn debug_register(text: &str, line: u32, registers: u16, ins: u16, slots: &[(u16, &str)]) -> Result<u16, String> {
+    let number: u16 = text[1..].parse().map_err(|_| format!("line {line}: bad .local register '{text}'"))?;
+    match &text[..1] {
+        "v" if number < registers => Ok(number),
+        "v" => Err(format!("line {line}: .local {text} is out of range ({registers} registers)")),
+        "p" if slots.iter().any(|(slot, _)| *slot == number) => Ok(registers - ins + number),
+        "p" => Err(format!("line {line}: .local {text} does not name a parameter register")),
+        _ => Err(format!("line {line}: bad .local register '{text}'")),
+    }
+}
+
+fn lower_debug(builder: &mut Builder, method: &AstMethod, registers: u16, ins: u16, slots: &[(u16, &str)], has_code: bool) -> Result<DebugInfo, String> {
+    let mut locals = Vec::new();
+    for param in &method.params {
+        let number: u16 = param.register[1..].parse().map_err(|_| format!("bad .param register '{}'", param.register))?;
+        let Some((_, ty)) = slots.iter().find(|(slot, _)| *slot == number) else {
+            return Err(format!("line {}: .param {} does not name a parameter register", param.line, param.register));
+        };
+        if let Some(name) = &param.name {
+            locals.push(Local {
+                name: debug_string(builder, Some(name), param.line)?,
+                ty: Some(builder.ty(ty)),
+                signature: None,
+                start: InsnId(0),
+                end: InsnId(method.insns.len() as u32),
+                register: registers - ins + number,
+            });
+        }
+    }
+    for local in &method.debug_locals {
+        locals.push(lower_local(builder, local, registers, ins, slots)?);
+    }
+    let has_debug = !method.debug_lines.is_empty() || !locals.is_empty() || method.debug_prologue.is_some() || method.debug_epilogue.is_some();
+    if !has_code && has_debug {
+        return Err(format!("method {} has debug info but no code to attach it to", method.signature));
+    }
+    Ok(DebugInfo {
+        lines: method.debug_lines.iter().map(|(index, line)| (InsnId(*index as u32), *line)).collect(),
+        locals: locals.into_boxed_slice(),
+        prologue: method.debug_prologue.map(|index| InsnId(index as u32)),
+        epilogue: method.debug_epilogue.map(|index| InsnId(index as u32)),
+    })
+}
+
+fn lower_local(builder: &mut Builder, local: &AstLocal, registers: u16, ins: u16, slots: &[(u16, &str)]) -> Result<Local, String> {
+    let register = debug_register(&local.register, local.line, registers, ins, slots)?;
+    if local.ty.as_deref().is_some_and(|ty| matches!(ty, "J" | "D")) && register + 1 >= registers {
+        return Err(format!("line {}: .local {} wide type {} exceeds {registers} registers", local.line, local.register, local.ty.as_deref().unwrap()));
+    }
+    Ok(Local {
+        name: debug_string(builder, local.name.as_deref(), local.line)?,
+        ty: local.ty.as_deref().map(|ty| builder.ty(ty)),
+        signature: debug_string(builder, local.signature.as_deref(), local.line)?,
+        start: InsnId(local.start as u32),
+        end: InsnId(local.end as u32),
+        register,
+    })
+}
+
 fn lower_method(
     builder: &mut Builder,
     class_name: &str,
@@ -973,35 +1037,7 @@ fn lower_method(
         slots.push((word, param));
         word += if matches!(*param, "J" | "D") { 2 } else { 1 };
     }
-    let mut locals = Vec::new();
-    for param in &method.params {
-        let Some(name) = &param.name else {
-            continue;
-        };
-        let number: u16 = param.register[1..]
-            .parse()
-            .map_err(|_| format!("bad .param register '{}'", param.register))?;
-        let Some((_, ty)) = slots.iter().find(|(slot, _)| *slot == number) else {
-            return Err(format!(
-                "line {}: .param {} does not name a parameter register",
-                param.line, param.register
-            ));
-        };
-        locals.push(Local {
-            name: Some(builder.string(&unescape(name)?)),
-            ty: Some(builder.ty(ty)),
-            signature: None,
-            start: InsnId(0),
-            end: InsnId(method.insns.len() as u32),
-            register: registers - ins + number,
-        });
-    }
-    let debug = DebugInfo {
-        lines: Box::new([]),
-        locals: locals.into_boxed_slice(),
-        prologue: None,
-        epilogue: None,
-    };
+    let debug = lower_debug(builder, method, registers, ins, &slots, flags & 0x500 == 0)?;
     let code = if flags & 0x500 != 0 {
         None
     } else {
@@ -1625,6 +1661,33 @@ mod tests {
         assert_eq!(program.protos.len(), 3);
         assert_eq!(program.fields.len(), 1);
         assert_eq!(program.methods.len(), 4);
+    fn debug_lines_locals_and_markers_lower_and_merge_params() {
+        let class = parse_all(".class Lx;\n.super Ljava/lang/Object;\n.method public f(JI)V\n.registers 5\n.param p0, \"this\"\n.param p1, \"wide\"\n.param p3, \"count\"\n.prologue\n.line 10\n.local v0, \"tmp\\n\":I, \"sig\\t\"\nnop\n.line 11\n.end local v0\nnop\n.restart local v0\n.local p3, \"again\":I\nnop\n.end local v0\n.end local p3\n.epilogue\nreturn-void\n.line 12\n.end method\n").unwrap();
+        let program = lower(&class).unwrap();
+        let code = program.classes[0].virtual_methods[0].code.as_ref().unwrap();
+        assert_eq!(&*code.debug.lines, [(InsnId(0), 10), (InsnId(1), 11), (InsnId(4), 12)]);
+        assert_eq!((code.debug.prologue, code.debug.epilogue), (Some(InsnId(0)), Some(InsnId(3))));
+        let locals = &code.debug.locals;
+        assert_eq!(locals.len(), 6);
+        let names: Vec<_> = locals.iter().map(|local| program.strings[local.name.unwrap().index()].as_ref()).collect();
+        assert_eq!(names, ["this", "wide", "count", "tmp\n", "tmp\n", "again"]);
+        assert_eq!(locals.iter().map(|local| local.register).collect::<Vec<_>>(), [1, 2, 4, 0, 0, 4]);
+        assert_eq!((locals[3].start, locals[3].end, locals[4].start, locals[4].end, locals[5].start, locals[5].end), (InsnId(0), InsnId(1), InsnId(2), InsnId(3), InsnId(2), InsnId(3)));
+        assert_eq!(program.strings[locals[3].signature.unwrap().index()].as_ref(), "sig\t");
+        assert_eq!(program.strings[program.types[locals[1].ty.unwrap().index()].index()].as_ref(), "J");
+        for (source, error) in [
+            (".class Lx;\n.method public static f()V\n.registers 1\n.local v9, \"x\":I\nnop\n.end local v9\nreturn-void\n.end method\n", "Lx;: line 4: .local v9 is out of range (1 registers)"),
+            (".class Lx;\n.method public f(J)V\n.registers 3\n.local p2, \"x\":I\nnop\n.end local p2\nreturn-void\n.end method\n", "Lx;: line 4: .local p2 does not name a parameter register"),
+            (".class Lx;\n.method public static f(I)V\n.registers 2\n.param p9\nreturn-void\n.end method\n", "Lx;: line 4: .param p9 does not name a parameter register"),
+            (".class Lx;\n.method public abstract f()V\n.line 10\n.end method\n", "Lx;: method f()V has debug info but no code to attach it to"),
+            (".class Lx;\n.method public static f()V\n.registers 1\n.local v0, \"x\":J\nnop\n.end local v0\nreturn-void\n.end method\n", "Lx;: line 4: .local v0 wide type J exceeds 1 registers"),
+        ] {
+            let class = parse_all(source).unwrap();
+            assert_eq!(lower(&class).unwrap_err(), error, "{source}");
+        }
+    }
+
+    #[test]
     fn multiple_classes_share_one_builder_and_tables() {
         let classes = parse_all(".class public La;\n.super Ljava/lang/Object;\n.method public static main()V\n.registers 2\nsget v0, Lb;->count:I\ninvoke-static {}, Lb;->make()I\nmove-result v0\nconst-string v1, \"shared\"\nreturn-void\n.end method\n.class public Lb;\n.super Ljava/lang/Object;\n.field public static count:I\n.method public static make()I\n.registers 1\nconst/4 v0, 0x7\nreturn v0\n.end method\n.method public static text()Ljava/lang/String;\n.registers 1\nconst-string v0, \"shared\"\nreturn-object v0\n.end method\n").unwrap();
         let program = lower(&classes).unwrap();
