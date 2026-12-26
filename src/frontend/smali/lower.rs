@@ -207,6 +207,30 @@ fn unescape(text: &str) -> Result<String, String> {
     Ok(out)
 }
 
+/// Sub-operation order is the frozen IR order in `crate::ir`:
+/// dex opcode order within each family, index is the sub-op.
+const UNARY: [&str; 21] = [
+    "neg-int", "not-int", "neg-long", "not-long", "neg-float", "neg-double", "int-to-long",
+    "int-to-float", "int-to-double", "long-to-int", "long-to-float", "long-to-double",
+    "float-to-int", "float-to-long", "float-to-double", "double-to-int", "double-to-long",
+    "double-to-float", "int-to-byte", "int-to-char", "int-to-short",
+];
+
+const BINARY: [&str; 32] = [
+    "add-int", "sub-int", "mul-int", "div-int", "rem-int", "and-int", "or-int", "xor-int",
+    "shl-int", "shr-int", "ushr-int", "add-long", "sub-long", "mul-long", "div-long",
+    "rem-long", "and-long", "or-long", "xor-long", "shl-long", "shr-long", "ushr-long",
+    "add-float", "sub-float", "mul-float", "div-float", "rem-float", "add-double",
+    "sub-double", "mul-double", "div-double", "rem-double",
+];
+
+const BINARY_LIT: [&str; 19] = [
+    "add-int/lit16", "rsub-int", "mul-int/lit16", "div-int/lit16", "rem-int/lit16",
+    "and-int/lit16", "or-int/lit16", "xor-int/lit16", "add-int/lit8", "rsub-int/lit8",
+    "mul-int/lit8", "div-int/lit8", "rem-int/lit8", "and-int/lit8", "or-int/lit8",
+    "xor-int/lit8", "shl-int/lit8", "shr-int/lit8", "ushr-int/lit8",
+];
+
 struct Lower<'a> {
     builder: &'a mut Builder,
     registers: u16,
@@ -326,6 +350,54 @@ impl Lower<'_> {
                 let method = self.builder.method(reference)?;
                 return Ok(make(Op::Invoke, dst, method.0, list_index));
             }
+        }
+        if let Some(subop) = UNARY.iter().position(|name| *name == mnemonic) {
+            if ops.len() != 2 {
+                return Err(bad("destination, source"));
+            }
+            return Ok(make(
+                Op::Unary,
+                self.reg(&ops[0])?,
+                self.reg(&ops[1])? as u32,
+                subop as u32,
+            ));
+        }
+        let (binary, two_addr) = match mnemonic.strip_suffix("/2addr") {
+            Some(base) => (base, true),
+            None => (mnemonic, false),
+        };
+        if let Some(subop) = BINARY.iter().position(|name| *name == binary) {
+            if ops.len() != if two_addr { 2 } else { 3 } {
+                return Err(bad("destination, [source,] source"));
+            }
+            let dst = self.reg(&ops[0])?;
+            let (first, second) = if two_addr {
+                (dst, self.reg(&ops[1])?)
+            } else {
+                (self.reg(&ops[1])?, self.reg(&ops[2])?)
+            };
+            return Ok(make(
+                Op::Binary,
+                dst,
+                first as u32,
+                subop as u32 | (second as u32) << 16,
+            ));
+        }
+        let lit = if mnemonic == "rsub-int/lit16" {
+            "rsub-int"
+        } else {
+            mnemonic
+        };
+        if let Some(subop) = BINARY_LIT.iter().position(|name| *name == lit) {
+            if ops.len() != 3 {
+                return Err(bad("destination, source, literal"));
+            }
+            return Ok(make(
+                Op::BinaryLit,
+                self.reg(&ops[0])?,
+                parse_int(&ops[2])? as i32 as u32,
+                subop as u32 | (self.reg(&ops[1])? as u32) << 16,
+            ));
         }
         let branch = [
             "if-eq", "if-ne", "if-lt", "if-ge", "if-gt", "if-le", "if-eqz", "if-nez", "if-ltz",
@@ -656,6 +728,32 @@ mod tests {
             [Op::StaticGet, Op::ConstString, Op::Invoke, Op::Return]
         );
         assert_eq!(code.register_lists[0].as_ref(), [0, 1]);
+    }
+
+    #[test]
+    fn arithmetic_families_lower() {
+        let class = parse(".class Lx;\n.super Ljava/lang/Object;\n.method public static f(II)I\n.registers 4\nadd-int v0, p0, p1\nmul-long/2addr v0, v1\nadd-double v2, v2, v0\nneg-int v1, v0\nint-to-short v1, v1\nadd-int/lit16 v1, v0, 0x1234\nrsub-int v1, v0, 0x1\nushr-int/lit8 v1, v0, 0x2\nreturn v1\n.end method\n").unwrap();
+        let program = lower(&class).unwrap();
+        let code = program.classes[0].direct_methods[0].code.as_ref().unwrap();
+        let got: Vec<_> = code
+            .insns
+            .iter()
+            .map(|i| (i.op, i.dst, i.src, i.subop(), i.aux_reg()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (Op::Binary, 0, 2, 0, 3),
+                (Op::Binary, 0, 0, 13, 1),
+                (Op::Binary, 2, 2, 27, 0),
+                (Op::Unary, 1, 0, 0, 0),
+                (Op::Unary, 1, 1, 20, 0),
+                (Op::BinaryLit, 1, 0x1234, 0, 0),
+                (Op::BinaryLit, 1, 1, 1, 0),
+                (Op::BinaryLit, 1, 2, 18, 0),
+                (Op::Return, 1, 0, 0, 0),
+            ]
+        );
     }
 
     #[test]
