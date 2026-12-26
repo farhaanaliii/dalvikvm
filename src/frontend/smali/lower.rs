@@ -1206,7 +1206,7 @@ fn lower_class(builder: &mut Builder, class: &AstClass) -> Result<Class, String>
     for method in &class.methods {
         let name = &method.signature[..method.signature.find('(').unwrap()];
         let lowered = lower_method(
-            &mut builder,
+            builder,
             &class.name,
             method,
             defaults.get(name).copied(),
