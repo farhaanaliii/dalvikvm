@@ -32,6 +32,8 @@
 
 use std::sync::Arc;
 
+pub mod dex;
+
 macro_rules! id_type {
     ($name:ident) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -189,7 +191,7 @@ pub const RANGE_BIT: u16 = 1;
 /// lt/ge/gt/le then if-eqz/nez/ltz/gez/gtz/lez (0..12, second
 /// register only below 6); Array and Field normal/wide/object/
 /// boolean/byte/char/short (0..7); Monitor enter/exit (0..2);
-/// Unary neg/not/convert in dex order (0..18); Binary int ops
+/// Unary neg/not/convert in dex order (0..21); Binary int ops
 /// add/sub/mul/div/rem/and/or/xor/shl/shr/ushr, then long, then
 /// float and double add/sub/mul/div/rem (0..32); BinaryLit
 /// lit16 add/rsub/mul/div/rem/and/or/xor then lit8 add/rsub/mul/
@@ -205,7 +207,7 @@ pub fn subop_limit(op: Op) -> Option<u32> {
         | Op::InstancePut
         | Op::StaticGet
         | Op::StaticPut => 7,
-        Op::Unary => 18,
+        Op::Unary => 21,
         Op::Binary => 32,
         Op::BinaryLit => 19,
         _ => return None,

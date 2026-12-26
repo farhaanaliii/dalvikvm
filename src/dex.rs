@@ -1092,6 +1092,12 @@ impl DexFile {
         })
     }
 
+    /// Emit canonical IR beside the current path. The
+    /// interpreter does not read it yet.
+    pub fn to_ir(&self) -> Result<crate::ir::Program, String> {
+        crate::ir::dex::emit(self)
+    }
+
     pub fn get_string(&self, idx: u32) -> Option<&str> {
         self.strings.get(idx as usize).map(|s| s.as_str())
     }
