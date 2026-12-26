@@ -385,10 +385,7 @@ impl RegisterList {
     }
 
     pub fn range(first: u16, count: u16) -> Self {
-        let mut regs = [0; 5];
-        for (index, reg) in regs.iter_mut().enumerate().take((count as usize).min(5)) {
-            *reg = first + index as u16;
-        }
+        let regs = std::array::from_fn(|index| if (index as u16) < count { first + index as u16 } else { 0 });
         Self { regs, count }
     }
 
@@ -429,14 +426,17 @@ pub struct RegisterLists {
 }
 
 impl RegisterLists {
+    fn add(&mut self, list: RegisterList) -> RegisterListId {
+        self.lists.push(list);
+        RegisterListId(self.lists.len() as u32 - 1)
+    }
+
     pub fn push(&mut self, regs: &[u16]) -> Result<RegisterListId, String> {
-        self.lists.push(RegisterList::new(regs)?);
-        Ok(RegisterListId(self.lists.len() as u32 - 1))
+        Ok(self.add(RegisterList::new(regs)?))
     }
 
     pub fn push_range(&mut self, first: u16, count: u16) -> RegisterListId {
-        self.lists.push(RegisterList::range(first, count));
-        RegisterListId(self.lists.len() as u32 - 1)
+        self.add(RegisterList::range(first, count))
     }
 
     pub fn into_boxed_slice(self) -> Box<[RegisterList]> {
@@ -883,34 +883,31 @@ impl Program {
             self.check_string(source, "source file")?;
         }
         for field in &class.static_fields {
-            if field.reference.index() >= self.fields.len() {
-                return Err(format!("field {} out of range", field.reference.0));
-            }
-            if self.fields[field.reference.index()].class != class.ty {
-                return Err(format!(
-                    "field {} class does not match declaring class",
-                    field.reference.0
-                ));
-            }
-            self.validate_annotations(&field.annotations)?;
-            if let Some(value) = &field.initial_value {
-                self.validate_value(value)?;
-            }
+            self.validate_field(field, class.ty, true)?;
         }
         for field in &class.instance_fields {
-            if field.reference.index() >= self.fields.len() {
-                return Err(format!("field {} out of range", field.reference.0));
-            }
-            self.validate_annotations(&field.annotations)?;
-            if field.initial_value.is_some() {
-                return Err("instance field has an initial value".to_string());
-            }
+            self.validate_field(field, class.ty, false)?;
         }
         self.validate_annotations(&class.annotations)?;
         for method in class.direct_methods.iter().chain(&class.virtual_methods) {
             self.validate_method(method, class.ty)?;
         }
         Ok(())
+    }
+
+    fn validate_field(&self, field: &Field, class_ty: TypeId, is_static: bool) -> Result<(), String> {
+        if field.reference.index() >= self.fields.len() {
+            return Err(format!("field {} out of range", field.reference.0));
+        }
+        if is_static && self.fields[field.reference.index()].class != class_ty {
+            return Err(format!("field {} class does not match declaring class", field.reference.0));
+        }
+        self.validate_annotations(&field.annotations)?;
+        match (&field.initial_value, is_static) {
+            (Some(value), true) => self.validate_value(value),
+            (Some(_), false) => Err("instance field has an initial value".to_string()),
+            (None, _) => Ok(()),
+        }
     }
 
     fn validate_annotations(&self, annotations: &[Annotation]) -> Result<(), String> {
