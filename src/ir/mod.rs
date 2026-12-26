@@ -785,6 +785,8 @@ impl Program {
     /// target, payload target, and debug range. A frontend bug
     /// fails here with the exact broken reference instead of
     /// reaching the linker as a silent wrong target.
+    #[cold]
+    #[cfg_attr(target_os = "linux", unsafe(link_section = "dalvikvm_cold"))]
     pub fn validate(&self) -> Result<(), String> {
         check_unique(self.strings.iter().map(|string| &**string), "string")?;
         check_unique(self.types.iter().copied(), "type")?;
@@ -897,6 +899,8 @@ impl Program {
         Ok(())
     }
 
+    #[cold]
+    #[cfg_attr(target_os = "linux", unsafe(link_section = "dalvikvm_cold"))]
     fn validate_class(&self, class: &Class) -> Result<(), String> {
         check_unique(class.interfaces.iter().copied(), "interface")?;
         check_unique(
@@ -1071,6 +1075,8 @@ impl Program {
         Ok(())
     }
 
+    #[cold]
+    #[cfg_attr(target_os = "linux", unsafe(link_section = "dalvikvm_cold"))]
     fn validate_method(&self, method: &Method, class: TypeId) -> Result<(), String> {
         if method.reference.index() >= self.methods.len() {
             return Err(format!("method {} out of range", method.reference.0));

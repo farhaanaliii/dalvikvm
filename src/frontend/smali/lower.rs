@@ -1087,6 +1087,8 @@ fn lower_method(
     })
 }
 
+#[cold]
+#[cfg_attr(target_os = "linux", unsafe(link_section = "dalvikvm_cold"))]
 fn lower_class(builder: &mut Builder, class: &AstClass) -> Result<Class, String> {
     let ty = builder.ty(&class.name);
     let superclass = match class.superclass.as_deref() {
@@ -1183,6 +1185,8 @@ fn lower_class(builder: &mut Builder, class: &AstClass) -> Result<Class, String>
     })
 }
 
+#[cold]
+#[cfg_attr(target_os = "linux", unsafe(link_section = "dalvikvm_cold"))]
 pub fn lower(classes: &[AstClass]) -> Result<Program, String> {
     if classes.is_empty() { return Err("no classes to lower".into()); }
     let mut builder = Builder::default();
