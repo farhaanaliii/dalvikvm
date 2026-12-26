@@ -170,6 +170,12 @@ fn label_name(text: &str, line: u32, what: &str) -> Result<String, ParseError> {
     text.strip_prefix(':').filter(|name| !name.is_empty()).map(str::to_string).ok_or_else(|| err(line, &format!("{what} needs a :label, got '{text}'")))
 }
 
+fn add_label(method: &mut Method, name: String, line: u32) -> Result<(), ParseError> {
+    if method.labels.iter().any(|(label, _)| label == &name) { return Err(err(line, &format!("duplicate label ':{name}' in this method"))); }
+    method.labels.push((name, method.insns.len()));
+    Ok(())
+}
+
 fn parse_catch(head: &str, tokens: &[Token], line: u32) -> Result<PendingHandler, ParseError> {
     let parts = texts(&tokens[1..]);
     let (catch, rest) = if head == ".catch" {
@@ -354,7 +360,6 @@ fn payload_int(text: &str) -> Option<i128> { annotation_int(text) }
 
 fn payload_start(head: &str, tokens: &[Token], line: u32, method: &Method) -> Result<PendingPayload, ParseError> {
     let label = method.labels.last().filter(|(_, index)| *index == method.insns.len()).map(|(name, _)| name.clone()).ok_or_else(|| err(line, &format!("payload {head} needs a preceding :label at the payload")))?;
-    if method.payloads.iter().any(|payload| payload.label == label) { return Err(err(line, &format!("duplicate payload label ':{label}'"))); }
     let parts = texts(&tokens[1..]);
     let kind = match head {
         ".packed-switch" => {
@@ -571,8 +576,9 @@ pub fn parse(source: &str) -> Result<Class, ParseError> {
                     class.methods.push(method.take().unwrap());
                 }
                 ".try_start" | ".try_end" => {
-                    let name = label_name(tokens.get(1).map_or("", |t| t.text.as_str()), line, head)?;
-                    current.labels.push((name, current.insns.len()));
+                    if tokens.len() != 2 { return Err(err(line, &format!("malformed {head}, expected {head} :label, got '{}'", texts(&tokens[1..]).join(" ")))); }
+                    let name = label_name(tokens[1].text.as_str(), line, head)?;
+                    add_label(current, name, line)?;
                 }
                 ".catch" | ".catchall" => pending.push(parse_catch(head, tokens, line)?),
                 ".packed-switch" | ".sparse-switch" | ".array-data" => payload = Some(payload_start(head, tokens, line, current)?),
@@ -626,7 +632,8 @@ pub fn parse(source: &str) -> Result<Class, ParseError> {
                     if head == ".registers" { current.registers = Some(value); } else { current.locals = Some(value); }
                 }
                 _ if head.starts_with(':') => {
-                    current.labels.push((head[1..].into(), current.insns.len()))
+                    if tokens.len() != 1 || head.len() == 1 { return Err(err(line, &format!("malformed label, expected :label with no arguments, got '{}'", texts(tokens).join(" ")))); }
+                    add_label(current, head[1..].into(), line)?;
                 }
                 _ if head.starts_with('.') => {
                     return Err(err(line, &format!("unsupported directive {head} in method")));
@@ -993,6 +1000,22 @@ mod tests {
         assert_eq!(reverse.message, ".registers conflicts with .locals in this method, use only one register count directive");
         let malformed = parse(".class Lx;\n.method public static f()V\n.locals one two\nreturn-void\n.end method\n").unwrap_err();
         assert_eq!(malformed.message, "malformed .locals, expected .locals <count>, got 'one two'");
+    }
+
+    #[test]
+    fn duplicate_labels_fail_at_the_second_definition() {
+        let duplicate = parse(".class Lx;\n.method public static f()V\n.registers 1\n:done\nnop\n:done\nreturn-void\n.end method\n").unwrap_err();
+        assert_eq!((duplicate.line, duplicate.message.as_str()), (6, "duplicate label ':done' in this method"));
+        let alias = parse(".class Lx;\n.method public static f()V\n.registers 1\n:try\nnop\n.try_end :try\nreturn-void\n.end method\n").unwrap_err();
+        assert_eq!(alias.message, "duplicate label ':try' in this method");
+        let payload = parse(".class Lx;\n.method public static f()V\n.registers 1\nreturn-void\n:data\nnop\n:data\n.array-data 1\n0x1\n.end array-data\n.end method\n").unwrap_err();
+        assert_eq!(payload.message, "duplicate label ':data' in this method");
+        let malformed = parse(".class Lx;\n.method public static f()V\n.registers 1\n:done extra\nreturn-void\n.end method\n").unwrap_err();
+        assert_eq!(malformed.message, "malformed label, expected :label with no arguments, got ':done extra'");
+        let valid = parse(".class Lx;\n.method public static f(I)V\n.registers 2\n.try_start :try\npacked-switch p0, :data\n.try_end :end\nreturn-void\n:handler\nmove-exception v0\nreturn-void\n:case\nreturn-void\n:data\n.packed-switch 0x0\n:case\n.end packed-switch\n.catchall {:try .. :end} :handler\n.end method\n").unwrap();
+        assert_eq!(valid.methods[0].labels, [("try".into(), 0), ("end".into(), 1), ("handler".into(), 2), ("case".into(), 4), ("data".into(), 5)]);
+        assert_eq!(valid.methods[0].tries[0].handlers[0].target, 2);
+        assert_eq!(valid.methods[0].payloads[0].kind, PayloadKind::PackedSwitch { first_key: 0, targets: vec![4] });
     }
 
     #[test]
