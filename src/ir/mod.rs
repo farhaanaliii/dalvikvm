@@ -840,7 +840,54 @@ impl Program {
             }
             Ok(())
         };
+        let mut handler_targets = vec![false; count];
+        for item in &code.tries {
+            for handler in &item.handlers {
+                if handler.target.index() < count {
+                    handler_targets[handler.target.index()] = true;
+                }
+            }
+        }
         for (i, insn) in code.insns.iter().enumerate() {
+            if insn.op == Op::MoveResult
+                && !matches!(
+                    i.checked_sub(1).map(|prev| code.insns[prev].op),
+                    Some(
+                        Op::Invoke
+                            | Op::InvokePolymorphic
+                            | Op::InvokeCustom
+                            | Op::FilledNewArray
+                    )
+                )
+            {
+                return Err(format!(
+                    "insn {i} move-result must follow invoke or filled-new-array"
+                ));
+            }
+            if insn.op == Op::MoveException && !handler_targets[i] {
+                return Err(format!("insn {i} move-exception must start a handler"));
+            }
+            if insn.operand == Operand::None && insn.src != 0 {
+                return Err(format!("insn {i} unused src must be 0"));
+            }
+            if matches!(insn.op, Op::Nop | Op::Monitor | Op::Throw | Op::Goto) && insn.dst != 0 {
+                return Err(format!("insn {i} unused dst must be 0"));
+            }
+            if insn.operand == Operand::PayloadRef
+                && let Some(payload) = code.payloads.get(insn.src as usize)
+            {
+                let matches_variant = match insn.op {
+                    Op::FillArrayData => matches!(payload, Payload::FillArray { .. }),
+                    Op::Switch => matches!(
+                        payload,
+                        Payload::PackedSwitch { .. } | Payload::SparseSwitch { .. }
+                    ),
+                    _ => true,
+                };
+                if !matches_variant {
+                    return Err(format!("insn {i} payload variant does not match operation"));
+                }
+            }
             let (want_operand, aux_kind) = operand_spec(insn.op);
             let wide_const = insn.op == Op::Const && insn.operand == Operand::Lit64;
             if insn.operand != want_operand && !wide_const {
@@ -1037,7 +1084,10 @@ impl Program {
                     item.start.0, item.end.0
                 ));
             }
-            for handler in &item.handlers {
+            for (position, handler) in item.handlers.iter().enumerate() {
+                if handler.catch.is_none() && position + 1 != item.handlers.len() {
+                    return Err("catch-all handler must be last".to_string());
+                }
                 if let Some(catch) = handler.catch {
                     self.check_type(catch, "handler catch")?;
                 }
@@ -1282,5 +1332,68 @@ mod tests {
         let mut program = program(1);
         program.classes[0].direct_methods[0].code.as_mut().unwrap().ins = 3;
         assert!(program.validate().is_err());
+    }
+
+    #[test]
+    fn placement_payload_and_unused_fields_are_checked() {
+        let insn = |op: Op, dst: u16, src: u32, aux: u32| Insn {
+            op,
+            operand: operand_spec(op).0,
+            dst,
+            src,
+            aux,
+        };
+        let cases: Vec<Vec<Insn>> = vec![
+            vec![insn(Op::MoveResult, 0, 0, 0)],
+            vec![
+                insn(Op::Const, 0, 0, 0),
+                insn(Op::MoveResult, 0, 0, 0),
+            ],
+            vec![insn(Op::MoveException, 0, 0, Width::Object as u32)],
+            vec![insn(Op::Nop, 1, 0, 0)],
+            vec![
+                insn(Op::Invoke, 0, 0, 0),
+                insn(Op::MoveResult, 0, 1, 0),
+            ],
+            vec![insn(Op::Switch, 0, 0, 0)],
+            vec![insn(Op::FillArrayData, 0, 0, 0)],
+        ];
+        for insns in cases {
+            let mut program = program(1);
+            let code = program.classes[0].direct_methods[0].code.as_mut().unwrap();
+            code.insns = insns.into_boxed_slice();
+            code.payloads = vec![Payload::WideConst(0)].into_boxed_slice();
+            code.register_lists = vec![vec![0].into_boxed_slice()].into_boxed_slice();
+            assert!(program.validate().is_err());
+        }
+        let mut caught = program(1);
+        let code = caught.classes[0].direct_methods[0].code.as_mut().unwrap();
+        code.tries = vec![Try {
+            start: InsnId(0),
+            end: InsnId(1),
+            handlers: vec![
+                Handler { catch: None, target: InsnId(0) },
+                Handler { catch: Some(TypeId(0)), target: InsnId(0) },
+            ]
+            .into_boxed_slice(),
+        }]
+        .into_boxed_slice();
+        assert!(caught.validate().is_err());
+        let mut valid = program(1);
+        let code = valid.classes[0].direct_methods[0].code.as_mut().unwrap();
+        code.insns = vec![
+            insn(Op::Invoke, 0, 0, 0),
+            insn(Op::MoveResult, 0, 0, 0),
+            insn(Op::MoveException, 0, 0, Width::Object as u32),
+        ]
+        .into_boxed_slice();
+        code.register_lists = vec![vec![0].into_boxed_slice()].into_boxed_slice();
+        code.tries = vec![Try {
+            start: InsnId(0),
+            end: InsnId(1),
+            handlers: vec![Handler { catch: None, target: InsnId(2) }].into_boxed_slice(),
+        }]
+        .into_boxed_slice();
+        valid.validate().unwrap();
     }
 }
