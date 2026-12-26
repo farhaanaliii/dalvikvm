@@ -52,6 +52,8 @@ id_type!(MethodId);
 id_type!(ClassId);
 id_type!(InsnId);
 id_type!(PayloadId);
+id_type!(CallSiteId);
+id_type!(MethodHandleId);
 
 /// Canonical operation. One variant per semantic operation family;
 /// the exact sub-operation (for example which arithmetic operator
@@ -92,6 +94,10 @@ pub enum Op {
     Unary,
     Binary,
     BinaryLit,
+    InvokePolymorphic,
+    InvokeCustom,
+    ConstMethodHandle,
+    ConstMethodType,
 }
 
 /// What [`Insn::src`] means for an instruction. The frontend sets
@@ -109,6 +115,116 @@ pub enum Operand {
     MethodRef,
     BranchTarget,
     PayloadRef,
+    ProtoRef,
+    CallSiteRef,
+    MethodHandleRef,
+    Lit64,
+}
+
+/// Width/result tag carried in `aux` for Move, Return, and
+/// CheckCast. Final numbering, frozen: frontends normalize every
+/// move/return encoding width (4/16/range forms) to this tag and
+/// never encode width in the opcode again. CheckCast is always
+/// `Object`; Return adds `Void` as value 3 via [`ReturnKind`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u32)]
+pub enum Width {
+    Single = 0,
+    Wide = 1,
+    Object = 2,
+}
+
+pub type MoveKind = Width;
+pub type CheckCastKind = Width;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u32)]
+pub enum ReturnKind {
+    Single = 0,
+    Wide = 1,
+    Object = 2,
+    Void = 3,
+}
+
+/// Const sub-kind, final. `I32`: Operand::Lit32, value in `src`,
+/// aux = 0. `WideI64`: Operand::Lit64, `src` is the low 32 bits
+/// and the high 32 bits are stored in the method payload side
+/// table entry indexed by `aux` as Payload::WideConst. No other
+/// wide-const encoding exists; frontends must not split a wide
+/// const into two instructions or truncate it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u32)]
+pub enum ConstKind {
+    I32 = 0,
+    WideI64 = 1,
+}
+
+/// What `aux` means for an operation, one central table.
+/// Sub-operation numbering for Compare/Branch/Unary/Binary/
+/// BinaryLit/Array/Invoke kinds is the predecode opcode numbering
+/// already defined outside IR, validated only as nonzero-free
+/// passthrough here; every other kind is fully defined in IR.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AuxKind {
+    /// aux must be 0.
+    None,
+    Move,
+    Return,
+    CheckCast,
+    Const,
+    /// aux is a register-list side-table index.
+    RegisterList,
+    /// aux is a ProtoId (invoke-polymorphic signature).
+    ProtoRef,
+    /// aux is the second source register.
+    SecondReg,
+    /// aux is predecode sub-operation numbering.
+    SubOp,
+    /// aux is predecode sub-operation, src is second register.
+    SubOpSecondReg,
+}
+
+/// Central per-kind operand table: the only definition of which
+/// Operand and AuxKind each Op carries. Frontends emit from this
+/// table, validation enforces it, predecode reads it. No other
+/// place may restate operand shapes.
+pub fn operand_spec(op: Op) -> (Operand, AuxKind) {
+    use AuxKind as A;
+    use Operand as O;
+    match op {
+        Op::Nop | Op::MoveException | Op::Throw => (O::None, A::None),
+        Op::Move => (O::Reg, A::Move),
+        Op::MoveResult => (O::None, A::Move),
+        Op::Return => (O::Reg, A::Return),
+        Op::Const => (O::Lit32, A::Const),
+        Op::ConstString => (O::StringRef, A::None),
+        Op::ConstClass | Op::CheckCast | Op::InstanceOf | Op::NewInstance => (
+            O::TypeRef,
+            if op == Op::CheckCast {
+                A::CheckCast
+            } else {
+                A::None
+            },
+        ),
+        Op::Monitor | Op::ArrayLength => (O::Reg, A::SubOp),
+        Op::NewArray => (O::TypeRef, A::SecondReg),
+        Op::FilledNewArray => (O::TypeRef, A::RegisterList),
+        Op::FillArrayData | Op::Switch => (O::PayloadRef, A::SecondReg),
+        Op::Goto => (O::BranchTarget, A::None),
+        Op::Compare => (O::Reg, A::SubOpSecondReg),
+        Op::Branch => (O::BranchTarget, A::SubOp),
+        Op::ArrayGet | Op::ArrayPut => (O::Reg, A::SubOpSecondReg),
+        Op::InstanceGet | Op::InstancePut => (O::FieldRef, A::SubOpSecondReg),
+        Op::StaticGet | Op::StaticPut => (O::FieldRef, A::SubOp),
+        Op::Invoke => (O::MethodRef, A::RegisterList),
+        Op::InvokePolymorphic => (O::MethodRef, A::ProtoRef),
+        Op::InvokeCustom => (O::CallSiteRef, A::RegisterList),
+        Op::ConstMethodHandle => (O::MethodHandleRef, A::None),
+        Op::ConstMethodType => (O::ProtoRef, A::None),
+        Op::Unary => (O::Reg, A::SubOp),
+        Op::Binary => (O::Reg, A::SubOpSecondReg),
+        Op::BinaryLit => (O::Lit32, A::SubOpSecondReg),
+    }
 }
 
 /// One compact instruction. `dst` is the destination or first
@@ -129,6 +245,18 @@ pub struct Insn {
 const _: () = assert!(std::mem::size_of::<Insn>() <= 16);
 
 impl Insn {
+    /// Final wide-const read: only Op::Const with Operand::Lit64,
+    /// value from the Payload::WideConst at index `aux`.
+    pub fn const_i64(self, payloads: &[Payload]) -> Option<i64> {
+        if self.op != Op::Const || self.operand != Operand::Lit64 {
+            return None;
+        }
+        match payloads.get(self.aux as usize) {
+            Some(Payload::WideConst(value)) => Some(*value),
+            _ => None,
+        }
+    }
+
     pub fn branch_target(self) -> Option<InsnId> {
         if self.operand == Operand::BranchTarget {
             Some(InsnId(self.src))
@@ -150,10 +278,35 @@ pub enum Payload {
         keys: Box<[i32]>,
         targets: Box<[InsnId]>,
     },
+    WideConst(i64),
     FillArray {
         element_width: u8,
         data: Box<[u8]>,
     },
+}
+
+/// Method handle reference: kind is the dex method-handle kind
+/// numbering (0x00..=0x08), target is a field or method id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum HandleTarget {
+    Field(FieldId),
+    Method(MethodId),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct MethodHandle {
+    pub kind: u8,
+    pub target: HandleTarget,
+}
+
+/// Call site for invoke-custom: bootstrap handle, name, proto,
+/// and static arguments as generic annotation values.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CallSite {
+    pub bootstrap: MethodHandleId,
+    pub name: StringId,
+    pub proto: ProtoId,
+    pub args: Box<[AnnotationValue]>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -294,6 +447,8 @@ pub struct Program {
     pub protos: Box<[Proto]>,
     pub fields: Box<[FieldRef]>,
     pub methods: Box<[MethodRef]>,
+    pub method_handles: Box<[MethodHandle]>,
+    pub call_sites: Box<[CallSite]>,
     pub classes: Box<[Class]>,
 }
 
@@ -329,6 +484,38 @@ impl Program {
             self.check_string(method.name, &format!("method {i} name"))?;
             if method.proto.index() >= self.protos.len() {
                 return Err(format!("method {i} proto {} out of range", method.proto.0));
+            }
+        }
+        for (i, handle) in self.method_handles.iter().enumerate() {
+            if handle.kind > 0x08 {
+                return Err(format!(
+                    "method handle {i} kind {} out of range",
+                    handle.kind
+                ));
+            }
+            match handle.target {
+                HandleTarget::Field(id) if id.index() >= self.fields.len() => {
+                    return Err(format!("method handle {i} field {} out of range", id.0));
+                }
+                HandleTarget::Method(id) if id.index() >= self.methods.len() => {
+                    return Err(format!("method handle {i} method {} out of range", id.0));
+                }
+                _ => {}
+            }
+        }
+        for (i, site) in self.call_sites.iter().enumerate() {
+            if site.bootstrap.index() >= self.method_handles.len() {
+                return Err(format!(
+                    "call site {i} bootstrap {} out of range",
+                    site.bootstrap.0
+                ));
+            }
+            self.check_string(site.name, &format!("call site {i} name"))?;
+            if site.proto.index() >= self.protos.len() {
+                return Err(format!("call site {i} proto {} out of range", site.proto.0));
+            }
+            for arg in &site.args {
+                self.validate_value(arg)?;
             }
         }
         for class in &self.classes {
@@ -428,6 +615,38 @@ impl Program {
             Ok(())
         };
         for (i, insn) in code.insns.iter().enumerate() {
+            let (want_operand, aux_kind) = operand_spec(insn.op);
+            let wide_const = insn.op == Op::Const && insn.operand == Operand::Lit64;
+            if insn.operand != want_operand && !wide_const {
+                return Err(format!("insn {i} operand does not match operand_spec"));
+            }
+            match aux_kind {
+                AuxKind::None if insn.aux != 0 => {
+                    return Err(format!("insn {i} aux must be 0"));
+                }
+                AuxKind::Move if insn.aux > Width::Object as u32 => {
+                    return Err(format!("insn {i} move tag {} out of range", insn.aux));
+                }
+                AuxKind::Return if insn.aux > ReturnKind::Void as u32 => {
+                    return Err(format!("insn {i} return tag {} out of range", insn.aux));
+                }
+                AuxKind::CheckCast if insn.aux != Width::Object as u32 => {
+                    return Err(format!("insn {i} check-cast tag must be Object"));
+                }
+                AuxKind::Const => {
+                    if wide_const {
+                        if insn.const_i64(&code.payloads).is_none() {
+                            return Err(format!("insn {i} wide const payload missing"));
+                        }
+                    } else if insn.aux != ConstKind::I32 as u32 {
+                        return Err(format!("insn {i} const tag must be I32"));
+                    }
+                }
+                AuxKind::ProtoRef if (insn.aux as usize) >= self.protos.len() => {
+                    return Err(format!("insn {i} proto {} out of range", insn.aux));
+                }
+                _ => {}
+            }
             match insn.operand {
                 Operand::BranchTarget => target(InsnId(insn.src), &format!("insn {i} branch"))?,
                 Operand::StringRef => {
@@ -440,12 +659,21 @@ impl Program {
                 Operand::MethodRef if (insn.src as usize) >= self.methods.len() => {
                     return Err(format!("insn {i} method {} out of range", insn.src));
                 }
+                Operand::ProtoRef if (insn.src as usize) >= self.protos.len() => {
+                    return Err(format!("insn {i} proto {} out of range", insn.src));
+                }
+                Operand::CallSiteRef if (insn.src as usize) >= self.call_sites.len() => {
+                    return Err(format!("insn {i} call site {} out of range", insn.src));
+                }
+                Operand::MethodHandleRef if (insn.src as usize) >= self.method_handles.len() => {
+                    return Err(format!("insn {i} method handle {} out of range", insn.src));
+                }
                 Operand::PayloadRef if (insn.src as usize) >= code.payloads.len() => {
                     return Err(format!("insn {i} payload {} out of range", insn.src));
                 }
                 _ => {}
             }
-            if matches!(insn.op, Op::Invoke | Op::FilledNewArray)
+            if matches!(insn.op, Op::Invoke | Op::InvokeCustom | Op::FilledNewArray)
                 && (insn.aux as usize) >= code.register_lists.len()
             {
                 return Err(format!("insn {i} register list {} out of range", insn.aux));
@@ -460,7 +688,7 @@ impl Program {
                     }
                     targets
                 }
-                Payload::FillArray { .. } => continue,
+                Payload::FillArray { .. } | Payload::WideConst(_) => continue,
             };
             for id in targets {
                 target(*id, "switch")?;
@@ -516,6 +744,8 @@ mod tests {
                 name: StringId(1),
             }]
             .into_boxed_slice(),
+            method_handles: Box::new([]),
+            call_sites: Box::new([]),
             classes: vec![Class {
                 ty: TypeId(0),
                 access_flags: 0,
@@ -541,10 +771,10 @@ mod tests {
                             },
                             Insn {
                                 op: Op::Return,
-                                operand: Operand::None,
+                                operand: Operand::Reg,
                                 dst: 0,
                                 src: 0,
-                                aux: 0,
+                                aux: ReturnKind::Void as u32,
                             },
                         ]
                         .into_boxed_slice(),
@@ -576,6 +806,36 @@ mod tests {
                 .branch_target(),
             Some(InsnId(1))
         );
+    }
+
+    #[test]
+    fn operand_spec_freezes_modern_ops_and_tags() {
+        assert_eq!(
+            operand_spec(Op::InvokePolymorphic),
+            (Operand::MethodRef, AuxKind::ProtoRef)
+        );
+        assert_eq!(
+            operand_spec(Op::InvokeCustom),
+            (Operand::CallSiteRef, AuxKind::RegisterList)
+        );
+        assert_eq!(
+            operand_spec(Op::ConstMethodHandle),
+            (Operand::MethodHandleRef, AuxKind::None)
+        );
+        assert_eq!(
+            operand_spec(Op::ConstMethodType),
+            (Operand::ProtoRef, AuxKind::None)
+        );
+        assert_eq!(Width::Wide as u32, 1);
+        assert_eq!(ReturnKind::Void as u32, 3);
+        let insn = Insn {
+            op: Op::Const,
+            operand: Operand::Lit64,
+            dst: 0,
+            src: 0,
+            aux: 0,
+        };
+        assert_eq!(insn.const_i64(&[Payload::WideConst(-42)]), Some(-42));
     }
 
     #[test]
