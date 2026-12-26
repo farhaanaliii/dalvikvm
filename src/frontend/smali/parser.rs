@@ -439,6 +439,44 @@ fn payload_finish(payload: PendingPayload, method: &mut Method) -> Result<(), Pa
 }
 
 
+fn descriptor_end(text: &str, allow_void: bool) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut at = 0;
+    while bytes.get(at) == Some(&b'[') { at += 1; }
+    if at > 255 { return None; }
+    match bytes.get(at) {
+        Some(b'Z' | b'B' | b'C' | b'S' | b'I' | b'J' | b'F' | b'D') => Some(at + 1),
+        Some(b'V') if allow_void && at == 0 => Some(1),
+        Some(b'L') => {
+            let end = text[at..].find(';')? + at;
+            let name = &text[at + 1..end];
+            let valid = !name.is_empty() && name.split('/').all(|part| !part.is_empty() && !part.chars().any(|ch| matches!(ch, '.' | ';' | '[' | '(' | ')' | ':') || ch.is_control()));
+            valid.then_some(end + 1)
+        }
+        _ => None,
+    }
+}
+
+fn check_descriptor(head: &str, text: &str, line: u32, class_only: bool) -> Result<(), ParseError> {
+    let valid = descriptor_end(text, false) == Some(text.len()) && (!class_only || text.starts_with('L'));
+    if valid { Ok(()) } else { Err(err(line, &format!("malformed {head} descriptor '{text}', expected {}", if class_only { "a class descriptor like Lpackage/Name;" } else { "a type descriptor" }))) }
+}
+
+fn check_method_signature(signature: &str, line: u32) -> Result<(), ParseError> {
+    let malformed = || err(line, &format!("malformed .method descriptor '{signature}', expected name(<parameter types>)<return type>"));
+    let open = signature.find('(').ok_or_else(malformed)?;
+    let name = &signature[..open];
+    if name.is_empty() || name.chars().any(|ch| matches!(ch, '.' | ';' | '[' | '(' | ')' | ':') || ch.is_control()) { return Err(malformed()); }
+    let mut at = open + 1;
+    while !signature[at..].starts_with(')') {
+        let end = descriptor_end(&signature[at..], false).ok_or_else(malformed)?;
+        at += end;
+        if at >= signature.len() { return Err(malformed()); }
+    }
+    if descriptor_end(&signature[at + 1..], true) != Some(signature.len() - at - 1) { return Err(malformed()); }
+    Ok(())
+}
+
 fn field_signature(parts: &[String]) -> Option<&str> {
     let end = parts.iter().position(|part| part == "=").unwrap_or(parts.len());
     parts[..end].last().map(String::as_str).filter(|signature| signature.contains(':'))
@@ -658,6 +696,7 @@ pub fn parse(source: &str) -> Result<Class, ParseError> {
                 if !class.name.is_empty() { return Err(err(line, "duplicate .class in this file")); }
                 let parts = texts(&tokens[1..]);
                 let (name, access) = parts.split_last().ok_or_else(|| err(line, ".class needs a type"))?;
+                check_descriptor(".class", name, line, true)?;
                 class.name = name.clone();
                 class.access = access.to_vec();
             }
@@ -665,10 +704,12 @@ pub fn parse(source: &str) -> Result<Class, ParseError> {
                 let slot = if head == ".super" { &mut class.superclass } else { &mut class.source_file };
                 if slot.is_some() { return Err(err(line, &format!("duplicate {head} in this file"))); }
                 if tokens.len() != 2 { return Err(err(line, &format!("malformed {head}, expected {head} <{}>, got '{}'", if head == ".super" { "type" } else { "name" }, texts(&tokens[1..]).join(" ")))); }
+                if head == ".super" { check_descriptor(head, &tokens[1].text, line, true)?; }
                 *slot = Some(tokens[1].text.clone());
             }
             ".implements" => {
                 if tokens.len() != 2 { return Err(err(line, &format!("malformed .implements, expected .implements <type>, got '{}'", texts(&tokens[1..]).join(" ")))); }
+                check_descriptor(head, &tokens[1].text, line, true)?;
                 if class.interfaces.contains(&tokens[1].text) { return Err(err(line, &format!("duplicate .implements {} in this file", tokens[1].text))); }
                 class.interfaces.push(tokens[1].text.clone());
             }
@@ -677,6 +718,11 @@ pub fn parse(source: &str) -> Result<Class, ParseError> {
             ".end" => return Err(stray_end_error(tokens, line)),
             ".field" => {
                 let parts = texts(&tokens[1..]);
+                let signature = field_signature(&parts).ok_or_else(|| err(line, &format!("malformed .field descriptor, expected .field <access> <name>:<type>, got '{}'", parts.join(" "))))?;
+                let (name, ty) = signature.split_once(':').unwrap();
+                if name.is_empty() || name.chars().any(|ch| matches!(ch, '.' | ';' | '[' | '(' | ')' | ':') || ch.is_control()) { return Err(err(line, &format!("malformed .field descriptor '{signature}', expected <name>:<type>"))); }
+                check_descriptor(".field", ty, line, false)?;
+                if !parts.iter().any(|part| part == "=") && parts.last().map(String::as_str) != Some(signature) { return Err(err(line, &format!("malformed .field, unexpected tokens after '{signature}'"))); }
                 if let Some(signature) = field_signature(&parts) {
                     if class.fields.iter().any(|field| field_signature(field) == Some(signature)) { return Err(err(line, &format!("duplicate .field {signature} in this class"))); }
                 }
@@ -689,6 +735,7 @@ pub fn parse(source: &str) -> Result<Class, ParseError> {
                 field_open = false;
                 let parts = texts(&tokens[1..]);
                 let (signature, access) = parts.split_last().ok_or_else(|| err(line, ".method needs a signature"))?;
+                check_method_signature(signature, line)?;
                 if class.methods.iter().any(|method| &method.signature == signature) { return Err(err(line, &format!("duplicate .method {signature} in this class"))); }
                 method = Some(Method {
                     access: access.to_vec(),
@@ -972,6 +1019,26 @@ mod tests {
         assert_eq!((duplicate.line, duplicate.message.as_str()), (3, "duplicate .field count:I in this class"));
         let initial = parse(".class Lx;\n.field public static count:I = 0x1\n.field public count:I\n").unwrap_err();
         assert_eq!(initial.message, "duplicate .field count:I in this class");
+    }
+
+    #[test]
+    fn descriptors_are_validated_by_context() {
+        let valid = parse(".class public Lpkg/Outer$Inner;\n.super Ljava/lang/Object;\n.implements Lpkg/Run;\n.field public values:[[I\n.field public name:Ljava/lang/String;\n.method public static f(ZBCSIJFD[ILjava/lang/String;)[Ljava/lang/String;\n.registers 12\naconst-null v0\nreturn-object v0\n.end method\n.method public constructor <init>()V\n.registers 1\nreturn-void\n.end method\n").unwrap();
+        assert_eq!((valid.fields.len(), valid.methods.len()), (2, 2));
+        for (source, message) in [
+            (".class Lx\n", "malformed .class descriptor 'Lx', expected a class descriptor like Lpackage/Name;"),
+            (".class [Lx;\n", "malformed .class descriptor '[Lx;', expected a class descriptor like Lpackage/Name;"),
+            (".class Lx;\n.super Object\n", "malformed .super descriptor 'Object', expected a class descriptor like Lpackage/Name;"),
+            (".class Lx;\n.implements I\n", "malformed .implements descriptor 'I', expected a class descriptor like Lpackage/Name;"),
+            (".class Lx;\n.field public count:V\n", "malformed .field descriptor 'V', expected a type descriptor"),
+            (".class Lx;\n.field public count:Q\n", "malformed .field descriptor 'Q', expected a type descriptor"),
+            (".class Lx;\n.field public count\n", "malformed .field descriptor, expected .field <access> <name>:<type>, got 'public count'"),
+            (".class Lx;\n.method public f(V)V\n.registers 1\nreturn-void\n.end method\n", "malformed .method descriptor 'f(V)V', expected name(<parameter types>)<return type>"),
+            (".class Lx;\n.method public f(I)Q\n.registers 2\nreturn-void\n.end method\n", "malformed .method descriptor 'f(I)Q', expected name(<parameter types>)<return type>"),
+            (".class Lx;\n.method public f(I\n.registers 2\nreturn-void\n.end method\n", "malformed .method descriptor 'f(I', expected name(<parameter types>)<return type>"),
+        ] {
+            assert_eq!(parse(source).unwrap_err().message, message, "{source}");
+        }
     }
 
     #[test]

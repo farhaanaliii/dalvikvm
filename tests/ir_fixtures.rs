@@ -328,7 +328,7 @@ fn hostile_fixtures_against_real_frontend() {
 
     for (stem, needle) in [
         ("UndefinedLabel", "undefined label ':missing'"),
-        ("BadDescriptor", "bad type 'LMissing'"),
+        ("BadDescriptor", "malformed .method descriptor 'f(LMissing)V'"),
         ("UnterminatedString", "unterminated string"),
         ("UnknownOpcode", "unsupported smali mnemonic 'frobnicate'"),
         ("TryWithoutHandler", "catch label ':nowhere' is not defined"),
