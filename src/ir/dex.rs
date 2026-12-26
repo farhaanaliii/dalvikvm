@@ -130,9 +130,7 @@ fn map_section(dex: &DexFile, kind: u16) -> Option<(usize, usize)> {
     None
 }
 
-fn parse_handles_and_sites(
-    dex: &DexFile,
-) -> Result<(Vec<MethodHandle>, Vec<CallSite>), String> {
+fn parse_handles_and_sites(dex: &DexFile) -> Result<(Vec<MethodHandle>, Vec<CallSite>), String> {
     let bytes = &dex.raw_bytes;
     let mut handles = Vec::new();
     if let Some((count, offset)) = map_section(dex, 0x0008) {
