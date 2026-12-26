@@ -244,10 +244,14 @@ fn skip_zip_stream(vm: &Vm, id: u32, count: u64) -> Option<Result<u64, String>> 
 }
 
 pub(crate) fn close_zip_stream(vm: &Vm, id: u32) {
-    if let Some(ZipStreamRef::Input(state)) = zip_stream_ref(vm, id) {
-        let mut state = state.lock().unwrap();
-        state.current = None;
-        let _ = std::fs::remove_file(&state.spool);
+    match zip_stream_ref(vm, id) {
+        Some(ZipStreamRef::Entry(reader)) => reader.lock().unwrap().release(),
+        Some(ZipStreamRef::Input(state)) => {
+            let mut state = state.lock().unwrap();
+            state.current = None;
+            let _ = std::fs::remove_file(&state.spool);
+        }
+        None => {}
     }
 }
 
@@ -1424,7 +1428,8 @@ fn drain_buf_stream(vm: &mut Vm, id: u32, max: usize) -> Result<Option<Vec<i8>>,
             if n == 0 {
                 break;
             }
-            bytes.extend(chunk[..n].iter().map(|&b| b as i8));
+            // SAFETY: i8 and u8 have identical size and layout.
+            bytes.extend_from_slice(unsafe { &*(&chunk[..n] as *const [u8] as *const [i8]) });
         }
         return Ok(Some(bytes));
     }
@@ -1469,21 +1474,27 @@ fn bulk_read_stream(ctx: &mut NativeCall, this_id: u32) -> Result<Option<u64>, S
         return Ok(Some(0));
     }
 
-    {
-        let mut chunk = [0u8; 8192];
-        let want = len.min(chunk.len());
-        if let Some(result) = read_zip_stream_chunk(ctx.vm, this_id, &mut chunk[..want]) {
-            let n = result?;
-            if n == 0 {
-                return Ok(Some(0xffffffff));
-            }
-            if let Some(DalvikObject::Array { data: ArrayData::Byte(dst), .. }) = ctx.vm.heap.get_mut(dst_id) {
-                for i in 0..n {
-                    dst[off + i] = chunk[i] as i8;
+    if let Some(stream) = zip_stream_in_chain(ctx.vm, this_id) {
+        let n = match ctx.vm.heap.get_mut(dst_id) {
+            Some(DalvikObject::Array { data: ArrayData::Byte(dst), .. }) => {
+                // SAFETY: i8 and u8 have identical size and layout;
+                // the slice length is the checked guest range.
+                let out = unsafe { &mut *(&mut dst[off..off + len] as *mut [i8] as *mut [u8]) };
+                match stream {
+                    ZipStreamRef::Entry(reader) => reader.lock().unwrap().read(out),
+                    ZipStreamRef::Input(state) => match state.lock().unwrap().current.as_mut() {
+                        Some(reader) => reader.read(out),
+                        None => Ok(0),
+                    },
                 }
             }
-            return Ok(Some(n as u64));
+            _ => return Err("java.lang.NullPointerException".to_string()),
         }
+        .map_err(|e| format!("java.util.zip.ZipException: {}", e))?;
+        if n == 0 {
+            return Ok(Some(0xffffffff));
+        }
+        return Ok(Some(n as u64));
     }
 
     if let Some((cur, buf_id, pos, count)) = resolve_buf_stream(ctx.vm, this_id)?
@@ -2276,7 +2287,8 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                     if n == 0 {
                         break;
                     }
-                    bytes.extend(chunk[..n].iter().map(|&b| b as i8));
+                    // SAFETY: i8 and u8 have identical size and layout.
+                    bytes.extend_from_slice(unsafe { &*(&chunk[..n] as *const [u8] as *const [i8]) });
                 }
                 let id = ctx.vm.heap.alloc(DalvikObject::Array { element_type: crate::vm::intern_class_name("B"), data: ArrayData::Byte(bytes) });
                 return Some(Ok(Some(id as u64)));
