@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::parser::{
-    ACCESS_FLAGS, annotation_int, char_literal, descriptor_end, parse_double, parse_float, unescape, Annotation as AstAnnotation, AnnotationValue as AstValue, Class as AstClass,
+    ACCESS_FLAGS, annotation_int, annotation_value as parse_value, char_literal, descriptor_end, parse_double, parse_float, unescape, Annotation as AstAnnotation, AnnotationValue as AstValue, Class as AstClass,
     Local as AstLocal, Method as AstMethod, Param as AstParam, Payload as AstPayload,
     PayloadKind as AstPayloadKind,
 };
@@ -137,40 +137,6 @@ impl Builder {
         Ok(id)
     }
 
-    fn annotation_value(&mut self, text: &str) -> Result<AnnotationValue, String> {
-        Ok(match text {
-            "true" => AnnotationValue::Boolean(true),
-            "false" => AnnotationValue::Boolean(false),
-            "null" => AnnotationValue::Null,
-            _ if text.starts_with('"') => AnnotationValue::String(self.string(&unescape(text)?)),
-            _ if text.starts_with('(') => {
-                // No handle/proto annotation variant exists; the dex
-                // frontend stores these ids as Long, match it exactly.
-                AnnotationValue::Long(self.proto(text)?.0 as i64)
-            }
-            _ if text.contains('@') => AnnotationValue::Long(self.handle(text)?.0 as i64),
-            _ if text.contains("->") => AnnotationValue::Field(self.field(text)?),
-            _ if text.starts_with('L') || text.starts_with('[') => {
-                AnnotationValue::Type(self.ty(text))
-            }
-            _ if text.starts_with('\'') => AnnotationValue::Char(char_literal(text)?),
-            _ if text.ends_with(['L', 'l']) => AnnotationValue::Long(parse_int(text)?),
-            _ if text.ends_with(['f', 'F']) => AnnotationValue::Float(
-                parse_float(&text[..text.len() - 1])
-                    .ok_or_else(|| format!("bad float literal '{text}'"))?,
-            ),
-            _ if text.contains('.') || text.contains(['e', 'E']) && !text.starts_with("0x")
-                || matches!(text, "Infinity" | "+Infinity" | "-Infinity" | "NaN") =>
-            {
-                AnnotationValue::Double(
-                    parse_double(text)
-                        .ok_or_else(|| format!("bad double literal '{text}'"))?,
-                )
-            }
-            _ => AnnotationValue::Int(parse_int(text)? as i32),
-        })
-    }
-
     fn ast_value(&mut self, value: &AstValue) -> Result<AnnotationValue, String> {
         Ok(match value {
             AstValue::Byte(value) => AnnotationValue::Byte(*value),
@@ -249,11 +215,15 @@ impl Builder {
             bootstrap: self.handle(bootstrap)?,
             name: self.string(&reference[..open]),
             proto: self.proto(&reference[open..])?,
-            args: args
-                .iter()
-                .map(|arg| self.annotation_value(arg))
-                .collect::<Result<Vec<_>, _>>()?
-                .into_boxed_slice(),
+            args: {
+                let mut values = Vec::new();
+                let mut index = 0;
+                while index < args.len() {
+                    let value = parse_value(args, &mut index, 0).map_err(|e| e.message)?;
+                    values.push(self.ast_value(&value)?);
+                }
+                values.into_boxed_slice()
+            },
         };
         let id = CallSiteId(self.call_sites.len() as u32);
         self.call_sites.push(site);
@@ -1667,49 +1637,51 @@ mod tests {
         assert_eq!(program.classes[0].direct_methods[0].code.as_ref().unwrap().payloads[0], Payload::WideConst(i64::MIN));
     }
 
+    fn site_value(builder: &mut Builder, text: &str) -> Result<AnnotationValue, String> {
+        let parts = [text.to_string()];
+        let value = parse_value(&parts, &mut 0, 0).map_err(|e| e.message)?;
+        builder.ast_value(&value)
+    }
+
     #[test]
     fn call_site_arg_kinds_are_pinned() {
         let mut builder = Builder::default();
-        assert_eq!(builder.annotation_value("null").unwrap(), AnnotationValue::Null);
-        assert_eq!(builder.annotation_value("true").unwrap(), AnnotationValue::Boolean(true));
-        assert_eq!(builder.annotation_value("false").unwrap(), AnnotationValue::Boolean(false));
-        let AnnotationValue::String(id) = builder.annotation_value("\"a\\n\"").unwrap() else { panic!("string arg") };
+        assert_eq!(site_value(&mut builder, "null").unwrap(), AnnotationValue::Null);
+        assert_eq!(site_value(&mut builder, "true").unwrap(), AnnotationValue::Boolean(true));
+        assert_eq!(site_value(&mut builder, "false").unwrap(), AnnotationValue::Boolean(false));
+        let AnnotationValue::String(id) = site_value(&mut builder, "\"a\\n\"").unwrap() else { panic!("string arg") };
         assert_eq!(&*builder.strings[id.index()], "a\n");
-        assert_eq!(builder.annotation_value("'a'").unwrap(), AnnotationValue::Char(97));
-        assert_eq!(builder.annotation_value("0x7").unwrap(), AnnotationValue::Int(7));
-        assert_eq!(builder.annotation_value("-3L").unwrap(), AnnotationValue::Long(-3));
-        assert_eq!(builder.annotation_value("1.5f").unwrap(), AnnotationValue::Float(1.5));
-        assert_eq!(builder.annotation_value("2.5").unwrap(), AnnotationValue::Double(2.5));
-        let AnnotationValue::Type(id) = builder.annotation_value("Lx;").unwrap() else { panic!("type arg") };
+        assert_eq!(site_value(&mut builder, "'a'").unwrap(), AnnotationValue::Char(97));
+        assert_eq!(site_value(&mut builder, "0x7").unwrap(), AnnotationValue::Int(7));
+        assert_eq!(site_value(&mut builder, "-3L").unwrap(), AnnotationValue::Long(-3));
+        assert_eq!(site_value(&mut builder, "1.5f").unwrap(), AnnotationValue::Float(1.5));
+        assert_eq!(site_value(&mut builder, "2.5").unwrap(), AnnotationValue::Double(2.5));
+        let AnnotationValue::Type(id) = site_value(&mut builder, "Lx;").unwrap() else { panic!("type arg") };
         assert_eq!(&*builder.strings[builder.types[id.index()].index()], "Lx;");
-        let AnnotationValue::Field(id) = builder.annotation_value("Lx;->f:I").unwrap() else { panic!("field arg") };
+        let AnnotationValue::Field(id) = site_value(&mut builder, "Lx;->f:I").unwrap() else { panic!("field arg") };
         assert_eq!(&*builder.strings[builder.fields[id.index()].name.index()], "f");
         // Proto and handle args are stored as Long ids, matching the
         // dex frontend. This is load-bearing for the central step.
-        assert_eq!(builder.annotation_value("(I)V").unwrap(), AnnotationValue::Long(0));
+        assert_eq!(site_value(&mut builder, "(I)V").unwrap(), AnnotationValue::Long(0));
         assert_eq!(builder.protos.len(), 1);
-        assert_eq!(builder.annotation_value("invoke-static@Lx;->boot()V").unwrap(), AnnotationValue::Long(0));
+        assert_eq!(site_value(&mut builder, "invoke-static@Lx;->boot()V").unwrap(), AnnotationValue::Long(0));
         assert_eq!(builder.method_handles.len(), 1);
-        assert_eq!(builder.annotation_value("'\\n'").unwrap(), AnnotationValue::Char(10));
-        for text in ["1t", "1s", "97c"] {
-            assert_eq!(builder.annotation_value(text).unwrap_err(), format!("bad integer '{text}'"), "{text}");
-        }
+        assert_eq!(site_value(&mut builder, "'\\n'").unwrap(), AnnotationValue::Char(10));
+        assert_eq!(site_value(&mut builder, "1t").unwrap(), AnnotationValue::Byte(1));
+        assert_eq!(site_value(&mut builder, "1s").unwrap(), AnnotationValue::Short(1));
+        assert_eq!(site_value(&mut builder, "97c").unwrap(), AnnotationValue::Char(97));
     }
 
     #[test]
     fn annotation_value_drift_is_pinned() {
         let mut builder = Builder::default();
-        // Named gaps, current behavior: each row flips only under a
-        // direct decision, preserve-exact is the alternative.
-        assert_eq!(builder.annotation_value("4294967296").unwrap(), AnnotationValue::Int(0));
-        assert_eq!(builder.annotation_value("1.5F").unwrap(), AnnotationValue::Float(1.5));
-        assert_eq!(builder.annotation_value("1e40f").unwrap(), AnnotationValue::Float(f32::INFINITY));
-        assert_eq!(builder.annotation_value("Infinity").unwrap(), AnnotationValue::Double(f64::INFINITY));
-        assert!(matches!(builder.annotation_value("NaN").unwrap(), AnnotationValue::Double(value) if value.is_nan()));
-        let AnnotationValue::Type(id) = builder.annotation_value("Lx").unwrap() else { panic!("type arg") };
-        assert_eq!(&*builder.strings[builder.types[id.index()].index()], "Lx");
-        let AnnotationValue::Field(id) = builder.annotation_value("Lx;->f:").unwrap() else { panic!("field arg") };
-        assert_eq!(&*builder.strings[builder.types[builder.fields[id.index()].ty.index()].index()], "");
+        // Call-site args share the typed annotation AST: range,
+        // suffix, descriptor, and field checks match annotations.
+        for text in ["4294967296", "1.5F", "1e40f", "Lx", "Lx;->f:"] {
+            assert!(site_value(&mut builder, text).is_err(), "{text}");
+        }
+        assert_eq!(site_value(&mut builder, "Infinity").unwrap(), AnnotationValue::Double(f64::INFINITY));
+        assert!(matches!(site_value(&mut builder, "NaN").unwrap(), AnnotationValue::Double(value) if value.is_nan()));
     }
 
     #[test]

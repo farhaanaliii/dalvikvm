@@ -313,7 +313,7 @@ fn check_string_token(text: &str, line: u32) -> Result<(), ParseError> {
     unescape(text).map(|_| ()).map_err(|e| err(line, &format!("malformed string escape in {text}: {e}")))
 }
 
-fn annotation_value(parts: &[String], index: &mut usize, line: u32) -> Result<AnnotationValue, ParseError> {
+pub(super) fn annotation_value(parts: &[String], index: &mut usize, line: u32) -> Result<AnnotationValue, ParseError> {
     let text = parts.get(*index).ok_or_else(|| err(line, "annotation element needs a value"))?.clone();
     *index += 1;
     let unknown = || err(line, &format!("unknown annotation value '{text}'"));
