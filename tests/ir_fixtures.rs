@@ -16,6 +16,19 @@
 //! lists with the real enums. Not optional. This harness stays a thin
 //! corpus validator: it never decodes opcodes or reimplements frontend
 //! logic, it only calls the public frontend and compares outcomes.
+//!
+//! Hello has a checked-in dex counterpart beside its smali pair, so the
+//! dex and smali frontends diff against each other with no assembler,
+//! JDK, or network at test time. Byte-equal Program diff is blocked
+//! exactly by `pub(crate) mod ir` in src/lib.rs: an external test crate
+//! cannot name Program, Op, or Operand, so the strongest reachable
+//! level is canonical shape (class, methods, registers/ins/outs/tries,
+//! resolved references, code word counts) plus byte-identical stdout.
+//!
+//! ModernOps covers InvokePolymorphic, InvokeCustom, ConstMethodHandle,
+//! and ConstMethodType in the corpus. The smali frontend supports none
+//! of those mnemonics yet; each exact unsupported-mnemonic error is
+//! pinned as a named gap, so support landing fails here and moves.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -122,6 +135,7 @@ fn positive_fixtures_are_paired() {
 fn expected_ir_uses_canonical_vocabulary_and_valid_targets() {
     let dir = ir_dir();
     let mut covered = BTreeSet::new();
+    let mut covered_operands = BTreeSet::new();
 
     for stem in stems(&dir, "expected-ir") {
         let text = read(&dir, &format!("{stem}.expected-ir"));
@@ -139,6 +153,7 @@ fn expected_ir_uses_canonical_vocabulary_and_valid_targets() {
                     insn[2]
                 );
                 covered.insert(insn[1].clone());
+                covered_operands.insert(insn[2].clone());
 
                 let field = |name: &str| {
                     insn.windows(2)
@@ -167,7 +182,7 @@ fn expected_ir_uses_canonical_vocabulary_and_valid_targets() {
                     _ => {}
                 }
 
-                if matches!(insn[1].as_str(), "Invoke" | "FilledNewArray") {
+                if matches!(insn[1].as_str(), "Invoke" | "FilledNewArray" | "InvokePolymorphic" | "InvokeCustom") {
                     let regs = field("regs").unwrap_or_else(|| panic!("{stem}: missing regs list"));
                     if regs != "-" {
                         for reg in regs.split(',') {
@@ -180,11 +195,18 @@ fn expected_ir_uses_canonical_vocabulary_and_valid_targets() {
         }
     }
 
-    let missing: Vec<_> = OPS.iter().filter(|op| !covered.contains(**op)).cloned().collect();
+    let missing: Vec<_> = OPS.iter().filter(|op| !covered.contains(**op)).collect();
+    assert!(missing.is_empty(), "Ops with no fixture coverage: {missing:?}");
+    assert_eq!(covered.len(), 35, "Op coverage must stay 35 of 35");
+
+    let missing_operands: Vec<_> = OPERANDS
+        .iter()
+        .filter(|operand| !covered_operands.contains(**operand))
+        .collect();
     assert_eq!(
-        missing,
-        ["InvokePolymorphic", "InvokeCustom", "ConstMethodHandle", "ConstMethodType"],
-        "Op coverage is 31 of 35; the four modern dex-only ops are the named gap"
+        missing_operands,
+        vec![&"Lit64"],
+        "Operand coverage is 12 of 13, Lit64 alone uncovered; a move here updates the pin"
     );
 }
 
@@ -434,4 +456,122 @@ fn dex_smali_equal_diff_seed_pair() {
     let readme = read(&ir_dir(), "README.md");
     assert!(readme.contains("Dex equal-diff corpus plan"));
     assert!(readme.contains("pub(crate)"), "enum import blocker must be named");
+    assert!(readme.contains("Hello.dex"), "hello dex counterpart must be named");
+    assert!(readme.contains("pub(crate)"), "byte-equal Program blocker must be named exactly");
+}
+
+fn canonical_summary(dex: &dalvikvm::dex::DexFile) -> Vec<String> {
+    let mut lines = Vec::new();
+
+    for class in &dex.class_defs {
+        lines.push(format!(
+            "class {} super {} access {:#x}",
+            dex.type_names[class.class_idx as usize],
+            dex.type_names[class.superclass_idx as usize],
+            class.access_flags
+        ));
+
+        for method in class.direct_methods.iter().chain(&class.virtual_methods) {
+            let resolved = &dex.resolved_methods[method.method_idx as usize];
+            let proto = &dex.protos[resolved.proto_idx];
+            let code = method.code.as_ref().expect("hello methods have code");
+            lines.push(format!(
+                "method {} {} access {:#x} registers {} ins {} outs {} tries {}",
+                resolved.name,
+                proto.signature,
+                method.access_flags,
+                code.registers_size,
+                code.ins_size,
+                code.outs_size,
+                code.tries.len()
+            ));
+        }
+    }
+
+    let mut references: Vec<String> = dex
+        .resolved_methods
+        .iter()
+        .map(|method| {
+            format!(
+                "ref {}->{}{}",
+                method.class_name, method.name, dex.protos[method.proto_idx].signature
+            )
+        })
+        .chain(
+            dex.resolved_fields
+                .iter()
+                .map(|field| format!("field {}->{}:{}", field.class_name, field.name, field.type_name)),
+        )
+        .collect();
+    references.sort();
+    references.dedup();
+    lines.extend(references);
+    lines
+}
+
+#[test]
+fn hello_dex_smali_equal_diff() {
+    let dir = ir_dir();
+    let dex_bytes = fs::read(dir.join("Hello.dex")).unwrap();
+    let from_dex = dalvikvm::dex::DexFile::parse(&dex_bytes).unwrap();
+    let from_smali = dalvikvm::parse_smali(&read(&dir, "Hello.smali")).unwrap();
+
+    let dex_summary = canonical_summary(&from_dex);
+    let smali_summary = canonical_summary(&from_smali);
+    assert_eq!(
+        dex_summary, smali_summary,
+        "hello dex and smali must land on the same canonical shape\ndex-only: {:?}\nsmali-only: {:?}",
+        dex_summary.iter().filter(|line| !smali_summary.contains(line)).collect::<Vec<_>>(),
+        smali_summary.iter().filter(|line| !dex_summary.contains(line)).collect::<Vec<_>>()
+    );
+
+    let words = |dex: &dalvikvm::dex::DexFile| {
+        dex.class_defs[0]
+            .direct_methods
+            .iter()
+            .map(|method| method.code.as_ref().unwrap().insns.len())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        (words(&from_dex), words(&from_smali)),
+        (vec![3, 8], vec![4, 8]),
+        "named encoding gap: smali lowering encodes <init> invoke-direct one word wider than dex; main matches at 8"
+    );
+
+    for (label, classpath) in [("dex", dir.join("Hello.dex")), ("smali", dir.join("Hello.smali"))] {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_dalvikvm"))
+            .args(["-cp", classpath.to_str().unwrap(), "Hello"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{label}: {}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(output.stdout, b"hello\n", "{label} stdout must be byte-identical");
+        assert!(output.stderr.is_empty(), "{label}: {}", String::from_utf8_lossy(&output.stderr));
+    }
+}
+
+#[test]
+fn modern_ops_frontend_gaps() {
+    for (mnemonic, insn) in [
+        ("const-method-handle", "const-method-handle v0, static-get@LModernOps;->value:I"),
+        ("const-method-type", "const-method-type v0, (I)Ljava/lang/String;"),
+        (
+            "invoke-polymorphic",
+            "invoke-polymorphic {p0}, Ljava/lang/invoke/MethodHandle;->invoke()Ljava/lang/Object;, ()Ljava/lang/Object;",
+        ),
+        (
+            "invoke-custom",
+            "invoke-custom {}, \"site\"()V@LBootstrap;->bootstrap(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;()",
+        ),
+    ] {
+        let source = format!(
+            ".class public LModernOps;\n.super Ljava/lang/Object;\n\n.field public static value:I\n\n.method public static f(Ljava/lang/invoke/MethodHandle;)V\n    .registers 2\n\n    {insn}\n\n    return-void\n.end method\n"
+        );
+        let error = dalvikvm::parse_smali(&source)
+            .err()
+            .unwrap_or_else(|| panic!("{mnemonic}: named gap closed, move this pin to a lowering fixture"));
+        assert!(
+            error.contains(&format!("unsupported smali mnemonic '{mnemonic}'")),
+            "{mnemonic}: gap changed shape: {error}"
+        );
+    }
 }
