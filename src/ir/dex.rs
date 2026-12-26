@@ -459,7 +459,7 @@ struct CodeBuilder<'a> {
     code: &'a CodeItem,
     index_of: HashMap<usize, u32>,
     payloads: Vec<Payload>,
-    register_lists: Vec<Box<[u16]>>,
+    register_lists: RegisterLists,
 }
 
 impl CodeBuilder<'_> {
@@ -473,14 +473,13 @@ impl CodeBuilder<'_> {
             .ok_or_else(|| format!("DEX branch target pc {pc} is not an instruction"))
     }
 
-    fn registers(&mut self, regs: Vec<u16>) -> u32 {
-        self.register_lists.push(regs.into_boxed_slice());
-        self.register_lists.len() as u32 - 1
+    fn registers(&mut self, regs: &[u16]) -> Result<RegisterListId, String> {
+        self.register_lists.push(regs)
     }
 
-    fn payload(&mut self, payload: Payload) -> u32 {
+    fn payload(&mut self, payload: Payload) -> PayloadId {
         self.payloads.push(payload);
-        self.payloads.len() as u32 - 1
+        PayloadId(self.payloads.len() as u32 - 1)
     }
 }
 
@@ -518,7 +517,7 @@ fn emit_code(dex: &DexFile, code: &CodeItem, builder: &mut Builder) -> Result<Co
         code,
         index_of,
         payloads: Vec::new(),
-        register_lists: Vec::new(),
+        register_lists: RegisterLists::default(),
     };
     let mut insns = Vec::with_capacity(builder_code.index_of.len());
     let mut pc = 0usize;
@@ -625,10 +624,10 @@ fn emit_insn(builder: &mut CodeBuilder, pc: usize) -> Result<Insn, String> {
                 ][..(aa >> 4) as usize]
                     .to_vec()
             };
-            let registers = builder.registers(regs);
+            let registers = builder.registers(&regs)?;
             let proto = ProtoId(stream[pc + 3] as u32);
             let aux = builder.payload(Payload::InvokePolymorphic { proto, registers });
-            return Ok(insn(Op::InvokePolymorphic, range as u16, method, aux));
+            return Ok(insn(Op::InvokePolymorphic, range as u16, method, aux.0));
         }
         0xfc | 0xfd => {
             let range = op_byte == 0xfd;
@@ -646,8 +645,8 @@ fn emit_insn(builder: &mut CodeBuilder, pc: usize) -> Result<Insn, String> {
                 ][..(aa >> 4) as usize]
                     .to_vec()
             };
-            let aux = builder.registers(regs);
-            return Ok(insn(Op::InvokeCustom, range as u16, site, aux));
+            let aux = builder.registers(&regs)?;
+            return Ok(insn(Op::InvokeCustom, range as u16, site, aux.0));
         }
         0xfe => return Ok(insn(Op::ConstMethodHandle, aa, stream[pc + 1] as u32, 0)),
         0xff => return Ok(insn(Op::ConstMethodType, aa, stream[pc + 1] as u32, 0)),
@@ -667,16 +666,17 @@ fn emit_insn(builder: &mut CodeBuilder, pc: usize) -> Result<Insn, String> {
                 sub_reg(sub, second),
             ))
         };
-    let invoke = |builder: &mut CodeBuilder, kind: InvokeKind, range: bool| {
-        let regs = decoded.arg_list().iter().map(|r| *r as u16).collect();
-        let aux = builder.registers(regs);
-        insn(
-            Op::Invoke,
-            kind as u16 | if range { INVOKE_RANGE_BIT } else { 0 },
-            index,
-            aux,
-        )
-    };
+    let invoke =
+        |builder: &mut CodeBuilder, kind: InvokeKind, range: bool| -> Result<Insn, String> {
+            let regs: Vec<u16> = decoded.arg_list().iter().map(|r| *r as u16).collect();
+            let aux = builder.registers(&regs)?;
+            Ok(insn(
+                Op::Invoke,
+                kind as u16 | if range { INVOKE_RANGE_BIT } else { 0 },
+                index,
+                aux.0,
+            ))
+        };
     Ok(match op_byte {
         0x00 => insn(Op::Nop, 0, 0, 0),
         0x01..=0x09 => insn(Op::Move, va, vb as u32, ((op_byte - 1) / 3) as u32),
@@ -692,7 +692,7 @@ fn emit_insn(builder: &mut CodeBuilder, pc: usize) -> Result<Insn, String> {
                 operand: Operand::Lit64,
                 dst: va,
                 src: 0,
-                aux,
+                aux: aux.0,
             }
         }
         0x1a | 0x1b => insn(Op::ConstString, va, index, 0),
@@ -704,9 +704,9 @@ fn emit_insn(builder: &mut CodeBuilder, pc: usize) -> Result<Insn, String> {
         0x22 => insn(Op::NewInstance, va, index, 0),
         0x23 => insn(Op::NewArray, va, index, vb as u32),
         0x24 | 0x25 => {
-            let regs = decoded.arg_list().iter().map(|r| *r as u16).collect();
-            let aux = builder.registers(regs);
-            insn(Op::FilledNewArray, (op_byte == 0x25) as u16, index, aux)
+            let regs: Vec<u16> = decoded.arg_list().iter().map(|r| *r as u16).collect();
+            let aux = builder.registers(&regs)?;
+            insn(Op::FilledNewArray, (op_byte == 0x25) as u16, index, aux.0)
         }
         0x26 | 0x2b | 0x2c => {
             let payload = emit_payload(builder, pc, lit)?;
@@ -718,7 +718,7 @@ fn emit_insn(builder: &mut CodeBuilder, pc: usize) -> Result<Insn, String> {
                     Op::Switch
                 },
                 va,
-                aux,
+                aux.0,
                 0,
             )
         }
@@ -766,7 +766,7 @@ fn emit_insn(builder: &mut CodeBuilder, pc: usize) -> Result<Insn, String> {
                 InvokeKind::Interface,
             ][(op_byte - 0x6e) as usize],
             false,
-        ),
+        )?,
         0x74..=0x78 => invoke(
             builder,
             [
@@ -777,7 +777,7 @@ fn emit_insn(builder: &mut CodeBuilder, pc: usize) -> Result<Insn, String> {
                 InvokeKind::Interface,
             ][(op_byte - 0x74) as usize],
             true,
-        ),
+        )?,
         0x7b..=0x8f => insn(Op::Unary, va, vb as u32, (op_byte - 0x7b) as u32),
         0x90..=0xaf => insn(
             Op::Binary,

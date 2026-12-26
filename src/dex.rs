@@ -1284,7 +1284,7 @@ impl DexFile {
                         words.extend([(op + insn.subop() as u16) | (dst << 8), src as u16]);
                     }
                     Op::Invoke => {
-                        let regs = &code.register_lists[aux as usize];
+                        let regs = code.register_lists[aux as usize];
                         let kind = insn.invoke_kind().ok_or("bad invoke kind")?;
                         let base = match kind {
                             InvokeKind::Virtual => 0x6e,
@@ -1294,7 +1294,7 @@ impl DexFile {
                             InvokeKind::Interface => 0x72,
                         };
                         if insn.is_range() {
-                            let first = regs.first().copied().unwrap_or(0);
+                            let first = regs.first().unwrap_or(0);
                             words.extend([
                                 (base + 6) | ((regs.len() as u16) << 8),
                                 src as u16,
@@ -1304,7 +1304,7 @@ impl DexFile {
                             if regs.len() > 5 {
                                 return Err("invoke register list over 5 without range".into());
                             }
-                            let get = |i: usize| regs.get(i).copied().unwrap_or(0);
+                            let get = |i: usize| regs.get(i).unwrap_or(0);
                             words.extend([
                                 base | (get(4) & 0xf) << 8 | (regs.len() as u16) << 12,
                                 src as u16,

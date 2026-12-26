@@ -56,6 +56,7 @@ id_type!(MethodId);
 id_type!(ClassId);
 id_type!(InsnId);
 id_type!(PayloadId);
+id_type!(RegisterListId);
 id_type!(CallSiteId);
 id_type!(MethodHandleId);
 
@@ -360,6 +361,89 @@ impl Insn {
     }
 }
 
+/// Argument registers for invoke and filled-new-array, inline.
+/// Up to five registers are stored expanded; a longer list is a
+/// contiguous range stored as first register plus count, which is
+/// the only form longer than five the encodings allow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct RegisterList {
+    regs: [u16; 5],
+    count: u16,
+}
+
+impl RegisterList {
+    pub fn new(regs: &[u16]) -> Result<Self, String> {
+        if regs.len() > 5 && !regs.windows(2).all(|pair| pair[1] == pair[0] + 1) {
+            return Err("register list over 5 without range".to_string());
+        }
+        let mut stored = [0; 5];
+        stored[..regs.len().min(5)].copy_from_slice(&regs[..regs.len().min(5)]);
+        Ok(Self {
+            regs: stored,
+            count: regs.len() as u16,
+        })
+    }
+
+    pub fn range(first: u16, count: u16) -> Self {
+        let mut regs = [0; 5];
+        for (index, reg) in regs.iter_mut().enumerate().take((count as usize).min(5)) {
+            *reg = first + index as u16;
+        }
+        Self { regs, count }
+    }
+
+    pub fn len(self) -> usize {
+        self.count as usize
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.count == 0
+    }
+
+    pub fn first(self) -> Option<u16> {
+        self.get(0)
+    }
+
+    pub fn get(self, index: usize) -> Option<u16> {
+        if index >= self.len() {
+            return None;
+        }
+        Some(if self.count > 5 {
+            self.regs[0] + index as u16
+        } else {
+            self.regs[index]
+        })
+    }
+
+    pub fn iter(self) -> impl Iterator<Item = u16> {
+        (0..self.len()).map(move |index| self.get(index).unwrap())
+    }
+}
+
+const _: () = assert!(std::mem::size_of::<RegisterList>() == 12);
+
+/// Central register-list table builder shared by both frontends.
+#[derive(Debug, Default)]
+pub struct RegisterLists {
+    lists: Vec<RegisterList>,
+}
+
+impl RegisterLists {
+    pub fn push(&mut self, regs: &[u16]) -> Result<RegisterListId, String> {
+        self.lists.push(RegisterList::new(regs)?);
+        Ok(RegisterListId(self.lists.len() as u32 - 1))
+    }
+
+    pub fn push_range(&mut self, first: u16, count: u16) -> RegisterListId {
+        self.lists.push(RegisterList::range(first, count));
+        RegisterListId(self.lists.len() as u32 - 1)
+    }
+
+    pub fn into_boxed_slice(self) -> Box<[RegisterList]> {
+        self.lists.into_boxed_slice()
+    }
+}
+
 /// Switch and fill-array payload, lifted out of the instruction
 /// stream. Targets are instruction indexes, never byte offsets.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -379,7 +463,7 @@ pub enum Payload {
     /// and the argument registers.
     InvokePolymorphic {
         proto: ProtoId,
-        registers: u32,
+        registers: RegisterListId,
     },
     FillArray {
         element_width: u8,
@@ -523,7 +607,7 @@ pub struct Code {
     pub payloads: Box<[Payload]>,
     /// Register lists for invoke and filled-new-array, indexed by
     /// `Insn::aux` for those operations.
-    pub register_lists: Box<[Box<[u16]>]>,
+    pub register_lists: Box<[RegisterList]>,
     pub tries: Box<[Try]>,
     pub debug: DebugInfo,
 }
@@ -1124,8 +1208,11 @@ impl Program {
                         if proto.index() >= self.protos.len() {
                             return Err(format!("insn {i} proto {} out of range", proto.0));
                         }
-                        if (*registers as usize) >= code.register_lists.len() {
-                            return Err(format!("insn {i} register list {registers} out of range"));
+                        if registers.index() >= code.register_lists.len() {
+                            return Err(format!(
+                                "insn {i} register list {} out of range",
+                                registers.0
+                            ));
                         }
                     }
                     _ => return Err(format!("insn {i} invoke-polymorphic payload missing")),
@@ -1443,6 +1530,22 @@ mod tests {
         second.direct_methods = Box::new([]);
         distinct.classes = vec![distinct.classes[0].clone(), second].into_boxed_slice();
         distinct.validate().unwrap();
+    fn register_list_inline_and_range() {
+        let list = RegisterList::new(&[3, 1, 4]).unwrap();
+        assert_eq!(list.iter().collect::<Vec<_>>(), [3, 1, 4]);
+        let range = RegisterList::range(10, 9);
+        assert_eq!(range.len(), 9);
+        assert_eq!(range.first(), Some(10));
+        assert_eq!(range.get(8), Some(18));
+        assert_eq!(range.get(9), None);
+        assert_eq!(
+            range.iter().collect::<Vec<_>>(),
+            (10..19).collect::<Vec<_>>()
+        );
+        let compressed = RegisterList::new(&[5, 6, 7, 8, 9, 10, 11]).unwrap();
+        assert_eq!(compressed, RegisterList::range(5, 7));
+        assert!(RegisterList::new(&[0, 1, 2, 3, 4, 6]).is_err());
+        assert!(RegisterList::new(&[]).unwrap().is_empty());
     }
 
     #[test]

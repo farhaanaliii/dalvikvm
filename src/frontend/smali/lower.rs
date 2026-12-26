@@ -415,7 +415,7 @@ struct Lower<'a> {
     labels: HashMap<String, u32>,
     ast_payloads: &'a [AstPayload],
     payloads: Vec<Payload>,
-    register_lists: Vec<Box<[u16]>>,
+    register_lists: RegisterLists,
     outs: u16,
 }
 
@@ -470,9 +470,8 @@ impl Lower<'_> {
             return Err(format!("bad register list '{joined}'"));
         }
         self.outs = self.outs.max(regs.len() as u16);
-        let index = self.register_lists.len() as u32;
-        self.register_lists.push(regs.into_boxed_slice());
-        Ok((index, range))
+        let index = self.register_lists.push(&regs)?;
+        Ok((index.0, range))
     }
 
     fn label(&self, text: &str) -> Result<u32, String> {
@@ -1112,7 +1111,7 @@ fn lower_method(
                 .collect(),
             ast_payloads: &method.payloads,
             payloads: Vec::new(),
-            register_lists: Vec::new(),
+            register_lists: RegisterLists::default(),
             outs: 0,
         };
         let mut insns = Vec::new();
@@ -1288,7 +1287,18 @@ mod tests {
             code.insns.iter().map(|i| i.op).collect::<Vec<_>>(),
             [Op::StaticGet, Op::ConstString, Op::Invoke, Op::Return]
         );
-        assert_eq!(code.register_lists[0].as_ref(), [0, 1]);
+        assert_eq!(code.register_lists[0].iter().collect::<Vec<_>>(), [0, 1]);
+    }
+
+    #[test]
+    fn range_invoke_over_five_registers_lowers() {
+        let source = ".class Lx;\n.super Ljava/lang/Object;\n.method public static main()V\n.registers 12\ninvoke-static/range {v2..v10}, Lx;->target()V\nreturn-void\n.end method\n";
+        let program = lower(&parse(source).unwrap()).unwrap();
+        let code = program.classes[0].direct_methods[0].code.as_ref().unwrap();
+        assert!(code.insns[0].is_range());
+        let list = code.register_lists[code.insns[0].aux as usize];
+        assert_eq!(list.len(), 9);
+        assert_eq!(list.iter().collect::<Vec<_>>(), (2..11).collect::<Vec<_>>());
     }
 
     #[test]
