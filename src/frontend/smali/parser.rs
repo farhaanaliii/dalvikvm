@@ -597,6 +597,7 @@ pub fn parse(source: &str) -> Result<Class, ParseError> {
     let mut param_open: Option<(u32, bool)> = None;
     let mut active_locals: Vec<usize> = Vec::new();
     let mut field_open = false;
+    let mut member_seen = false;
 
     for tokens in &lines {
         let head = tokens[0].text.as_str();
@@ -717,6 +718,7 @@ pub fn parse(source: &str) -> Result<Class, ParseError> {
                 ".annotation" => annotations.push(annotation_start(head, tokens, line, Some(if param_open.is_some() { AnnotationTarget::Param } else { AnnotationTarget::Method }))?),
                 ".end" => return Err(stray_end_error(tokens, line)),
                 ".registers" | ".locals" => {
+                    if !current.insns.is_empty() { return Err(err(line, &format!("{head} must come before the first instruction"))); }
                     let value = tokens.get(1).filter(|_| tokens.len() == 2).and_then(|t| t.text.parse::<u16>().ok()).ok_or_else(|| err(line, &format!("malformed {head}, expected {head} <count>, got '{}'", texts(&tokens[1..]).join(" "))))?;
                     if current.registers.is_some() || current.locals.is_some() {
                         let previous = if current.registers.is_some() { ".registers" } else { ".locals" };
@@ -742,6 +744,9 @@ pub fn parse(source: &str) -> Result<Class, ParseError> {
         }
 
         if !matches!(head, ".annotation" | ".end") { field_open = false; }
+        if class.name.is_empty() && head != ".class" { return Err(err(line, &format!(".class must come before {head}"))); }
+        if member_seen && matches!(head, ".super" | ".source" | ".implements") { return Err(err(line, &format!("{head} must come before .field and .method"))); }
+        if member_seen && head == ".annotation" && !field_open { return Err(err(line, ".annotation for the class must come before .field and .method")); }
         match head {
             ".class" => {
                 if !class.name.is_empty() { return Err(err(line, "duplicate .class in this file")); }
@@ -769,6 +774,7 @@ pub fn parse(source: &str) -> Result<Class, ParseError> {
             ".end" if field_open && tokens.get(1).is_some_and(|t| t.text == "field") => field_open = false,
             ".end" => return Err(stray_end_error(tokens, line)),
             ".field" => {
+                member_seen = true;
                 let parts = texts(&tokens[1..]);
                 let signature = field_signature(&parts).ok_or_else(|| err(line, &format!("malformed .field descriptor, expected .field <access> <name>:<type>, got '{}'", parts.join(" "))))?;
                 let (name, ty) = signature.split_once(':').unwrap();
@@ -784,6 +790,7 @@ pub fn parse(source: &str) -> Result<Class, ParseError> {
                 field_open = true;
             }
             ".method" => {
+                member_seen = true;
                 field_open = false;
                 let parts = texts(&tokens[1..]);
                 let (signature, access) = parts.split_last().ok_or_else(|| err(line, ".method needs a signature"))?;
@@ -1121,7 +1128,7 @@ mod tests {
     fn stray_end_directives_name_the_missing_open() {
         let field = parse(".class Lx;\n.end field\n").unwrap_err();
         assert_eq!((field.line, field.message.as_str()), (2, ".end field without a preceding .field"));
-        let closed_field = parse(".class Lx;\n.field public count:I\n.source \"x\"\n.end field\n").unwrap_err();
+        let closed_field = parse(".class Lx;\n.field public count:I\n.method public f()V\n.registers 1\n.end field\nreturn-void\n.end method\n").unwrap_err();
         assert_eq!(closed_field.message, ".end field without a preceding .field");
         let annotation = parse(".class Lx;\n.method public static f()V\n.registers 1\n.end annotation\nreturn-void\n.end method\n").unwrap_err();
         assert_eq!(annotation.message, ".end annotation without a preceding .annotation");
@@ -1197,6 +1204,23 @@ mod tests {
             (".class Lx;\n.method public static f()V\n.registers 1\ncheck-cast v0, Lbad\nreturn-void\n.end method\n", "malformed check-cast descriptor 'Lbad', expected a type descriptor"),
             (".class Lx;\n.method public static f()V\n.registers 1\nsget v0, Lx;->count:Q\nreturn-void\n.end method\n", "malformed sget reference 'Lx;->count:Q', expected Lowner;->name:type or Lowner;->name(<parameter types>)<return type>"),
             (".class Lx;\n.method public static f()V\n.registers 1\ninvoke-static {}, Lx;->make(Q)V\nreturn-void\n.end method\n", "malformed invoke-static descriptor 'make(Q)V', expected name(<parameter types>)<return type>"),
+        ] {
+            assert_eq!(parse(source).unwrap_err().message, message, "{source}");
+        }
+    }
+
+    #[test]
+    fn directive_ordering_is_exact() {
+        let valid = parse(".class Lx;\n.source \"x.java\"\n.super Ljava/lang/Object;\n.implements La;\n.annotation runtime LMeta;\n.end annotation\n.field public count:I\n.annotation build LMeta;\n.end annotation\n.end field\n.method public f(I)V\n.param p0\n.registers 2\nreturn-void\n.end method\n").unwrap();
+        assert_eq!((valid.fields.len(), valid.methods.len(), valid.annotations.len()), (1, 1, 1));
+        for (source, message) in [
+            (".super Ljava/lang/Object;\n.class Lx;\n", ".class must come before .super"),
+            (".field public count:I\n.class Lx;\n", ".class must come before .field"),
+            (".class Lx;\n.field public count:I\n.super Ljava/lang/Object;\n", ".super must come before .field and .method"),
+            (".class Lx;\n.method public f()V\n.registers 1\nreturn-void\n.end method\n.source \"x.java\"\n", ".source must come before .field and .method"),
+            (".class Lx;\n.field public count:I\n.end field\n.annotation runtime LMeta;\n.end annotation\n", ".annotation for the class must come before .field and .method"),
+            (".class Lx;\n.method public f()V\nnop\n.registers 1\nreturn-void\n.end method\n", ".registers must come before the first instruction"),
+            (".class Lx;\n.method public f(I)V\nnop\n.locals 1\nreturn-void\n.end method\n", ".locals must come before the first instruction"),
         ] {
             assert_eq!(parse(source).unwrap_err().message, message, "{source}");
         }
