@@ -197,24 +197,6 @@ pub const RANGE_BIT: u16 = 1;
 /// float and double add/sub/mul/div/rem (0..32); BinaryLit
 /// lit16 add/rsub/mul/div/rem/and/or/xor then lit8 add/rsub/mul/
 /// div/rem/and/or/xor/shl/shr/ushr (0..19).
-pub fn subop_limit(op: Op) -> Option<u32> {
-    Some(match op {
-        Op::Monitor => 2,
-        Op::Compare => 5,
-        Op::Branch => 12,
-        Op::ArrayGet
-        | Op::ArrayPut
-        | Op::InstanceGet
-        | Op::InstancePut
-        | Op::StaticGet
-        | Op::StaticPut => 7,
-        Op::Unary => 21,
-        Op::Binary => 32,
-        Op::BinaryLit => 19,
-        _ => return None,
-    })
-}
-
 /// What `aux` means for an operation, one central table.
 /// Aux bit split, frozen: SubOp keeps the sub-operation in aux
 /// bits 0..16 and requires bits 16..32 zero. SubOpReg keeps the
@@ -251,42 +233,30 @@ pub enum AuxKind {
 /// documented on Insn, the only operand-shape definition.
 /// Frontends emit from this table, validation enforces it,
 /// predecode reads it. No other place may restate operand shapes.
-#[inline]
-pub fn operand_spec(op: Op) -> (Operand, AuxKind) {
+const OP_SPEC: [(Operand, AuxKind, u32); 35] = {
     use AuxKind as A;
     use Operand as O;
-    match op {
-        Op::Nop => (O::None, A::None),
-        Op::Goto => (O::BranchTarget, A::None),
-        Op::MoveException => (O::None, A::Move),
-        Op::Throw => (O::Reg, A::None),
-        Op::Move => (O::Reg, A::Move),
-        Op::MoveResult => (O::None, A::Move),
-        Op::Return => (O::None, A::Return),
-        Op::Const => (O::Lit32, A::Const),
-        Op::ConstString => (O::StringRef, A::None),
-        Op::ConstClass | Op::NewInstance => (O::TypeRef, A::None),
-        Op::CheckCast => (O::TypeRef, A::CheckCast),
-        Op::InstanceOf => (O::TypeRef, A::SecondReg),
-        Op::Monitor => (O::Reg, A::SubOp),
-        Op::ArrayLength => (O::Reg, A::None),
-        Op::NewArray => (O::TypeRef, A::SecondReg),
-        Op::FilledNewArray => (O::TypeRef, A::RegisterList),
-        Op::FillArrayData | Op::Switch => (O::PayloadRef, A::None),
-        Op::Compare => (O::Reg, A::SubOpReg),
-        Op::Branch => (O::BranchTarget, A::SubOpReg),
-        Op::ArrayGet | Op::ArrayPut => (O::Reg, A::SubOpReg),
-        Op::InstanceGet | Op::InstancePut => (O::FieldRef, A::SubOpReg),
-        Op::StaticGet | Op::StaticPut => (O::FieldRef, A::SubOp),
-        Op::Invoke => (O::MethodRef, A::Invoke),
-        Op::InvokePolymorphic => (O::MethodRef, A::InvokePolymorphic),
-        Op::InvokeCustom => (O::CallSiteRef, A::RegisterList),
-        Op::ConstMethodHandle => (O::MethodHandleRef, A::None),
-        Op::ConstMethodType => (O::ProtoRef, A::None),
-        Op::Unary => (O::Reg, A::SubOp),
-        Op::Binary => (O::Reg, A::SubOpReg),
-        Op::BinaryLit => (O::Lit32, A::SubOpReg),
-    }
+    [
+        (O::None, A::None, 0), (O::Reg, A::Move, 0), (O::None, A::Move, 0), (O::None, A::Move, 0),
+        (O::None, A::Return, 0), (O::Lit32, A::Const, 0), (O::StringRef, A::None, 0), (O::TypeRef, A::None, 0),
+        (O::Reg, A::SubOp, 2), (O::TypeRef, A::CheckCast, 0), (O::TypeRef, A::SecondReg, 0), (O::Reg, A::None, 0),
+        (O::TypeRef, A::None, 0), (O::TypeRef, A::SecondReg, 0), (O::TypeRef, A::RegisterList, 0), (O::PayloadRef, A::None, 0),
+        (O::Reg, A::None, 0), (O::BranchTarget, A::None, 0), (O::PayloadRef, A::None, 0), (O::Reg, A::SubOpReg, 5),
+        (O::BranchTarget, A::SubOpReg, 12), (O::Reg, A::SubOpReg, 7), (O::Reg, A::SubOpReg, 7), (O::FieldRef, A::SubOpReg, 7),
+        (O::FieldRef, A::SubOpReg, 7), (O::FieldRef, A::SubOp, 7), (O::FieldRef, A::SubOp, 7), (O::MethodRef, A::Invoke, 0),
+        (O::Reg, A::SubOp, 21), (O::Reg, A::SubOpReg, 32), (O::Lit32, A::SubOpReg, 19), (O::MethodRef, A::InvokePolymorphic, 0),
+        (O::CallSiteRef, A::RegisterList, 0), (O::MethodHandleRef, A::None, 0), (O::ProtoRef, A::None, 0),
+    ]
+};
+
+#[inline]
+pub fn operand_spec(op: Op) -> (Operand, AuxKind) {
+    let (operand, aux, _) = OP_SPEC[op as usize];
+    (operand, aux)
+}
+
+pub fn subop_limit(op: Op) -> Option<u32> {
+    match OP_SPEC[op as usize].2 { 0 => None, limit => Some(limit) }
 }
 
 /// One compact instruction. Field homes, frozen: `dst` is the
