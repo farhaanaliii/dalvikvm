@@ -1607,7 +1607,7 @@ fn parse_parameter_annotations(bytes: &[u8], offset: usize, expected: usize, ctx
     check_count(size, reader.remaining(), 4, "parameter annotations")?;
     if size > expected { return Err(format!("DEX parameter annotations has {} entries, expected at most {} parameters", size, expected)); }
     charge_amplification(ctx.materialized, (expected + 1) * 64, ctx.budget, "parameter annotations")?;
-    let mut list = Vec::with_capacity(expected);
+    let mut list = Vec::with_capacity(size);
     for _ in 0..size {
         let set_off = reader.read_u32()? as usize;
         if set_off == 0 { list.push(Vec::new()); continue; }
