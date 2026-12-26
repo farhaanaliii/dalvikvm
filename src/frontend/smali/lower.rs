@@ -20,6 +20,10 @@ struct Builder {
     field_ids: HashMap<String, FieldId>,
     methods: Vec<MethodRef>,
     method_ids: HashMap<String, MethodId>,
+    method_handles: Vec<MethodHandle>,
+    handle_ids: HashMap<String, MethodHandleId>,
+    call_sites: Vec<CallSite>,
+    site_ids: HashMap<String, CallSiteId>,
 }
 
 impl Builder {
@@ -106,7 +110,115 @@ impl Builder {
         self.method_ids.insert(reference.into(), id);
         Ok(id)
     }
+
+    fn handle(&mut self, reference: &str) -> Result<MethodHandleId, String> {
+        if let Some(id) = self.handle_ids.get(reference) {
+            return Ok(*id);
+        }
+        let (kind, target) = reference
+            .split_once('@')
+            .ok_or_else(|| format!("bad method handle '{reference}'"))?;
+        let kind = HANDLE_KINDS
+            .iter()
+            .position(|name| *name == kind)
+            .ok_or_else(|| format!("bad method handle kind '{kind}'"))? as u8;
+        let target = if kind <= 0x03 {
+            HandleTarget::Field(self.field(target)?)
+        } else {
+            HandleTarget::Method(self.method(target)?)
+        };
+        let id = MethodHandleId(self.method_handles.len() as u32);
+        self.method_handles.push(MethodHandle { kind, target });
+        self.handle_ids.insert(reference.into(), id);
+        Ok(id)
+    }
+
+    fn annotation_value(&mut self, text: &str) -> Result<AnnotationValue, String> {
+        Ok(match text {
+            "true" => AnnotationValue::Boolean(true),
+            "false" => AnnotationValue::Boolean(false),
+            "null" => AnnotationValue::Null,
+            _ if text.starts_with('"') => AnnotationValue::String(self.string(&unescape(text)?)),
+            _ if text.starts_with('(') => {
+                // No handle/proto annotation variant exists; the dex
+                // frontend stores these ids as Long, match it exactly.
+                AnnotationValue::Long(self.proto(text)?.0 as i64)
+            }
+            _ if text.contains('@') => AnnotationValue::Long(self.handle(text)?.0 as i64),
+            _ if text.contains("->") => AnnotationValue::Field(self.field(text)?),
+            _ if text.starts_with('L') || text.starts_with('[') => {
+                AnnotationValue::Type(self.ty(text))
+            }
+            _ if text.starts_with('\'') && text.ends_with('\'') && text.len() >= 3 => {
+                let inner = &text[1..text.len() - 1];
+                let mut chars = inner.chars();
+                let value = match (chars.next(), chars.next()) {
+                    (Some(ch), None) => ch as u32,
+                    _ => return Err(format!("bad char literal '{text}'")),
+                };
+                AnnotationValue::Char(
+                    u16::try_from(value).map_err(|_| format!("bad char literal '{text}'"))?,
+                )
+            }
+            _ if text.ends_with(['L', 'l']) => AnnotationValue::Long(parse_int(text)?),
+            _ if text.ends_with(['f', 'F']) => AnnotationValue::Float(
+                text[..text.len() - 1]
+                    .parse()
+                    .map_err(|_| format!("bad float literal '{text}'"))?,
+            ),
+            _ if text.contains('.') || text.contains(['e', 'E']) && !text.starts_with("0x") => {
+                AnnotationValue::Double(
+                    text.parse()
+                        .map_err(|_| format!("bad double literal '{text}'"))?,
+                )
+            }
+            _ => AnnotationValue::Int(parse_int(text)? as i32),
+        })
+    }
+
+    fn call_site(
+        &mut self,
+        reference: &str,
+        bootstrap: &str,
+        args: &[String],
+    ) -> Result<CallSiteId, String> {
+        let key = format!("{reference} {bootstrap} {}", args.join(" "));
+        if let Some(id) = self.site_ids.get(&key) {
+            return Ok(*id);
+        }
+        let open = reference
+            .find('(')
+            .ok_or_else(|| format!("bad call site '{reference}'"))?;
+        let site = CallSite {
+            bootstrap: self.handle(bootstrap)?,
+            name: self.string(&reference[..open]),
+            proto: self.proto(&reference[open..])?,
+            args: args
+                .iter()
+                .map(|arg| self.annotation_value(arg))
+                .collect::<Result<Vec<_>, _>>()?
+                .into_boxed_slice(),
+        };
+        let id = CallSiteId(self.call_sites.len() as u32);
+        self.call_sites.push(site);
+        self.site_ids.insert(key, id);
+        Ok(id)
+    }
 }
+
+/// Dex method-handle kind numbering, index is the kind.
+const HANDLE_KINDS: [&str; 9] = [
+    "static-put",
+    "static-get",
+    "instance-put",
+    "instance-get",
+    "invoke-static",
+    "invoke-instance",
+    "invoke-constructor",
+    "invoke-direct",
+    "invoke-interface",
+];
+
 
 fn split_signature(signature: &str) -> Result<(Vec<&str>, &str), String> {
     let close = signature
@@ -371,6 +483,36 @@ impl Lower<'_> {
                 return Ok(make(Op::Invoke, dst, method.0, list_index));
             }
         }
+        if mnemonic == "invoke-polymorphic" || mnemonic == "invoke-polymorphic/range" {
+            let (signature, rest) = ops
+                .split_last()
+                .ok_or_else(|| bad("{registers}, method, signature"))?;
+            let (reference, list) = rest
+                .split_last()
+                .ok_or_else(|| bad("{registers}, method, signature"))?;
+            let (registers, range) = self.reg_list(list)?;
+            let proto = self.builder.proto(signature)?;
+            let method = self.builder.method(reference)?;
+            let aux = self.payloads.len() as u32;
+            self.payloads
+                .push(Payload::InvokePolymorphic { proto, registers });
+            let dst = u16::from(range || mnemonic.ends_with("/range")) * RANGE_BIT;
+            return Ok(make(Op::InvokePolymorphic, dst, method.0, aux));
+        }
+        if mnemonic == "invoke-custom" || mnemonic == "invoke-custom/range" {
+            let close = ops
+                .iter()
+                .position(|op| op.contains('}'))
+                .ok_or_else(|| bad("{registers}, call-site, bootstrap, [args]"))?;
+            let rest = &ops[close + 1..];
+            if rest.len() < 2 {
+                return Err(bad("{registers}, call-site, bootstrap, [args]"));
+            }
+            let (list_index, range) = self.reg_list(&ops[..=close])?;
+            let site = self.builder.call_site(&rest[0], &rest[1], &rest[2..])?;
+            let dst = u16::from(range || mnemonic.ends_with("/range")) * RANGE_BIT;
+            return Ok(make(Op::InvokeCustom, dst, site.0, list_index));
+        }
         if let Some(subop) = UNARY.iter().position(|name| *name == mnemonic) {
             if ops.len() != 2 {
                 return Err(bad("destination, source"));
@@ -564,6 +706,20 @@ impl Lower<'_> {
                 let ty = self.builder.ty(&ops[1]);
                 Ok(make(op, self.reg(&ops[0])?, ty.0, 0))
             }
+            "const-method-handle" => {
+                if ops.len() != 2 {
+                    return Err(bad("destination, method-handle"));
+                }
+                let handle = self.builder.handle(&ops[1])?;
+                Ok(make(Op::ConstMethodHandle, self.reg(&ops[0])?, handle.0, 0))
+            }
+            "const-method-type" => {
+                if ops.len() != 2 {
+                    return Err(bad("destination, signature"));
+                }
+                let proto = self.builder.proto(&ops[1])?;
+                Ok(make(Op::ConstMethodType, self.reg(&ops[0])?, proto.0, 0))
+            }
             "check-cast" => {
                 let ty = self.builder.ty(&ops[1]);
                 Ok(make(
@@ -744,8 +900,8 @@ pub fn lower(class: &AstClass) -> Result<Program, String> {
         protos: builder.protos.into_boxed_slice(),
         fields: builder.fields.into_boxed_slice(),
         methods: builder.methods.into_boxed_slice(),
-        method_handles: Box::new([]),
-        call_sites: Box::new([]),
+        method_handles: builder.method_handles.into_boxed_slice(),
+        call_sites: builder.call_sites.into_boxed_slice(),
         classes: vec![Class {
             ty,
             access_flags: access_flags(&class.access)?,
@@ -859,6 +1015,44 @@ mod tests {
                 (Op::Return, 0, 0, 0, 0),
             ]
         );
+    }
+
+    #[test]
+    fn invoke_and_const_method_family_lowers() {
+        let class = parse(".class Lx;\n.super Ljava/lang/Object;\n.method public static f()V\n.registers 4\ninvoke-polymorphic {v0, v1}, Ljava/lang/invoke/MethodHandle;->invoke([Ljava/lang/Object;)Ljava/lang/Object;, (I)Ljava/lang/Object;\ninvoke-polymorphic/range {v0 .. v1}, Ljava/lang/invoke/MethodHandle;->invokeExact([Ljava/lang/Object;)Ljava/lang/Object;, (I)Ljava/lang/Object;\ninvoke-custom {v0}, site(I)V, invoke-static@Lx;->boot(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;, \"arg\", 0x7\ninvoke-custom/range {v0 .. v1}, site2()V, invoke-static@Lx;->boot(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;\nconst-method-handle v2, invoke-static@Lx;->boot(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;\nconst-method-handle v2, static-get@Lx;->field:I\nconst-method-type v3, (II)I\nreturn-void\n.end method\n").unwrap();
+        let program = lower(&class).unwrap();
+        let code = program.classes[0].direct_methods[0].code.as_ref().unwrap();
+        let ops: Vec<_> = code.insns.iter().map(|i| (i.op, i.dst)).collect();
+        assert_eq!(
+            ops,
+            [
+                (Op::InvokePolymorphic, 0),
+                (Op::InvokePolymorphic, RANGE_BIT),
+                (Op::InvokeCustom, 0),
+                (Op::InvokeCustom, RANGE_BIT),
+                (Op::ConstMethodHandle, 2),
+                (Op::ConstMethodHandle, 2),
+                (Op::ConstMethodType, 3),
+                (Op::Return, 0),
+            ]
+        );
+        assert_eq!(code.register_lists.len(), 4);
+        assert_eq!(code.register_lists[0].as_ref(), [0, 1]);
+        assert!(matches!(
+            code.payloads[0],
+            Payload::InvokePolymorphic { registers: 0, .. }
+        ));
+        assert_eq!(program.method_handles.len(), 2);
+        assert_eq!(program.method_handles[0].kind, 4);
+        assert_eq!(program.method_handles[1].kind, 1);
+        assert_eq!(program.call_sites.len(), 2);
+        assert_eq!(program.call_sites[0].args.len(), 2);
+        assert!(matches!(
+            program.call_sites[0].args[1],
+            AnnotationValue::Int(7)
+        ));
+        assert_eq!(code.insns[4].src, 0);
+        assert_eq!(code.insns[5].src, 1);
     }
 
     #[test]
