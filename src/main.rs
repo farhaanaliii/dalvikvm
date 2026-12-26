@@ -35,6 +35,9 @@ unchanged. There is no -jar option; put the dex file on -cp instead.
 An .apk, or a .jar packaged with classes.dex inside (how D8/ECJ ship
 in some Android toolchains), also works on -cp: the dex inside runs.
 A normal Java .jar of JVM .class files does not run.
+Smali (.smali) input is planned, not implemented in this build:
+a .smali class argument or classpath entry fails with an error
+naming the file. Assemble smali to dex externally and run that.
 
 Options that do something here:
   -cp <path>              classpath: .dex file, archive containing dex
@@ -48,14 +51,13 @@ Options that do something here:
   -Xss<size>              stack size, mapped to a call-depth limit
                           (size in KiB, minimum depth 100)
   -verbose:<tags>         comma-separated. Only class is wired up
-                          (dex loading and invoke tracing). The other
-                          tags the original accepts (gc, jit, jni,
-                          collector, compiler, deopt, dex, heap,
-                          interpreter, jdwp, monitor, oat, profiler,
-                          signals, startup, threads, verifier) are
-                          accepted, print a notice that they are not
-                          implemented here, and produce no output.
-                          Unknown or empty tags error.
+                          (dex loading and invoke tracing). Other
+                          accepted tags (gc, jit, jni, collector,
+                          compiler, deopt, dex, heap, interpreter,
+                          jdwp, monitor, oat, profiler, signals,
+                          startup, threads, verifier) print a
+                          not-implemented notice. Unknown or
+                          empty tags error.
   -verbose                same as -verbose:class,gc,jit,jni
   -showversion            print version, then run the class
   -version, --version     print rich version info and exit:
@@ -84,27 +86,20 @@ original single-dash options):
                           loop forever.
   --threads <n>           worker threads for parsing class
   --threads=<n>           definitions in large dex files (512 or
-                          more classes; smaller dex always parses
-                          sequentially). n is 1 to 64 and is
-                          honored exactly; 1 is fully sequential.
-                          Default is automatic: OS cores capped
-                          at 4. DALVIKVM_THREADS=<n> sets the same
-                          value; --threads wins over the
-                          environment. More threads use more CPU
-                          and can cut load wall time on large
-                          dex; memory stays roughly flat. If the
-                          OS refuses a worker spawn under
-                          resource pressure, that share parses
-                          sequentially instead of failing.
+                          more classes; smaller dex parses
+                          sequentially). n is 1 to 64, honored
+                          exactly; 1 is fully sequential.
+                          Default: OS cores capped at 4.
+                          DALVIKVM_THREADS=<n> sets the same
+                          value; --threads wins. A refused
+                          worker spawn parses sequentially.
 
-Accepted and ignored, so Android launch scripts keep working. This VM
-is an interpreter with no JIT, no oat files, and no agents. Options
-that already match this VM (interpreter-only, no oat, assertions off,
-dex checksum always verified) are silent. Options that request
-something this VM does not do (assertions on, agents, JDWP, bytecode
-verification, JNI tracing, method tracing, GC tuning) are accepted,
-print a one-line notice naming what will not happen, and the program
-still runs:
+Accepted and ignored, so Android launch scripts keep working.
+Options matching this VM (interpreter-only, no oat, assertions
+off, dex checksum always verified) are silent. Options asking
+for something it does not do (assertions on, agents, JDWP,
+verification, JNI or method tracing, GC tuning) print a
+one-line notice and the program still runs:
   -Xint, -Xzygote, -ea, -da, -esa, -dsa, -Xrs, -Xnoquithandler,
   -Xcheckdexsum, -Xno-dex-file-fallback, -Xrelocate, -Xnorelocate,
   -Xdex2oat, -Xnodex2oat, -Xno-dex2oat, -Ximage-dex2oat,
@@ -132,6 +127,34 @@ fn cli_error(message: &str) -> ! {
 }
 
 const MAX_THREADS: usize = 64;
+
+fn has_ext(path: &str, ext: &str) -> bool { Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case(ext)) }
+
+// One central check for input kinds, before any loading. Dex runs
+// today; smali is a planned second frontend and must fail by name,
+// never fall through to the dex parser or a class lookup.
+fn check_input_kinds(class_name: &str, entries: &[&str]) {
+    if has_ext(class_name, "smali") {
+        cli_error(&format!("'{}' is a smali source file, not a class name. Smali input is planned, not implemented in this build; assemble it to dex externally and run the dex.", class_name));
+    }
+
+    let smali: Vec<&&str> = entries.iter().filter(|entry| has_ext(entry, "smali")).collect();
+    if let Some(first) = smali.first() {
+        if !Path::new(first).exists() {
+            cli_error(&format!("Classpath entry not found: '{}'", first));
+        } else if smali.len() < entries.len() {
+            cli_error(&format!("Mixed smali and dex classpath entries are not supported: '{}' is smali. Run one input kind at a time; smali input is planned, not implemented in this build.", first));
+        } else {
+            cli_error(&format!("Smali input is planned, not implemented in this build: '{}'. Assemble it to dex externally and run the dex.", first));
+        }
+    }
+
+    for entry in entries {
+        if has_ext(entry, "class") || has_ext(entry, "java") {
+            cli_error(&format!("Unsupported classpath entry '{}': expected a .dex file, an archive containing dex (.apk, or .jar with classes.dex), or a directory of .dex files.", entry));
+        }
+    }
+}
 
 fn parse_threads(value: &str, source: &str) -> Result<usize, String> {
     let valid = !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit());
@@ -254,6 +277,20 @@ fn read_capped_file(path: &Path, label: &str) -> Result<Vec<u8>, String> {
     fs::read(path).map_err(|e| format!("Failed to read '{}': {}", label, e))
 }
 
+fn push_dex(result: &mut Vec<Arc<DexFile>>, data: &[u8], label: &str, verbose: bool, threads: usize) -> Result<(), String> {
+    if data.len() as u64 > MAX_DEX_ENTRY_BYTES {
+        return Err(format!("Dex file '{}' is {} bytes, over the {} byte limit", label, data.len(), MAX_DEX_ENTRY_BYTES));
+    }
+
+    let dex = DexFile::parse_with_threads(data, threads)?;
+    if verbose {
+        eprintln!("[Loaded {}]", label);
+    }
+
+    result.push(Arc::new(dex));
+    Ok(())
+}
+
 fn load_dex_from_path(path_str: &str, verbose: bool, threads: usize) -> Result<Vec<Arc<DexFile>>, String> {
     let path = Path::new(path_str);
     if !path.exists() {
@@ -309,25 +346,10 @@ fn load_dex_from_path(path_str: &str, verbose: bool, threads: usize) -> Result<V
                     return Err(format!("Dex entry '{}' in '{}' expands over the {} byte limit", name, path_str, MAX_DEX_ENTRY_BYTES));
                 }
 
-                let dex = DexFile::parse_with_threads(&buf, threads)?;
-
-                if verbose {
-                    eprintln!("[Loaded {}!/{}]", path.display(), name);
-                }
-
-                result.push(Arc::new(dex));
+                push_dex(&mut result, &buf, &format!("{}!/{}", path.display(), name), verbose, threads)?;
             }
         } else {
-            if data.len() as u64 > MAX_DEX_ENTRY_BYTES {
-                return Err(format!("Dex file '{}' is {} bytes, over the {} byte limit", path_str, data.len(), MAX_DEX_ENTRY_BYTES));
-            }
-
-            let dex = DexFile::parse_with_threads(&data, threads)?;
-            if verbose {
-                eprintln!("[Loaded {}]", path.display());
-            }
-
-            result.push(Arc::new(dex));
+            push_dex(&mut result, &data, path_str, verbose, threads)?;
         }
     } else if path.is_dir() {
         let mut total_dex_bytes: u64 = 0;
@@ -345,12 +367,7 @@ fn load_dex_from_path(path_str: &str, verbose: bool, threads: usize) -> Result<V
                     return Err(format!("Dex files in '{}' total over the {} byte limit", path_str, MAX_TOTAL_DEX_BYTES));
                 }
 
-                let dex = DexFile::parse_with_threads(&data, threads)?;
-                if verbose {
-                    eprintln!("[Loaded {}]", p.display());
-                }
-
-                result.push(Arc::new(dex));
+                push_dex(&mut result, &data, &p.display().to_string(), verbose, threads)?;
             }
         }
     }
@@ -478,15 +495,7 @@ fn run() -> i32 {
             for tag in tags.split(',') {
                 match tag {
                     "class" => vm.verbose.class = true,
-                    "jni" => {
-                        print_notice(&mut notices_shown, verbose_notice(tag));
-                    }
-                    "gc" => {
-                        print_notice(&mut notices_shown, verbose_notice(tag));
-                    }
-                    "jit" => {
-                        print_notice(&mut notices_shown, verbose_notice(tag));
-                    }
+                    "jni" | "gc" | "jit" => print_notice(&mut notices_shown, verbose_notice(tag)),
                     "" => cli_error("Unknown -verbose option: empty tag"),
                     _ if VERBOSE_TAGS.contains(&tag) => print_notice(&mut notices_shown, verbose_notice(tag)),
                     _ => cli_error(&format!("Unknown -verbose option {}", tag)),
@@ -570,34 +579,24 @@ fn run() -> i32 {
         classpath = "classes.dex".to_string();
     }
 
+    let mut entries = split_paths(&bootclasspath);
+    entries.extend(split_paths(&classpath));
+    check_input_kinds(&class_name, &entries);
+
     vm.properties.insert("java.class.path".to_string(), classpath.clone());
 
-    if !bootclasspath.is_empty() {
-        for entry in split_paths(&bootclasspath) {
+    for (entries, boot) in [(split_paths(&bootclasspath), true), (split_paths(&classpath), false)] {
+        for entry in entries {
             match load_dex_from_path(entry, vm.verbose.class, threads) {
-                Ok(dex_list) => {
-                    for dex in dex_list {
-                        vm.add_dex(dex);
-                    }
-                }
-                Err(err) => {
+                Ok(dex_list) => dex_list.into_iter().for_each(|dex| vm.add_dex(dex)),
+                Err(err) if boot => {
                     eprintln!("dalvikvm: Bootclasspath error: {}", err);
                     process::exit(1);
                 }
-            }
-        }
-    }
-
-    for entry in split_paths(&classpath) {
-        match load_dex_from_path(entry, vm.verbose.class, threads) {
-            Ok(dex_list) => {
-                for dex in dex_list {
-                    vm.add_dex(dex);
+                Err(err) => {
+                    eprintln!("dalvikvm: Failed to read classpath entry '{}': {}", entry, err);
+                    process::exit(1);
                 }
-            }
-            Err(err) => {
-                eprintln!("dalvikvm: Failed to read classpath entry '{}': {}", entry, err);
-                process::exit(1);
             }
         }
     }

@@ -228,3 +228,35 @@ fn cli_threads_arg_env_precedence_and_invalid() {
     assert!(stdout(&help).contains("--threads <n>"), "{}", stdout(&help));
     assert!(stdout(&help).contains("DALVIKVM_THREADS"), "{}", stdout(&help));
 }
+
+#[test]
+fn cli_smali_and_wrong_extension_inputs_fail_by_name() {
+    let dir = std::env::temp_dir().join(format!("dalvikvm-cli-smali-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let smali = dir.join("Main.smali");
+    std::fs::write(&smali, ".class public LMain;\n").expect("write smali");
+    let smali = smali.to_str().expect("smali path").to_string();
+    let dex = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ArrayInstanceofBehavior.dex");
+    let dex = dex.to_str().expect("fixture path").to_string();
+    let mixed = format!("{}{}{}", smali, if cfg!(windows) { ";" } else { ":" }, dex);
+
+    for (args, needle) in [
+        (vec!["-cp", &smali, "Main"], "Smali input is planned, not implemented"),
+        (vec!["-cp", "missing.smali", "Main"], "Classpath entry not found: 'missing.smali'"),
+        (vec!["-cp", &mixed, "Main"], "Mixed smali and dex classpath entries are not supported"),
+        (vec!["Main.smali"], "is a smali source file, not a class name"),
+        (vec!["-cp", "Main.class", "Main"], "Unsupported classpath entry 'Main.class'"),
+        (vec!["-cp", "Main.java", "Main"], "Unsupported classpath entry 'Main.java'"),
+    ] {
+        let out = run(&args);
+        assert!(!out.status.success(), "{:?}", args);
+        assert!(stderr(&out).contains(needle), "{:?}: {}", args, stderr(&out));
+        assert!(stderr(&out).contains("Usage: dalvikvm"), "{:?}: {}", args, stderr(&out));
+        assert!(stdout(&out).is_empty(), "{:?} must fail before execution", args);
+    }
+
+    let help = run(&["--help"]);
+    assert!(stdout(&help).contains("Smali (.smali) input is planned, not implemented"), "{}", stdout(&help));
+
+    std::fs::remove_dir_all(&dir).ok();
+}
