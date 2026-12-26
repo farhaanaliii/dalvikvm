@@ -727,7 +727,7 @@ fn hostile_audit_pins() {
     for (name, needle) in [
         ("MoveResultPlacement", "move-result must follow invoke"),
         ("MoveExceptionNotHandlerFirst", "move-exception must start a handler"),
-        ("DuplicateMember", "duplicate field member"),
+        ("DuplicateMember", "duplicate .field count:I in this class"),
         ("DuplicateInterface", "duplicate .implements Ljava/lang/Runnable; in this file"),
         ("CatchAllNotLast", "catch-all handler must be last"),
         ("PayloadVariantMismatch", "switch target label ':data' is not defined"),

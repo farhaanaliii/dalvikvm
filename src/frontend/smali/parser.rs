@@ -439,6 +439,11 @@ fn payload_finish(payload: PendingPayload, method: &mut Method) -> Result<(), Pa
 }
 
 
+fn field_signature(parts: &[String]) -> Option<&str> {
+    let end = parts.iter().position(|part| part == "=").unwrap_or(parts.len());
+    parts[..end].last().map(String::as_str).filter(|signature| signature.contains(':'))
+}
+
 fn parse_field_initial(tokens: &[Token], line: u32) -> Result<Option<AnnotationValue>, ParseError> {
     let parts = annotation_tokens(&tokens[1..]);
     let Some(at) = parts.iter().position(|part| part == "=") else { return Ok(None) };
@@ -671,8 +676,12 @@ pub fn parse(source: &str) -> Result<Class, ParseError> {
             ".end" if field_open && tokens.get(1).is_some_and(|t| t.text == "field") => field_open = false,
             ".end" => return Err(stray_end_error(tokens, line)),
             ".field" => {
+                let parts = texts(&tokens[1..]);
+                if let Some(signature) = field_signature(&parts) {
+                    if class.fields.iter().any(|field| field_signature(field) == Some(signature)) { return Err(err(line, &format!("duplicate .field {signature} in this class"))); }
+                }
                 class.field_initial_values.push(parse_field_initial(tokens, line)?);
-                class.fields.push(texts(&tokens[1..]));
+                class.fields.push(parts);
                 class.field_annotations.push(Vec::new());
                 field_open = true;
             }
@@ -956,6 +965,16 @@ mod tests {
         assert_eq!(array(1, "-128").unwrap().methods[0].payloads[0].kind, PayloadKind::FillArray { element_width: 1, data: vec![0x80] });
         assert_eq!(array(1, "256").unwrap_err().message, ".array-data element '256' does not fit element width 1");
         assert_eq!(array(1, "-129").unwrap_err().message, ".array-data element '-129' does not fit element width 1");
+    fn duplicate_fields_name_the_signature() {
+        let valid = parse(".class Lx;\n.field public count:I\n.field private count:J\n.field public name:Ljava/lang/String;\n").unwrap();
+        assert_eq!(valid.fields.len(), 3);
+        let duplicate = parse(".class Lx;\n.field public count:I\n.field private static count:I\n").unwrap_err();
+        assert_eq!((duplicate.line, duplicate.message.as_str()), (3, "duplicate .field count:I in this class"));
+        let initial = parse(".class Lx;\n.field public static count:I = 0x1\n.field public count:I\n").unwrap_err();
+        assert_eq!(initial.message, "duplicate .field count:I in this class");
+    }
+
+    #[test]
     fn stray_end_directives_name_the_missing_open() {
         let field = parse(".class Lx;\n.end field\n").unwrap_err();
         assert_eq!((field.line, field.message.as_str()), (2, ".end field without a preceding .field"));
