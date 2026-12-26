@@ -56,10 +56,11 @@ id_type!(CallSiteId);
 id_type!(MethodHandleId);
 
 /// Canonical operation. One variant per semantic operation family;
-/// the exact sub-operation (for example which arithmetic operator
-/// or which invoke kind) rides in [`Insn::aux`] using the same
-/// numbering the predecode stage already defines, so the opcode
-/// table stays the single source and is never duplicated here.
+/// the exact sub-operation rides in [`Insn::aux`] under the frozen
+/// IR numbering defined in this module ([`subop_limit`] and the
+/// per-family kind enums). IR numbering is its own authority:
+/// frontends translate dex/smali encodings into it and predecode
+/// translates out of it, neither side's numbering leaks in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u16)]
 pub enum Op {
@@ -147,9 +148,10 @@ pub enum ReturnKind {
 }
 
 /// Const sub-kind, final. `I32`: Operand::Lit32, value in `src`,
-/// aux = 0. `WideI64`: Operand::Lit64, `src` is the low 32 bits
-/// and the high 32 bits are stored in the method payload side
-/// table entry indexed by `aux` as Payload::WideConst. No other
+/// aux = 0. `WideI64`: Operand::Lit64, aux indexes the method
+/// payload side table entry Payload::WideConst, and that payload
+/// is the sole authority for the value: `src` must be 0 and is
+/// never read, so no second copy can disagree. No other
 /// wide-const encoding exists; frontends must not split a wide
 /// const into two instructions or truncate it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -159,11 +161,64 @@ pub enum ConstKind {
     WideI64 = 1,
 }
 
+/// Invoke kind, frozen IR numbering. Home is `Insn::dst` bits
+/// 0..3 for Op::Invoke (dst is otherwise unused there), with the
+/// range form in dst bit 3; every other dst bit must be 0. The
+/// register list stays in `aux` as a side-table index, so kind,
+/// range, method (`src`), and registers each have exactly one
+/// home. InvokeCustom, InvokePolymorphic, and FilledNewArray use
+/// dst bit 0 as their range flag, other dst bits 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u16)]
+pub enum InvokeKind {
+    Virtual = 0,
+    Super = 1,
+    Direct = 2,
+    Static = 3,
+    Interface = 4,
+}
+
+pub const INVOKE_RANGE_BIT: u16 = 1 << 3;
+pub const RANGE_BIT: u16 = 1;
+
+/// Frozen sub-operation numbering, IR-owned, sequential in dex
+/// opcode order within each family. `aux` low 16 bits hold the
+/// sub-operation; [`subop_limit`] is the central bound validation
+/// enforces per Op. Families: Compare cmp-long/cmpl-float/
+/// cmpg-float/cmpl-double/cmpg-double (0..5); Branch if-eq/ne/
+/// lt/ge/gt/le then if-eqz/nez/ltz/gez/gtz/lez (0..12, second
+/// register only below 6); Array and Field normal/wide/object/
+/// boolean/byte/char/short (0..7); Monitor enter/exit (0..2);
+/// Unary neg/not/convert in dex order (0..18); Binary int ops
+/// add/sub/mul/div/rem/and/or/xor/shl/shr/ushr, then long, then
+/// float and double add/sub/mul/div/rem (0..32); BinaryLit
+/// lit16 add/rsub/mul/div/rem/and/or/xor then lit8 add/rsub/mul/
+/// div/rem/and/or/xor/shl/shr/ushr (0..19).
+pub fn subop_limit(op: Op) -> Option<u32> {
+    Some(match op {
+        Op::Monitor => 2,
+        Op::Compare => 5,
+        Op::Branch => 12,
+        Op::ArrayGet
+        | Op::ArrayPut
+        | Op::InstanceGet
+        | Op::InstancePut
+        | Op::StaticGet
+        | Op::StaticPut => 7,
+        Op::Unary => 18,
+        Op::Binary => 32,
+        Op::BinaryLit => 19,
+        _ => return None,
+    })
+}
+
 /// What `aux` means for an operation, one central table.
-/// Sub-operation numbering for Compare/Branch/Unary/Binary/
-/// BinaryLit/Array/Invoke kinds is the predecode opcode numbering
-/// already defined outside IR, validated only as nonzero-free
-/// passthrough here; every other kind is fully defined in IR.
+/// Aux bit split, frozen: SubOp keeps the sub-operation in aux
+/// bits 0..16 and requires bits 16..32 zero. SubOpReg keeps the
+/// sub-operation in bits 0..16 and the second register (branch
+/// compare register, binary/array second operand, instance-field
+/// object register, binary-lit source register) in bits 16..32.
+/// No other packing of aux exists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AuxKind {
     /// aux must be 0.
@@ -172,67 +227,73 @@ pub enum AuxKind {
     Return,
     CheckCast,
     Const,
-    /// aux is a register-list side-table index.
+    /// aux is a register-list index; dst bit 0 is the range flag.
     RegisterList,
-    /// aux is a ProtoId (invoke-polymorphic signature).
-    ProtoRef,
-    /// aux is the second source register.
+    /// aux is a register-list index; dst holds InvokeKind plus
+    /// INVOKE_RANGE_BIT.
+    Invoke,
+    /// aux indexes a Payload::InvokePolymorphic carrying proto
+    /// and register-list index; dst bit 0 is the range flag.
+    InvokePolymorphic,
+    /// aux low 16 bits are a register, high bits zero.
     SecondReg,
-    /// aux is predecode sub-operation numbering.
+    /// aux low 16 bits sub-operation, high bits zero.
     SubOp,
-    /// aux is predecode sub-operation, src is second register.
-    SubOpSecondReg,
+    /// aux low 16 bits sub-operation, high 16 bits register.
+    SubOpReg,
 }
 
 /// Central per-kind operand table: the only definition of which
-/// Operand and AuxKind each Op carries. Frontends emit from this
-/// table, validation enforces it, predecode reads it. No other
-/// place may restate operand shapes.
+/// Operand and AuxKind each Op carries, and with the field homes
+/// documented on Insn, the only operand-shape definition.
+/// Frontends emit from this table, validation enforces it,
+/// predecode reads it. No other place may restate operand shapes.
 pub fn operand_spec(op: Op) -> (Operand, AuxKind) {
     use AuxKind as A;
     use Operand as O;
     match op {
-        Op::Nop | Op::MoveException | Op::Throw => (O::None, A::None),
+        Op::Nop => (O::None, A::None),
+        Op::Goto => (O::BranchTarget, A::None),
+        Op::MoveException => (O::None, A::Move),
+        Op::Throw => (O::Reg, A::None),
         Op::Move => (O::Reg, A::Move),
         Op::MoveResult => (O::None, A::Move),
-        Op::Return => (O::Reg, A::Return),
+        Op::Return => (O::None, A::Return),
         Op::Const => (O::Lit32, A::Const),
         Op::ConstString => (O::StringRef, A::None),
-        Op::ConstClass | Op::CheckCast | Op::InstanceOf | Op::NewInstance => (
-            O::TypeRef,
-            if op == Op::CheckCast {
-                A::CheckCast
-            } else {
-                A::None
-            },
-        ),
-        Op::Monitor | Op::ArrayLength => (O::Reg, A::SubOp),
+        Op::ConstClass | Op::NewInstance => (O::TypeRef, A::None),
+        Op::CheckCast => (O::TypeRef, A::CheckCast),
+        Op::InstanceOf => (O::TypeRef, A::SecondReg),
+        Op::Monitor => (O::Reg, A::SubOp),
+        Op::ArrayLength => (O::Reg, A::None),
         Op::NewArray => (O::TypeRef, A::SecondReg),
         Op::FilledNewArray => (O::TypeRef, A::RegisterList),
-        Op::FillArrayData | Op::Switch => (O::PayloadRef, A::SecondReg),
-        Op::Goto => (O::BranchTarget, A::None),
-        Op::Compare => (O::Reg, A::SubOpSecondReg),
-        Op::Branch => (O::BranchTarget, A::SubOp),
-        Op::ArrayGet | Op::ArrayPut => (O::Reg, A::SubOpSecondReg),
-        Op::InstanceGet | Op::InstancePut => (O::FieldRef, A::SubOpSecondReg),
+        Op::FillArrayData | Op::Switch => (O::PayloadRef, A::None),
+        Op::Compare => (O::Reg, A::SubOpReg),
+        Op::Branch => (O::BranchTarget, A::SubOpReg),
+        Op::ArrayGet | Op::ArrayPut => (O::Reg, A::SubOpReg),
+        Op::InstanceGet | Op::InstancePut => (O::FieldRef, A::SubOpReg),
         Op::StaticGet | Op::StaticPut => (O::FieldRef, A::SubOp),
-        Op::Invoke => (O::MethodRef, A::RegisterList),
-        Op::InvokePolymorphic => (O::MethodRef, A::ProtoRef),
+        Op::Invoke => (O::MethodRef, A::Invoke),
+        Op::InvokePolymorphic => (O::MethodRef, A::InvokePolymorphic),
         Op::InvokeCustom => (O::CallSiteRef, A::RegisterList),
         Op::ConstMethodHandle => (O::MethodHandleRef, A::None),
         Op::ConstMethodType => (O::ProtoRef, A::None),
         Op::Unary => (O::Reg, A::SubOp),
-        Op::Binary => (O::Reg, A::SubOpSecondReg),
-        Op::BinaryLit => (O::Lit32, A::SubOpSecondReg),
+        Op::Binary => (O::Reg, A::SubOpReg),
+        Op::BinaryLit => (O::Lit32, A::SubOpReg),
     }
 }
 
-/// One compact instruction. `dst` is the destination or first
-/// register, `src` is interpreted by `operand`, `aux` carries the
-/// sub-operation and any second register or small literal the
-/// operation defines. Register lists for invoke and filled-new-array
-/// live in the method register-list side table, indexed by `aux`
-/// when the operation needs one.
+/// One compact instruction. Field homes, frozen: `dst` is the
+/// destination register, except Return (returned register, 0 for
+/// Void), Branch (first compare register), Switch/FillArrayData
+/// (tested/array register), CheckCast (register checked in place,
+/// never moved), and Invoke/InvokeCustom/InvokePolymorphic/
+/// FilledNewArray (kind/range flags, see InvokeKind). `src` is
+/// interpreted by `operand`: first source register for Reg ops,
+/// target for BranchTarget, interned id for reference operands.
+/// `aux` follows AuxKind. Unused fields must be 0.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Insn {
     pub op: Op,
@@ -254,6 +315,35 @@ impl Insn {
         match payloads.get(self.aux as usize) {
             Some(Payload::WideConst(value)) => Some(*value),
             _ => None,
+        }
+    }
+
+    pub fn subop(self) -> u32 {
+        self.aux & 0xffff
+    }
+
+    pub fn aux_reg(self) -> u16 {
+        (self.aux >> 16) as u16
+    }
+
+    pub fn invoke_kind(self) -> Option<InvokeKind> {
+        match self.dst & 0x7 {
+            0 => Some(InvokeKind::Virtual),
+            1 => Some(InvokeKind::Super),
+            2 => Some(InvokeKind::Direct),
+            3 => Some(InvokeKind::Static),
+            4 => Some(InvokeKind::Interface),
+            _ => None,
+        }
+    }
+
+    pub fn is_range(self) -> bool {
+        match self.op {
+            Op::Invoke => self.dst & INVOKE_RANGE_BIT != 0,
+            Op::InvokeCustom | Op::InvokePolymorphic | Op::FilledNewArray => {
+                self.dst & RANGE_BIT != 0
+            }
+            _ => false,
         }
     }
 
@@ -279,6 +369,14 @@ pub enum Payload {
         targets: Box<[InsnId]>,
     },
     WideConst(i64),
+    /// Invoke-polymorphic signature proto plus register-list
+    /// index into Code::register_lists. The method stays in
+    /// Insn::src; this payload is the only home for the proto
+    /// and the argument registers.
+    InvokePolymorphic {
+        proto: ProtoId,
+        registers: u32,
+    },
     FillArray {
         element_width: u8,
         data: Box<[u8]>,
@@ -635,6 +733,11 @@ impl Program {
                 }
                 AuxKind::Const => {
                     if wide_const {
+                        if insn.src != 0 {
+                            return Err(format!(
+                                "insn {i} wide const src must be 0, payload is authority"
+                            ));
+                        }
                         if insn.const_i64(&code.payloads).is_none() {
                             return Err(format!("insn {i} wide const payload missing"));
                         }
@@ -642,8 +745,36 @@ impl Program {
                         return Err(format!("insn {i} const tag must be I32"));
                     }
                 }
-                AuxKind::ProtoRef if (insn.aux as usize) >= self.protos.len() => {
-                    return Err(format!("insn {i} proto {} out of range", insn.aux));
+                AuxKind::SecondReg if insn.aux >> 16 != 0 => {
+                    return Err(format!("insn {i} second register exceeds u16"));
+                }
+                AuxKind::SubOp => {
+                    if insn.aux >> 16 != 0 || insn.subop() >= subop_limit(insn.op).unwrap() {
+                        return Err(format!("insn {i} sub-op {} out of range", insn.aux));
+                    }
+                }
+                AuxKind::SubOpReg => {
+                    if insn.subop() >= subop_limit(insn.op).unwrap() {
+                        return Err(format!("insn {i} sub-op {} out of range", insn.subop()));
+                    }
+                    if insn.op == Op::Branch && insn.subop() >= 6 && insn.aux_reg() != 0 {
+                        return Err(format!(
+                            "insn {i} zero-test branch second register must be 0"
+                        ));
+                    }
+                }
+                AuxKind::Invoke => {
+                    if insn.invoke_kind().is_none() || insn.dst & !(0x7 | INVOKE_RANGE_BIT) != 0 {
+                        return Err(format!(
+                            "insn {i} invoke kind/range dst {} invalid",
+                            insn.dst
+                        ));
+                    }
+                }
+                AuxKind::RegisterList | AuxKind::InvokePolymorphic
+                    if insn.dst & !RANGE_BIT != 0 =>
+                {
+                    return Err(format!("insn {i} range dst {} invalid", insn.dst));
                 }
                 _ => {}
             }
@@ -673,10 +804,26 @@ impl Program {
                 }
                 _ => {}
             }
-            if matches!(insn.op, Op::Invoke | Op::InvokeCustom | Op::FilledNewArray)
+            if matches!(aux_kind, AuxKind::Invoke | AuxKind::RegisterList)
                 && (insn.aux as usize) >= code.register_lists.len()
             {
                 return Err(format!("insn {i} register list {} out of range", insn.aux));
+            }
+            if aux_kind == AuxKind::InvokePolymorphic {
+                match code.payloads.get(insn.aux as usize) {
+                    Some(Payload::InvokePolymorphic { proto, registers }) => {
+                        if proto.index() >= self.protos.len() {
+                            return Err(format!("insn {i} proto {} out of range", proto.0));
+                        }
+                        if (*registers as usize) >= code.register_lists.len() {
+                            return Err(format!("insn {i} register list {registers} out of range"));
+                        }
+                    }
+                    _ => return Err(format!("insn {i} invoke-polymorphic payload missing")),
+                }
+            }
+            if insn.op == Op::Return && insn.aux == ReturnKind::Void as u32 && insn.dst != 0 {
+                return Err(format!("insn {i} void return dst must be 0"));
             }
         }
         for payload in &code.payloads {
@@ -688,7 +835,9 @@ impl Program {
                     }
                     targets
                 }
-                Payload::FillArray { .. } | Payload::WideConst(_) => continue,
+                Payload::FillArray { .. }
+                | Payload::WideConst(_)
+                | Payload::InvokePolymorphic { .. } => continue,
             };
             for id in targets {
                 target(*id, "switch")?;
@@ -767,11 +916,11 @@ mod tests {
                                 operand: Operand::BranchTarget,
                                 dst: 0,
                                 src: branch_src,
-                                aux: 0,
+                                aux: 1 << 16,
                             },
                             Insn {
                                 op: Op::Return,
-                                operand: Operand::Reg,
+                                operand: Operand::None,
                                 dst: 0,
                                 src: 0,
                                 aux: ReturnKind::Void as u32,
@@ -812,8 +961,30 @@ mod tests {
     fn operand_spec_freezes_modern_ops_and_tags() {
         assert_eq!(
             operand_spec(Op::InvokePolymorphic),
-            (Operand::MethodRef, AuxKind::ProtoRef)
+            (Operand::MethodRef, AuxKind::InvokePolymorphic)
         );
+        assert_eq!(
+            operand_spec(Op::Invoke),
+            (Operand::MethodRef, AuxKind::Invoke)
+        );
+        assert_eq!(
+            operand_spec(Op::Branch),
+            (Operand::BranchTarget, AuxKind::SubOpReg)
+        );
+        assert_eq!(
+            operand_spec(Op::CheckCast),
+            (Operand::TypeRef, AuxKind::CheckCast)
+        );
+        let invoke = Insn {
+            op: Op::Invoke,
+            operand: Operand::MethodRef,
+            dst: InvokeKind::Interface as u16 | INVOKE_RANGE_BIT,
+            src: 0,
+            aux: 0,
+        };
+        assert_eq!(invoke.invoke_kind(), Some(InvokeKind::Interface));
+        assert!(invoke.is_range());
+        assert_eq!(subop_limit(Op::Binary), Some(32));
         assert_eq!(
             operand_spec(Op::InvokeCustom),
             (Operand::CallSiteRef, AuxKind::RegisterList)
