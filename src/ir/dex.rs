@@ -473,42 +473,26 @@ impl CodeBuilder<'_> {
             .ok_or_else(|| format!("DEX branch target pc {pc} is not an instruction"))
     }
 
-    fn decoded_registers(
-        &mut self,
-        decoded: &DecodedInsn,
-        range: bool,
-    ) -> Result<RegisterListId, String> {
-        if range {
-            return Ok(self
-                .register_lists
-                .push_range(decoded.literal as u16, decoded.arg_count as u16));
+    fn registers(&mut self, range: Option<(u16, u16)>, regs: &[u16]) -> Result<RegisterListId, String> {
+        match range {
+            Some((first, count)) => Ok(self.register_lists.push_range(first, count)),
+            None => self.register_lists.push(regs),
         }
+    }
+
+    fn decoded_registers(&mut self, decoded: &DecodedInsn, range: bool) -> Result<RegisterListId, String> {
         let mut regs = [0; 5];
         for (index, reg) in regs.iter_mut().enumerate().take(decoded.arg_count as usize) {
             *reg = decoded.get_arg(index) as u16;
         }
-        self.register_lists.push(&regs[..decoded.arg_count as usize])
+        let range = range.then_some((decoded.literal as u16, decoded.arg_count as u16));
+        self.registers(range, &regs[..decoded.arg_count as usize])
     }
 
-    fn modern_registers(
-        &mut self,
-        stream: &[u16],
-        pc: usize,
-        aa: u16,
-        range: bool,
-    ) -> Result<RegisterListId, String> {
-        if range {
-            return Ok(self.register_lists.push_range(stream[pc + 2], aa));
-        }
+    fn modern_registers(&mut self, stream: &[u16], pc: usize, aa: u16, range: bool) -> Result<RegisterListId, String> {
         let word = stream[pc + 2];
-        let regs = [
-            word & 0xf,
-            (word >> 4) & 0xf,
-            (word >> 8) & 0xf,
-            word >> 12,
-            aa & 0xf,
-        ];
-        self.register_lists.push(&regs[..(aa >> 4) as usize])
+        let regs = [word & 0xf, (word >> 4) & 0xf, (word >> 8) & 0xf, word >> 12, aa & 0xf];
+        self.registers(range.then_some((word, aa)), &regs[..(aa >> 4) as usize])
     }
 
     fn payload(&mut self, payload: Payload) -> PayloadId {
@@ -982,6 +966,9 @@ fn emit_debug(builder: &mut Builder, code_builder: &CodeBuilder) -> DebugInfo {
                     epilogue_begin = Some(InsnId(
                         code_builder.target(pc).unwrap_or(code_builder.index_of.len() as u32),
                     ));
+                0x07 | 0x08 => {
+                    let marker = Some(InsnId(code_builder.target(pc).unwrap_or(code_builder.index_of.len() as u32)));
+                    if op == 0x07 { prologue_end = marker; } else { epilogue_begin = marker; }
                 }
                 0x09 => {
                     let _ = reader.read_uleb128()?;
