@@ -404,7 +404,7 @@ fn vmsec_live_thread_rooted_and_dropped_file_closed() {
 }
 
 #[test]
-fn vmsec_zip_cache_capped() {
+fn vmsec_zip_dir_cache_capped() {
     let mut vm = Vm::new();
     let dir = std::env::temp_dir().join(format!("vmsec-zip-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -414,11 +414,11 @@ fn vmsec_zip_cache_capped() {
         let path = dir.join(format!("archive-{}.zip", i));
         std::fs::write(&path, vec![7u8; 1024]).unwrap();
         let path = path.to_string_lossy().to_string();
-        assert!(vm.get_zip_bytes(&path).is_some());
+        let _ = vm.get_zip_dir(&path);
         paths.push(path);
     }
 
-    assert!(vm.zip_cache.len() <= dalvikvm::vm::MAX_ZIP_CACHE_ENTRIES, "zip_cache entries {}", vm.zip_cache.len());
+    assert!(vm.zip_dir_cache_len() <= dalvikvm::vm::MAX_ZIP_CACHE_ENTRIES * 2, "zip dir cache entries {}", vm.zip_dir_cache_len());
     for path in paths {
         let _ = std::fs::remove_file(path);
     }
@@ -646,6 +646,16 @@ fn hostile_zip(extra: &[u8], size: u32, comp: u32, local_off: u32) -> Vec<u8> {
     out
 }
 
+fn parse_zip_dir_bytes(bytes: &[u8]) -> Option<dalvikvm::vm::ZipDir> {
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let path = std::env::temp_dir().join(format!("zipdir-{}-{}", std::process::id(), COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    std::fs::write(&path, bytes).unwrap();
+    let mut file = std::fs::File::open(&path).unwrap();
+    let dir = dalvikvm::vm::parse_zip_dir_file(&mut file);
+    let _ = std::fs::remove_file(&path);
+    dir
+}
+
 #[test]
 fn zip64_truncated_extra_is_none_not_panic() {
     // Zip64 extra tag with no payload while size/comp/local are sentinels.
@@ -653,14 +663,14 @@ fn zip64_truncated_extra_is_none_not_panic() {
     extra.extend_from_slice(&1u16.to_le_bytes());
     extra.extend_from_slice(&0u16.to_le_bytes());
     let bytes = hostile_zip(&extra, u32::MAX, u32::MAX, u32::MAX);
-    assert!(dalvikvm::vm::parse_zip_dir(&bytes).is_none());
+    assert!(parse_zip_dir_bytes(&bytes).is_none());
 
     // Extra field length running past the central directory entry.
     let mut extra = Vec::new();
     extra.extend_from_slice(&1u16.to_le_bytes());
     extra.extend_from_slice(&0xffffu16.to_le_bytes());
     let bytes = hostile_zip(&extra, u32::MAX, u32::MAX, u32::MAX);
-    assert!(dalvikvm::vm::parse_zip_dir(&bytes).is_none());
+    assert!(parse_zip_dir_bytes(&bytes).is_none());
 }
 
 #[test]
@@ -672,7 +682,7 @@ fn zip64_huge_local_offset_entry_read_is_none_not_panic() {
     extra.extend_from_slice(&10u64.to_le_bytes());
     extra.extend_from_slice(&0xffff_ffff_ffff_fff0u64.to_le_bytes());
     let bytes = hostile_zip(&extra, u32::MAX, u32::MAX, u32::MAX);
-    let dir = dalvikvm::vm::parse_zip_dir(&bytes).expect("directory parses");
+    let dir = parse_zip_dir_bytes(&bytes).expect("directory parses");
     assert_eq!(dir.order().len(), 1);
 
     let path = std::env::temp_dir().join(format!("hostile2-zip-{}", std::process::id()));

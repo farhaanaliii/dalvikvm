@@ -213,6 +213,8 @@ pub enum NativeResource {
     Deflater(std::sync::Arc<std::sync::Mutex<flate2::Compress>>),
     Inflater(std::sync::Arc<std::sync::Mutex<flate2::Decompress>>),
     ZipArchive(Vec<ZipEntry>),
+    ZipStream(std::sync::Arc<std::sync::Mutex<super::ZipEntryReader>>),
+    ZipInput(std::sync::Arc<std::sync::Mutex<super::ZipInputState>>),
 }
 
 #[derive(Debug, Clone, Default)]

@@ -685,6 +685,14 @@ pub fn format_arg(vm: &Vm, shorty: &str, args: &[u32]) -> String {
                         format!("ZipArchive(entries={})@{:x}", entries.len(), id)
                     }
 
+                    Some(DalvikObject::Native(NativeResource::ZipStream(_))) => {
+                        format!("ZipEntryStream@{:x}", id)
+                    }
+
+                    Some(DalvikObject::Native(NativeResource::ZipInput(_))) => {
+                        format!("ZipInputStream@{:x}", id)
+                    }
+
                     None => "null".to_string(),
                 }
             }

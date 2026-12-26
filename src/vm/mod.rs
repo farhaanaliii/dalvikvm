@@ -1437,6 +1437,9 @@ pub const WEAK_REF_FLAG: u8 = 8;
 pub const SOFT_REF_FLAG: u8 = 16;
 pub const MAX_ZIP_CACHE_ENTRIES: usize = 32;
 pub const MAX_ZIP_CACHE_BYTES: usize = 64 * 1024 * 1024;
+// RAM cap for paths that materialise a whole entry (resources,
+// bundles, guest byte arrays), charged on actual bytes read.
+// Streaming entry reads are not refused at this size.
 pub const MAX_ZIP_ENTRY_BYTES: u64 = 512 * 1024 * 1024;
 
 // Sizes model a Java heap, not the Rust representation: an object
@@ -1477,6 +1480,7 @@ fn approx_object_bytes(obj: &DalvikObject) -> usize {
             },
             NativeResource::Crc32(_) | NativeResource::Deflater(_) | NativeResource::Inflater(_) => 256,
             NativeResource::ZipArchive(entries) => entries.iter().map(|e| e.0.len() + e.1.len() + 64).sum(),
+            NativeResource::ZipStream(_) | NativeResource::ZipInput(_) => ZIP_ENTRY_BUFFER_BYTES,
         },
     }
 }
@@ -3098,7 +3102,6 @@ pub struct Vm {
     pub(crate) key_override_cache: InternalMap<String, (bool, bool)>,
     pub(crate) key_override_by_id: Vec<Option<(bool, bool, u8)>>,
     pub(crate) dex_receiver_cache: std::cell::RefCell<InternalMap<(&'static str, &'static str), bool>>,
-    pub zip_cache: InternalMap<String, SharedBytes>,
     pub(crate) zip_dirs: InternalMap<String, Option<Arc<ZipDir>>>,
     pub profiling: bool,
     pub report_unimplemented: bool,
@@ -4780,44 +4783,21 @@ crate::interp::invoke_instance_method(self, a, METHOD_COMPARE_TO, &[b]).map(|v| 
         }
     }
 
-    pub fn get_zip_bytes(&mut self, path: &str) -> Option<SharedBytes> {
-        if let Some(bytes) = self.zip_cache.get(path) {
-            return Some(bytes.clone());
-        }
-        if let Ok(bytes) = std::fs::read(path) {
-            let shared = SharedBytes(Arc::new(bytes));
-            if shared.0.len() <= MAX_ZIP_CACHE_BYTES {
-                let mut total: usize = self.zip_cache.values().map(|cached| cached.0.len()).sum();
-                while self.zip_cache.len() >= MAX_ZIP_CACHE_ENTRIES || total + shared.0.len() > MAX_ZIP_CACHE_BYTES {
-                    let Some(evict_path) = self.zip_cache.keys().next().cloned() else {
-                        break;
-                    };
-
-                    if let Some(evicted) = self.zip_cache.remove(&evict_path) {
-                        total -= evicted.0.len();
-                    }
-                    self.zip_dirs.remove(&evict_path);
-                }
-
-                self.zip_cache.insert(path.to_string(), shared.clone());
-            }
-            return Some(shared);
-        }
-
-        None
-    }
-
     pub fn get_zip_dir(&mut self, path: &str) -> Option<Arc<ZipDir>> {
         if let Some(dir) = self.zip_dirs.get(path) {
             return dir.clone();
         }
 
-        let parsed = self.get_zip_bytes(path).and_then(|bytes| parse_zip_dir(bytes.as_ref()).map(Arc::new));
+        let parsed = std::fs::File::open(path).ok().and_then(|mut file| parse_zip_dir_file(&mut file)).map(Arc::new);
         if self.zip_dirs.len() >= MAX_ZIP_CACHE_ENTRIES * 2 {
             self.zip_dirs.clear();
         }
         self.zip_dirs.insert(path.to_string(), parsed.clone());
         parsed
+    }
+
+    pub fn zip_dir_cache_len(&self) -> usize {
+        self.zip_dirs.len()
     }
 
     pub fn zip_entry_meta(&mut self, path: &str, name: &str) -> Option<(bool, u64, i64)> {
@@ -4836,47 +4816,54 @@ crate::interp::invoke_instance_method(self, a, METHOD_COMPARE_TO, &[b]).map(|v| 
         Some(dir.order.len())
     }
 
-    pub fn read_zip_entry(&mut self, path: &str, name: &str) -> Option<Vec<u8>> {
-        let dir = self.get_zip_dir(path)?;
-        let meta = dir.entries.get(name)?;
-        let (method, comp_size, size, local_offset) = (meta.method, meta.comp_size, meta.size, meta.local_offset);
-        if size > MAX_ZIP_ENTRY_BYTES || comp_size > MAX_ZIP_ENTRY_BYTES {
-            return None;
-        }
-
-        let bytes = self.get_zip_bytes(path)?;
-        let b = bytes.as_ref();
-        let lo = usize::try_from(local_offset).ok()?;
-        if lo.checked_add(30).is_none_or(|end| end > b.len()) || b[lo..lo + 4] != [0x50, 0x4b, 0x03, 0x04] {
-            return None;
-        }
-
-        let name_len = u16::from_le_bytes([b[lo + 26], b[lo + 27]]) as usize;
-        let extra_len = u16::from_le_bytes([b[lo + 28], b[lo + 29]]) as usize;
-        let start = lo.checked_add(30)?.checked_add(name_len)?.checked_add(extra_len)?;
-        let end = start.checked_add(usize::try_from(comp_size).ok()?)?;
-        if end > b.len() {
-            return None;
-        }
-
-        let comp = &b[start..end];
-        match method {
-            0 => Some(comp.to_vec()),
-            8 => {
-                let mut out = Vec::with_capacity((size as usize).min(MAX_ZIP_CACHE_BYTES));
-                let dec = flate2::read::DeflateDecoder::new(comp);
-                use std::io::Read;
-                dec.take(size.min(MAX_ZIP_ENTRY_BYTES) + 1).read_to_end(&mut out).ok()?;
-
-                if out.len() as u64 == size { Some(out) } else { None }
-            }
-
-            _ => None,
-        }
+    // Streaming entry read through the central reader: bounded
+    // buffer, actual-bytes budget, no materialised-size refusal.
+    pub fn open_zip_entry_stream(&mut self, path: &str, name: &str) -> std::io::Result<Option<ZipEntryReader>> {
+        let Some(dir) = self.get_zip_dir(path) else {
+            return Ok(None);
+        };
+        let Some(meta) = dir.entries.get(name).cloned() else {
+            return Ok(None);
+        };
+        ZipEntryReader::open(path, name, &meta, ZipBudget::streaming()).map(Some)
     }
 
+    // Materialising entry read for callers that need the whole
+    // entry in RAM. The cap charges actual bytes as they expand.
+    pub fn read_zip_entry(&mut self, path: &str, name: &str) -> Option<Vec<u8>> {
+        if let Some(dir) = self.get_zip_dir(path) {
+            let meta = dir.entries.get(name)?.clone();
+            if meta.size > MAX_ZIP_ENTRY_BYTES {
+                return None;
+            }
+            let mut reader = ZipEntryReader::open(path, name, &meta, ZipBudget::new(MAX_ZIP_ENTRY_BYTES)).ok()?;
+            return reader.read_to_end_capped().ok();
+        }
+
+        let mut archive = self.open_zip_archive(path)?;
+        let mut entry = archive.by_name(name).ok()?;
+        if entry.size() > MAX_ZIP_ENTRY_BYTES {
+            return None;
+        }
+        use std::io::Read;
+        let mut out = Vec::new();
+        entry.by_ref().take(MAX_ZIP_ENTRY_BYTES + 1).read_to_end(&mut out).ok()?;
+        if out.len() as u64 > MAX_ZIP_ENTRY_BYTES {
+            return None;
+        }
+        Some(out)
+    }
+
+    // Fallback for archives the central directory parser rejects
+    // (encrypted entries and the like). Whole-archive bytes sit in
+    // RAM here, so this path is capped at the cache size; normal
+    // archives of any size go through the streaming reader.
     pub fn open_zip_archive(&mut self, path: &str) -> Option<zip::ZipArchive<std::io::Cursor<SharedBytes>>> {
-        let bytes = self.get_zip_bytes(path)?;
+        let len = std::fs::metadata(path).ok()?.len();
+        if len > MAX_ZIP_CACHE_BYTES as u64 {
+            return None;
+        }
+        let bytes = SharedBytes(Arc::new(std::fs::read(path).ok()?));
         zip::ZipArchive::new(std::io::Cursor::new(bytes)).ok()
     }
 

@@ -429,7 +429,6 @@ impl Vm {
             key_override_cache: InternalMap::default(),
             key_override_by_id: Vec::new(),
             dex_receiver_cache: std::cell::RefCell::new(InternalMap::default()),
-            zip_cache: InternalMap::default(),
             zip_dirs: InternalMap::default(),
             profiling: env_flag("DALVIKVM_PROFILE"),
             report_unimplemented: env_flag("DALVIKVM_REPORT_UNIMPLEMENTED"),
