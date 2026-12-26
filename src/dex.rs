@@ -1175,7 +1175,7 @@ impl DexFile {
                 match insn.op {
                     Op::Nop => words.push(0),
                     Op::Move => words.push(pair(0x01 + aux as u16 * 3, dst, src as u16)),
-                    Op::MoveResult => words.push(0x0a + aux as u16 | dst << 8),
+                    Op::MoveResult => words.push((0x0a + aux as u16) | (dst << 8)),
                     Op::MoveException => words.push(0x0d | dst << 8),
                     Op::Return => {
                         let op = if aux == ReturnKind::Void as u32 {
@@ -1228,8 +1228,8 @@ impl DexFile {
                         words.extend([pair(op, dst, aux as u16), src as u16]);
                     }
                     Op::ArrayLength => words.push(pair(0x21, dst, src as u16)),
-                    Op::Throw => words.push(0x27 | src as u16 * 256),
-                    Op::Monitor => words.push(0x1d + aux as u16 | src as u16 * 256),
+                    Op::Throw => words.push(0x27 | (src << 8) as u16),
+                    Op::Monitor => words.push((0x1d + aux as u16) | ((src << 8) as u16)),
                     Op::Goto | Op::Branch => {
                         // Placeholder, patched below once offsets exist.
                         let size = match insn.op {
@@ -1247,7 +1247,7 @@ impl DexFile {
                     }
                     Op::StaticGet | Op::StaticPut => {
                         let op = if insn.op == Op::StaticGet { 0x60 } else { 0x67 };
-                        words.extend([op + insn.subop() as u16 | dst << 8, src as u16]);
+                        words.extend([(op + insn.subop() as u16) | (dst << 8), src as u16]);
                     }
                     Op::Invoke => {
                         let regs = &code.register_lists[aux as usize];
@@ -1262,7 +1262,7 @@ impl DexFile {
                         if insn.is_range() {
                             let first = regs.first().copied().unwrap_or(0);
                             words.extend([
-                                base + 6 | (regs.len() as u16) << 8,
+                                (base + 6) | ((regs.len() as u16) << 8),
                                 src as u16,
                                 first,
                             ]);
@@ -1300,7 +1300,7 @@ impl DexFile {
                         words[at + 1] = offset as u16;
                     }
                     _ => {
-                        words[at] = 0x38 + (insn.subop() - 6) as u16 | insn.dst << 8;
+                        words[at] = (0x38 + (insn.subop() - 6) as u16) | (insn.dst << 8);
                         words[at + 1] = offset as u16;
                     }
                 }
