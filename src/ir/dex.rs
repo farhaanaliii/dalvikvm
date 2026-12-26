@@ -955,20 +955,17 @@ fn emit_debug(builder: &mut Builder, code_builder: &CodeBuilder) -> DebugInfo {
                         locals.push(local);
                     }
                 }
-                0x07 => prologue = code_builder.target(pc).ok().map(InsnId),
-                0x08 => epilogue = code_builder.target(pc).ok().map(InsnId),
                 0x07 => {
+                    prologue = code_builder.target(pc).ok().map(InsnId);
                     prologue_end = Some(InsnId(
                         code_builder.target(pc).unwrap_or(code_builder.index_of.len() as u32),
                     ));
                 }
                 0x08 => {
+                    epilogue = code_builder.target(pc).ok().map(InsnId);
                     epilogue_begin = Some(InsnId(
                         code_builder.target(pc).unwrap_or(code_builder.index_of.len() as u32),
                     ));
-                0x07 | 0x08 => {
-                    let marker = Some(InsnId(code_builder.target(pc).unwrap_or(code_builder.index_of.len() as u32)));
-                    if op == 0x07 { prologue_end = marker; } else { epilogue_begin = marker; }
                 }
                 0x09 => {
                     let _ = reader.read_uleb128()?;
@@ -986,9 +983,6 @@ fn emit_debug(builder: &mut Builder, code_builder: &CodeBuilder) -> DebugInfo {
             locals: locals.into_boxed_slice(),
             prologue,
             epilogue,
-            parameter_names: Box::new([]),
-            prologue_end: None,
-            epilogue_begin: None,
             parameter_names: parameter_names.into_boxed_slice(),
             prologue_end,
             epilogue_begin,

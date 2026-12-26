@@ -705,20 +705,7 @@ fn parse_class_def(bytes: &[u8], class_defs_off: u32, i: usize, tables: ClassDef
         parse_annotations_directory(bytes, annotations_off as usize, &declared_parameters, methods.len(), &AnnotationContext { strings, types, fields, materialized, budget })?
     } else {
         (Vec::new(), HashMap::new(), HashMap::new(), HashMap::new())
-    let (annotations, field_annotations, method_annotations, parameter_annotations) =
-        if annotations_off != 0 {
-            parse_annotations_directory(
-                bytes,
-                annotations_off as usize,
-                strings,
-                types,
-                fields,
-                materialized,
-                budget,
-            )?
-        } else {
-            (Vec::new(), HashMap::new(), HashMap::new(), HashMap::new())
-        };
+    };
 
     let static_values = if static_values_off != 0 {
         let mut reader = BinaryReader::at(bytes, static_values_off as usize);
@@ -1690,32 +1677,6 @@ fn parse_annotations_directory(bytes: &[u8], offset: usize, declared_parameters:
     }
 
     Ok((class_annotations, field_annotations, method_annotations, parameter_annotations))
-        let refs_off = reader.read_u32()? as usize;
-        if refs_off == 0 {
-            continue;
-        }
-        let mut refs = BinaryReader::at(bytes, refs_off);
-        let count = refs.read_u32()? as usize;
-        check_count(count, refs.remaining(), 4, "parameter annotation refs")?;
-        charge_amplification(materialized, count * 64, budget, "parameter annotations")?;
-        let mut slots = Vec::with_capacity(count);
-        for _ in 0..count {
-            let ann_off = refs.read_u32()? as usize;
-            slots.push(if ann_off != 0 {
-                parse_annotation_set(bytes, ann_off, strings, types, fields, materialized, budget)?
-            } else {
-                Vec::new()
-            });
-        }
-        parameter_annotations.insert(method_idx, slots);
-    }
-
-    Ok((
-        class_annotations,
-        field_annotations,
-        method_annotations,
-        parameter_annotations,
-    ))
 }
 
 fn parse_annotation_item(

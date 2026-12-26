@@ -1019,12 +1019,6 @@ impl Program {
             return Err(format!(
                 "method {} parameter annotations length {} does not match {parameters} parameters",
                 method.reference.0,
-        let parameters = self.protos[self.methods[method.reference.index()].proto.index()]
-            .parameters
-            .len();
-        if method.parameter_annotations.len() != parameters {
-            return Err(format!(
-                "parameter annotations {} slots for {parameters} parameters",
                 method.parameter_annotations.len()
             ));
         }
@@ -1525,6 +1519,9 @@ mod tests {
         second.direct_methods = Box::new([]);
         distinct.classes = vec![distinct.classes[0].clone(), second].into_boxed_slice();
         distinct.validate().unwrap();
+    }
+
+    #[test]
     fn register_list_inline_and_range() {
         let list = RegisterList::new(&[3, 1, 4]).unwrap();
         assert_eq!(list.iter().collect::<Vec<_>>(), [3, 1, 4]);
