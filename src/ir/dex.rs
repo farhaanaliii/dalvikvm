@@ -1037,4 +1037,42 @@ mod tests {
         assert_ne!(local.name.unwrap().0, name_pool as u32);
         assert_ne!(local.ty.unwrap().0, ty_pool as u32);
     }
+
+    #[test]
+    fn dex_id_order_snapshot_is_pinned() {
+        // Seed order is load-bearing today: strings then types are
+        // pre-interned in pool order, and the hand-built proto,
+        // field, and method tables use raw pool indexes as ids.
+        // The central builder seed step must not reorder silently.
+        let bytes = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/IntegerMinMaxBehavior.dex")).unwrap();
+        let dex = DexFile::parse(&bytes).unwrap();
+        let program = emit(&dex).unwrap();
+        assert_eq!(program.strings.len(), 19);
+        assert_eq!(
+            program.strings[..18].iter().map(|s| s.as_ref()).collect::<Vec<_>>(),
+            ["<init>", "I", "III", "IntegerMinMaxBehavior.java", "LIntegerMinMaxBehavior;", "Ljava/io/PrintStream;", "Ljava/lang/Math;", "Ljava/lang/Object;", "Ljava/lang/System;", "V", "VI", "VL", "[Ljava/lang/String;", "main", "max", "min", "out", "println"]
+        );
+        assert_eq!(
+            program.types.iter().map(|ty| program.strings[ty.index()].as_ref()).collect::<Vec<_>>(),
+            ["I", "LIntegerMinMaxBehavior;", "Ljava/io/PrintStream;", "Ljava/lang/Math;", "Ljava/lang/Object;", "Ljava/lang/System;", "V", "[Ljava/lang/String;"]
+        );
+        for (program_proto, dex_proto) in program.protos.iter().zip(&dex.protos) {
+            assert_eq!(program_proto.shorty.0, dex_proto.shorty_idx);
+            assert_eq!(program_proto.return_type.0, dex_proto.return_type_idx);
+            assert_eq!(
+                program_proto.parameters.iter().map(|ty| ty.0).collect::<Vec<_>>(),
+                dex_proto.parameters.iter().map(|ty| *ty as u32).collect::<Vec<_>>()
+            );
+        }
+        for (program_field, dex_field) in program.fields.iter().zip(&dex.fields) {
+            assert_eq!(program_field.class.0, dex_field.class_idx as u32);
+            assert_eq!(program_field.ty.0, dex_field.type_idx as u32);
+            assert_eq!(program_field.name.0, dex_field.name_idx);
+        }
+        for (program_method, dex_method) in program.methods.iter().zip(&dex.methods) {
+            assert_eq!(program_method.class.0, dex_method.class_idx as u32);
+            assert_eq!(program_method.proto.0, dex_method.proto_idx as u32);
+            assert_eq!(program_method.name.0, dex_method.name_idx);
+        }
+    }
 }

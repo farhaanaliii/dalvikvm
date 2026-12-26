@@ -1604,4 +1604,23 @@ mod tests {
         assert_eq!((insn.op, insn.dst), (Op::FilledNewArray, RANGE_BIT));
     }
 
+
+    #[test]
+    fn smali_id_order_snapshot_is_pinned() {
+        // The single interning-order snapshot for cuts 7, 8, and 1.
+        // A pure renumbering must fail here even when every
+        // semantic test still passes.
+        let program = lower(&parse(include_str!("../../../tests/fixtures/ir/Hello.smali")).unwrap()).unwrap();
+        assert_eq!(
+            program.strings.iter().map(|s| s.as_ref()).collect::<Vec<_>>(),
+            ["LHello;", "Ljava/lang/Object;", "Hello.java", "V", "<init>", "VL", "[Ljava/lang/String;", "main", "Ljava/lang/System;", "Ljava/io/PrintStream;", "out", "hello", "Ljava/lang/String;", "println"]
+        );
+        assert_eq!(
+            program.types.iter().map(|ty| program.strings[ty.index()].as_ref()).collect::<Vec<_>>(),
+            ["LHello;", "Ljava/lang/Object;", "V", "[Ljava/lang/String;", "Ljava/lang/System;", "Ljava/io/PrintStream;", "Ljava/lang/String;"]
+        );
+        assert_eq!(program.protos.len(), 3);
+        assert_eq!(program.fields.len(), 1);
+        assert_eq!(program.methods.len(), 4);
+    }
 }
