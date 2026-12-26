@@ -913,6 +913,54 @@ mod tests {
     }
 
     #[test]
+    fn annotation_integer_suffix_edges_are_pinned() {
+        let value = |text: &str| annotation_value(&[text.to_string()], &mut 0, 7);
+        let ok = [
+            ("127t", AnnotationValue::Byte(127)),
+            ("-128t", AnnotationValue::Byte(-128)),
+            ("32767s", AnnotationValue::Short(32767)),
+            ("-32768s", AnnotationValue::Short(-32768)),
+            ("65535c", AnnotationValue::Char(65535)),
+            ("0c", AnnotationValue::Char(0)),
+            ("9223372036854775807L", AnnotationValue::Long(i64::MAX)),
+            ("-9223372036854775808L", AnnotationValue::Long(i64::MIN)),
+            ("2147483647", AnnotationValue::Int(i32::MAX)),
+            ("-2147483648", AnnotationValue::Int(i32::MIN)),
+        ];
+
+        for (text, want) in ok {
+            assert_eq!(value(text).unwrap(), want, "{text}");
+        }
+
+        for text in ["128t", "-129t", "32768s", "-32769s", "65536c", "-1c", "9223372036854775808L", "-9223372036854775809L", "2147483648", "-2147483649", "0x1e", "0x1f"] {
+            let err = value(text).unwrap_err();
+            assert_eq!((err.line, err.message.as_str()), (7, format!("unknown annotation value '{text}'").as_str()), "{text}");
+        }
+    }
+
+    #[test]
+    fn payload_integer_edges_are_pinned() {
+        let packed = |key: &str| parse(&format!(".class Lx;\n.method public static f(I)V\n.registers 1\npacked-switch p0, :data\nreturn-void\n:case\nreturn-void\n:data\n.packed-switch {key}\n:case\n.end packed-switch\n.end method\n"));
+        assert_eq!(packed("2147483647").unwrap().methods[0].payloads[0].kind, PayloadKind::PackedSwitch { first_key: i32::MAX, targets: vec![2] });
+        assert_eq!(packed("-2147483648").unwrap().methods[0].payloads[0].kind, PayloadKind::PackedSwitch { first_key: i32::MIN, targets: vec![2] });
+        assert_eq!(packed("2147483648").unwrap_err().message, "malformed .packed-switch first key '2147483648'");
+        assert_eq!(packed("-2147483649").unwrap_err().message, "malformed .packed-switch first key '-2147483649'");
+
+        let sparse = |key: &str| parse(&format!(".class Lx;\n.method public static f(I)V\n.registers 1\nsparse-switch p0, :data\nreturn-void\n:case\nreturn-void\n:data\n.sparse-switch\n{key} -> :case\n.end sparse-switch\n.end method\n"));
+        assert_eq!(sparse("2147483647").unwrap().methods[0].payloads[0].kind, PayloadKind::SparseSwitch { keys: vec![i32::MAX], targets: vec![2] });
+        assert_eq!(sparse("-2147483648").unwrap().methods[0].payloads[0].kind, PayloadKind::SparseSwitch { keys: vec![i32::MIN], targets: vec![2] });
+        assert_eq!(sparse("2147483648").unwrap_err().message, "malformed .sparse-switch key '2147483648'");
+
+        let array = |width: u8, value: &str| parse(&format!(".class Lx;\n.method public static f()V\n.registers 1\nreturn-void\n:data\n.array-data {width}\n{value}\n.end array-data\n.end method\n"));
+        assert_eq!(array(8, "18446744073709551615L").unwrap().methods[0].payloads[0].kind, PayloadKind::FillArray { element_width: 8, data: vec![0xff; 8] });
+        assert_eq!(array(8, "18446744073709551616L").unwrap_err().message, ".array-data element '18446744073709551616L' does not fit element width 8");
+        assert_eq!(array(1, "255").unwrap().methods[0].payloads[0].kind, PayloadKind::FillArray { element_width: 1, data: vec![0xff] });
+        assert_eq!(array(1, "-128").unwrap().methods[0].payloads[0].kind, PayloadKind::FillArray { element_width: 1, data: vec![0x80] });
+        assert_eq!(array(1, "256").unwrap_err().message, ".array-data element '256' does not fit element width 1");
+        assert_eq!(array(1, "-129").unwrap_err().message, ".array-data element '-129' does not fit element width 1");
+    }
+
+    #[test]
     fn unknown_directive_fails_visibly() {
         assert!(parse(".class LHello;\n.param p0\n").is_err());
     }

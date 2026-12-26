@@ -1367,4 +1367,34 @@ mod tests {
                 .contains("parameter annotations on p0 have no IR home yet")
         );
     }
+
+    #[test]
+    fn integer_literal_grammar_is_pinned() {
+        for (text, want) in [("0", 0), ("010", 10), ("+5", 5), ("+-5", -5), ("-+5", -5), ("--5", 5), ("++5", 5), ("-0x10", -16), ("0x7fffffffffffffff", i64::MAX), ("9223372036854775807", i64::MAX), ("5LL", 5), ("5l", 5), ("-5L", -5)] {
+            assert_eq!(parse_int(text).unwrap(), want, "{text}");
+        }
+
+        // Named gap: i64::MIN is rejected today in both forms. It
+        // flips only on a direct decision to accept it.
+        for text in ["0X10", "0b10", "0o10", "1_000", "-", "+", "0x", "9223372036854775808", "-9223372036854775808", "-0x8000000000000000", "170141183460469231731687303715884105728"] {
+            assert_eq!(parse_int(text).unwrap_err(), format!("bad integer '{text}'"), "{text}");
+        }
+
+        assert_eq!(parse_int("5xLL").unwrap_err(), "bad integer '5x'");
+        assert_eq!(parse_int("L").unwrap_err(), "bad integer ''");
+    }
+
+    #[test]
+    fn integer_truncation_is_pinned() {
+        let class = parse(".class Lx;\n.super Ljava/lang/Object;\n.method public static f()V\n.registers 2\nconst v0, 4294967296\nconst/4 v0, 0x1234\nadd-int/lit8 v0, v0, 4294967296\nconst-wide v0, 9223372036854775807L\nreturn-void\n.end method\n").unwrap();
+        let program = lower(&class).unwrap();
+        let code = program.classes[0].direct_methods[0].code.as_ref().unwrap();
+        assert_eq!(code.insns[0].src, 0);
+        assert_eq!(code.insns[1].src, 0x1234);
+        assert_eq!(code.insns[2].src, 0);
+        assert_eq!(code.payloads[0], Payload::WideConst(i64::MAX));
+
+        let class = parse(".class Lx;\n.super Ljava/lang/Object;\n.method public static f()V\n.registers 2\nconst-wide v0, -9223372036854775808L\nreturn-void\n.end method\n").unwrap();
+        assert_eq!(lower(&class).unwrap_err(), "line 5: bad integer '-9223372036854775808'");
+    }
 }
