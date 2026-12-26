@@ -653,7 +653,7 @@ impl Program {
             let seen = call_sites
                 .entry((site.bootstrap, site.name, site.proto))
                 .or_default();
-            if seen.iter().any(|args| *args == &*site.args) {
+            if seen.contains(&&*site.args) {
                 return Err("duplicate call site".to_string());
             }
             seen.push(&site.args);
@@ -764,11 +764,17 @@ impl Program {
             if field.reference.index() >= self.fields.len() {
                 return Err(format!("field {} out of range", field.reference.0));
             }
+            if self.fields[field.reference.index()].class != class.ty {
+                return Err(format!(
+                    "field {} class does not match declaring class",
+                    field.reference.0
+                ));
+            }
             self.validate_annotations(&field.annotations)?;
         }
         self.validate_annotations(&class.annotations)?;
         for method in class.direct_methods.iter().chain(&class.virtual_methods) {
-            self.validate_method(method)?;
+            self.validate_method(method, class.ty)?;
         }
         Ok(())
     }
@@ -867,9 +873,15 @@ impl Program {
         Ok(())
     }
 
-    fn validate_method(&self, method: &Method) -> Result<(), String> {
+    fn validate_method(&self, method: &Method, class: TypeId) -> Result<(), String> {
         if method.reference.index() >= self.methods.len() {
             return Err(format!("method {} out of range", method.reference.0));
+        }
+        if self.methods[method.reference.index()].class != class {
+            return Err(format!(
+                "method {} class does not match declaring class",
+                method.reference.0
+            ));
         }
         self.validate_annotations(&method.annotations)?;
         let Some(code) = &method.code else {
@@ -1459,7 +1471,8 @@ mod tests {
             args: Box::new([]),
         };
         let dup_site = site.clone();
-        let cases: Vec<Box<dyn Fn(&mut Program)>> = vec![
+        type Mutate = Box<dyn Fn(&mut Program)>;
+        let cases: Vec<Mutate> = vec![
             Box::new(|p| p.strings = vec![Arc::from("Ljava/lang/Object;"), Arc::from("main"), Arc::from("main")].into_boxed_slice()),
             Box::new(|p| p.types = vec![StringId(0), StringId(0)].into_boxed_slice()),
             Box::new(|p| p.protos = vec![p.protos[0].clone(), p.protos[0].clone()].into_boxed_slice()),
@@ -1497,5 +1510,36 @@ mod tests {
         ]
         .into_boxed_slice();
         distinct_sites.validate().unwrap();
+    }
+
+    #[test]
+    fn member_class_mismatch_is_rejected() {
+        let other = |program: &mut Program| {
+            program.strings = vec![
+                Arc::from("Ljava/lang/Object;"),
+                Arc::from("main"),
+                Arc::from("Lother;"),
+            ]
+            .into_boxed_slice();
+            program.types = vec![StringId(0), StringId(2)].into_boxed_slice();
+        };
+        let mut field_mismatch = program(1);
+        other(&mut field_mismatch);
+        field_mismatch.fields = vec![FieldRef { class: TypeId(1), ty: TypeId(0), name: StringId(1) }]
+            .into_boxed_slice();
+        field_mismatch.classes[0].static_fields = vec![Field {
+            reference: FieldId(0),
+            access_flags: 0,
+            annotations: Box::new([]),
+        }]
+        .into_boxed_slice();
+        let err = field_mismatch.validate().unwrap_err();
+        assert!(err.contains("field 0 class does not match"), "{err}");
+        let mut method_mismatch = program(1);
+        other(&mut method_mismatch);
+        method_mismatch.methods = vec![MethodRef { class: TypeId(1), proto: ProtoId(0), name: StringId(1) }]
+            .into_boxed_slice();
+        let err = method_mismatch.validate().unwrap_err();
+        assert!(err.contains("method 0 class does not match"), "{err}");
     }
 }
