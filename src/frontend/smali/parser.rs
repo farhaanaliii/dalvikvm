@@ -1104,8 +1104,8 @@ mod tests {
 
     #[test]
     fn access_flags_are_validated_by_context() {
-        let valid = parse(".class public interface abstract annotation LMeta;\n.super Ljava/lang/Object;\n.field public static final enum FAST:LKind;\n.field private volatile count:I\n.method public abstract f()V\n.end method\n.method public varargs bridge g([I)V\n.registers 2\nreturn-void\n.end method\n.method public constructor <init>()V\n.registers 1\nreturn-void\n.end method\n").unwrap();
-        assert_eq!((valid.fields.len(), valid.methods.len()), (2, 3));
+        let valid = parse(".class public interface abstract annotation LMeta;\n.super Ljava/lang/Object;\n.field public static final enum FAST:LKind;\n.field private volatile count:I\n.method public abstract f()V\n.end method\n.method public varargs bridge g([I)V\n.registers 2\nreturn-void\n.end method\n.method public constructor <init>()V\n.registers 1\nreturn-void\n.end method\n.method public synchronized declared-synchronized h()V\n.registers 1\nreturn-void\n.end method\n").unwrap();
+        assert_eq!((valid.fields.len(), valid.methods.len()), (2, 4));
         for (source, message) in [
             (".class public bogus Lx;\n", "unknown access flag 'bogus' on .class"),
             (".class public public Lx;\n", "duplicate access flag 'public' on .class"),
