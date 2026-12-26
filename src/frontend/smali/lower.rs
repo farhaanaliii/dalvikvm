@@ -183,6 +183,10 @@ impl Builder {
             AstValue::Type(ty) => AnnotationValue::Type(self.ty(ty)),
             AstValue::Field(reference) => AnnotationValue::Field(self.field(reference)?),
             AstValue::Enum(reference) => AnnotationValue::Enum(self.field(reference)?),
+            // No handle/proto annotation variant exists; the dex
+            // frontend stores these ids as Long, match it exactly.
+            AstValue::MethodHandle(reference) => AnnotationValue::Long(self.handle(reference)?.0 as i64),
+            AstValue::MethodType(signature) => AnnotationValue::Long(self.proto(signature)?.0 as i64),
             AstValue::Array(values) => AnnotationValue::Array(
                 values
                     .iter()
@@ -2128,5 +2132,20 @@ mod tests {
         }
         let wide = parse(include_str!("../../../tests/fixtures/ir/hostile/WidePairOverflow.smali")).unwrap();
         lower(&wide).unwrap();
+    }
+
+    #[test]
+    fn annotation_handle_type_and_subannotation_array_lower() {
+        let class = parse(".class Lx;\n.super Ljava/lang/Object;\n.annotation runtime LMeta;\n    handle = invoke-static@Lx;->boot()V\n    ty = (II)I\n    items = {\n        .subannotation LInner;\n            flag = true\n        .end subannotation\n        .subannotation LInner;\n            flag = false\n        .end subannotation\n    }\n.end annotation\n").unwrap();
+        let program = lower(&class).unwrap();
+        let elements = &program.classes[0].annotations[0].elements;
+        assert_eq!(elements[0].1, AnnotationValue::Long(0));
+        assert_eq!(elements[1].1, AnnotationValue::Long(1));
+        assert_eq!(program.method_handles.len(), 1);
+        assert_eq!(program.protos.len(), 2);
+        let AnnotationValue::Array(items) = &elements[2].1 else { panic!("subannotation array missing") };
+        assert_eq!(items.len(), 2);
+        assert!(matches!(&items[0], AnnotationValue::Annotation(inner) if inner.elements[0].1 == AnnotationValue::Boolean(true)));
+        assert!(matches!(&items[1], AnnotationValue::Annotation(inner) if inner.elements[0].1 == AnnotationValue::Boolean(false)));
     }
 }

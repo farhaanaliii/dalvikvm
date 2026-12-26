@@ -71,6 +71,8 @@ pub enum AnnotationValue {
     Type(String),
     Field(String),
     Enum(String),
+    MethodHandle(String),
+    MethodType(String),
     Array(Vec<AnnotationValue>),
     Annotation(Box<Annotation>),
     Null,
@@ -346,8 +348,14 @@ fn annotation_value(parts: &[String], index: &mut usize, line: u32) -> Result<An
     }
     if text.starts_with('"') { check_string_token(&text, line)?; return Ok(AnnotationValue::String(text)); }
     if text.starts_with('\'') { return char_literal(&text).map(AnnotationValue::Char).map_err(|message| err(line, &message)); }
-    if text.contains('@') { return Err(err(line, &format!("method handle annotation value '{text}' has no IR home yet"))); }
-    if text.starts_with('(') { return Err(err(line, &format!("method type annotation value '{text}' has no IR home yet"))); }
+    if text.contains('@') {
+        if !text.contains("->") { return Err(err(line, &format!("unknown annotation value '{text}'"))); }
+        return Ok(AnnotationValue::MethodHandle(text));
+    }
+    if text.starts_with('(') {
+        if !text.contains(')') { return Err(err(line, &format!("unknown annotation value '{text}'"))); }
+        return Ok(AnnotationValue::MethodType(text));
+    }
     if text.contains("->") { check_reference("annotation field value", &text, line, false)?; return Ok(AnnotationValue::Field(text)); }
     if text.starts_with('L') || text.starts_with('[') { check_descriptor("annotation type value", &text, line, false)?; return Ok(AnnotationValue::Type(text)); }
     if let Some(core) = text.strip_suffix('t') { return i8::try_from(ranged(annotation_int(core))?).map(AnnotationValue::Byte).map_err(|_| unknown()); }
@@ -391,6 +399,12 @@ fn subannotation_child(parts: &[String], line: u32, pending: PendingDest) -> Res
 
 fn annotation_element(builder: &mut AnnotationBuilder, tokens: &[Token], line: u32) -> Result<Option<AnnotationBuilder>, ParseError> {
     let parts = annotation_tokens(tokens);
+    if builder.array.is_some() && parts.first().is_some_and(|part| part == ".subannotation") {
+        let tokens: Vec<Token> = parts.iter().map(|text| Token { text: text.clone(), line, col: 0 }).collect();
+        let mut child = annotation_start(".subannotation", &tokens, line, None)?;
+        child.array_element = true;
+        return Ok(Some(child));
+    }
     if let Some((name, mut values)) = builder.array.take() {
         let mut index = 0;
         while index < parts.len() {
