@@ -402,8 +402,8 @@ impl ZipEntryReader {
             hasher: crc32fast::Hasher::new(),
             budget,
             // Bulk reads decode into the caller buffer, so the
-            // entry buffer is allocated only by fill on the skip
-            // and materialising paths, not per opened entry.
+            // entry buffer is allocated only by fill on the small,
+            // skip, and materialising paths, not per opened entry.
             buffer: Vec::new(),
             buf_pos: 0,
             buf_len: 0,
@@ -515,9 +515,21 @@ impl ZipEntryReader {
         if out.is_empty() {
             return Ok(0);
         }
+        if self.buf_pos >= self.buf_len && out.len() < 8192 {
+            // Small reads serve from the entry buffer, filled in
+            // one decode, instead of decoding, hashing, and
+            // charging per guest call. A wrapper stream's own
+            // buffering is bypassed on this path, so the reader
+            // is where the buffering has to live.
+            self.fill()?;
+            if self.buf_len == 0 {
+                return Ok(0);
+            }
+        }
         if self.buf_pos >= self.buf_len {
-            // Decode straight into the caller buffer; the entry
-            // buffer only serves skip and materialising reads.
+            // Decode straight into the caller buffer for bulk
+            // reads; the entry buffer serves small, skip, and
+            // materialising reads.
             let want = (self.size.saturating_sub(self.actual) + 1).min(out.len() as u64) as usize;
             let n = self.inner.read(&mut out[..want])?;
             if n == 0 {
