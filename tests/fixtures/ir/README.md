@@ -90,7 +90,30 @@ Corpus, in order:
    normal spread blocks integration, with before and after numbers
    from the same test in the packet.
 
-Rules for the corpus: fixtures are checked in, tests need no
-assembler, no JDK, and no network. Regeneration is author-only, like
-behavior fixtures. A pair that cannot be made equal is a named gap
-in the packet, not a normalization rule added to the harness.
+Rules for the corpus: fixtures are checked in, tests need no assembler,
+no JDK, and no network. Regeneration is author-only, like behavior
+fixtures. A pair that cannot be made equal is a named gap in the packet,
+not a normalization rule added to the harness.
+
+## Dex counterparts and audit pins
+
+Arithmetic, Control, Fields, Invoke, and Exceptions each have a
+checked-in `.dex` beside the smali pair, assembled author-time only;
+tests need no assembler, JDK, or network. Invoke lowers through the
+smali frontend onto the same canonical shape as its dex, code words
+6 and 12 on both sides. The other four pin named frontend gaps with
+exact errors: Arithmetic `add-int`, Fields `add-int/lit8`, Control and
+Exceptions unsupported directives (switch payloads, catchall). Dex
+shapes and word counts are pinned exact in the harness, so a frontend
+fix flips the gap pin into a shape diff. None of the five has a main
+method, so stdout is the empty string on both sides, byte-identical
+and exact; the `result` lines remain the execution spec.
+
+Hostile audit pins in `hostile/`: MoveResultPlacement,
+MoveExceptionNotHandlerFirst, DuplicateClass, DuplicateMember, and
+DuplicateInterface are accepted today and pinned as named gaps with
+their accepted shape numbers. CatchAllNotLast and
+PayloadVariantMismatch fail cleanly today only because try and payload
+directives are unsupported; the exact errors are pinned and directive
+support flips them to defect checks. Every pin demands the same end
+state: clean error naming the defect, no panic, no partial Program.
