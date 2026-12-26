@@ -554,6 +554,66 @@ pub struct Program {
 
 pub type SharedProgram = Arc<Program>;
 
+
+/// Central register-width table: (dst, src, aux register) widths,
+/// `None` where the field is not a register. Wide values occupy
+/// a register pair, so validation checks register + width.
+fn reg_widths(insn: &Insn) -> (Option<u16>, Option<u16>, Option<u16>) {
+    let wide = |is_wide: bool| if is_wide { 2 } else { 1 };
+    let sub = insn.subop();
+    match insn.op {
+        Op::Nop | Op::Goto => (None, None, None),
+        Op::Move => {
+            let width = wide(insn.aux == Width::Wide as u32);
+            (Some(width), Some(width), None)
+        }
+        Op::MoveResult | Op::MoveException => {
+            (Some(wide(insn.aux == Width::Wide as u32)), None, None)
+        }
+        Op::Return => (
+            (insn.aux != ReturnKind::Void as u32)
+                .then(|| wide(insn.aux == ReturnKind::Wide as u32)),
+            None,
+            None,
+        ),
+        Op::Const => (Some(wide(insn.operand == Operand::Lit64)), None, None),
+        Op::ConstString
+        | Op::ConstClass
+        | Op::NewInstance
+        | Op::ConstMethodHandle
+        | Op::ConstMethodType
+        | Op::CheckCast
+        | Op::Switch
+        | Op::FillArrayData => (Some(1), None, None),
+        Op::Monitor | Op::Throw => (None, Some(1), None),
+        Op::InstanceOf | Op::NewArray => (Some(1), None, Some(1)),
+        Op::ArrayLength => (Some(1), Some(1), None),
+        Op::Compare => {
+            let width = wide(matches!(sub, 0 | 3 | 4));
+            (Some(1), Some(width), Some(width))
+        }
+        Op::Branch => (Some(1), None, (sub < 6).then_some(1)),
+        Op::ArrayGet => (Some(wide(sub == 1)), Some(1), Some(1)),
+        Op::ArrayPut => (Some(wide(sub == 1)), Some(1), Some(1)),
+        Op::InstanceGet | Op::InstancePut => (Some(wide(sub == 1)), None, Some(1)),
+        Op::StaticGet | Op::StaticPut => (Some(wide(sub == 1)), None, None),
+        Op::Invoke
+        | Op::InvokePolymorphic
+        | Op::InvokeCustom
+        | Op::FilledNewArray => (None, None, None),
+        Op::Unary => {
+            let dst = wide(matches!(sub, 2 | 3 | 5 | 6 | 8 | 10 | 11 | 13 | 14));
+            let src = wide(matches!(sub, 2 | 3 | 5 | 9 | 10 | 11 | 15 | 16 | 17));
+            (Some(dst), Some(src), None)
+        }
+        Op::Binary => {
+            let width = wide((11..22).contains(&sub) || sub >= 27);
+            (Some(width), Some(width), Some(width))
+        }
+        Op::BinaryLit => (Some(1), None, Some(1)),
+    }
+}
+
 impl Program {
     pub fn share(self) -> SharedProgram {
         Arc::new(self)
@@ -696,6 +756,66 @@ impl Program {
         }
     }
 
+
+    fn check_reg(
+        code: &Code,
+        index: usize,
+        register: u16,
+        width: u16,
+        what: &str,
+    ) -> Result<(), String> {
+        if register as u32 + width as u32 > code.registers as u32 {
+            return Err(format!(
+                "insn {index} {what} register {register} width {width} out of range ({} registers)",
+                code.registers
+            ));
+        }
+        Ok(())
+    }
+
+    fn descriptor_width(&self, ty: TypeId) -> u16 {
+        match self.strings[self.types[ty.index()].index()].chars().next() {
+            Some('J' | 'D') => 2,
+            _ => 1,
+        }
+    }
+
+    fn proto_widths(&self, proto: ProtoId, receiver: bool) -> Vec<u16> {
+        let mut widths = Vec::new();
+        if receiver {
+            widths.push(1);
+        }
+        widths.extend(
+            self.protos[proto.index()]
+                .parameters
+                .iter()
+                .map(|param| self.descriptor_width(*param)),
+        );
+        widths
+    }
+
+    fn check_register_list(
+        &self,
+        code: &Code,
+        index: usize,
+        list: &[u16],
+        widths: Option<&[u16]>,
+    ) -> Result<(), String> {
+        if let Some(widths) = widths {
+            let want = widths.iter().map(|width| *width as usize).sum();
+            if list.len() != want {
+                return Err(format!(
+                    "insn {index} register list length {} does not match {want} arguments",
+                    list.len()
+                ));
+            }
+        }
+        for register in list {
+            Self::check_reg(code, index, *register, 1, "register list")?;
+        }
+        Ok(())
+    }
+
     fn validate_method(&self, method: &Method) -> Result<(), String> {
         if method.reference.index() >= self.methods.len() {
             return Err(format!("method {} out of range", method.reference.0));
@@ -704,6 +824,12 @@ impl Program {
         let Some(code) = &method.code else {
             return Ok(());
         };
+        if code.ins > code.registers {
+            return Err(format!(
+                "ins {} exceeds {} registers",
+                code.ins, code.registers
+            ));
+        }
         let count = code.insns.len();
         let target = |id: InsnId, what: &str| -> Result<(), String> {
             if id.index() >= count {
@@ -824,6 +950,65 @@ impl Program {
                     _ => return Err(format!("insn {i} invoke-polymorphic payload missing")),
                 }
             }
+            let (dst_width, src_width, aux_width) = reg_widths(insn);
+            if let Some(width) = dst_width {
+                Self::check_reg(code, i, insn.dst, width, "dst")?;
+            }
+            if let Some(width) = src_width {
+                Self::check_reg(code, i, insn.src as u16, width, "src")?;
+                if insn.src > u16::MAX as u32 {
+                    return Err(format!("insn {i} src register {} out of range", insn.src));
+                }
+            }
+            if let Some(width) = aux_width {
+                let register = if aux_kind == AuxKind::SecondReg {
+                    insn.aux as u16
+                } else {
+                    insn.aux_reg()
+                };
+                Self::check_reg(code, i, register, width, "aux")?;
+            }
+            match insn.op {
+                Op::Invoke => {
+                    let proto = self.methods[insn.src as usize].proto;
+                    let widths =
+                        self.proto_widths(proto, insn.invoke_kind() != Some(InvokeKind::Static));
+                    self.check_register_list(
+                        code,
+                        i,
+                        &code.register_lists[insn.aux as usize],
+                        Some(&widths),
+                    )?;
+                }
+                Op::InvokeCustom => {
+                    let proto = self.call_sites[insn.src as usize].proto;
+                    let widths = self.proto_widths(proto, false);
+                    self.check_register_list(
+                        code,
+                        i,
+                        &code.register_lists[insn.aux as usize],
+                        Some(&widths),
+                    )?;
+                }
+                Op::InvokePolymorphic => {
+                    if let Payload::InvokePolymorphic { proto, registers } =
+                        &code.payloads[insn.aux as usize]
+                    {
+                        let widths = self.proto_widths(*proto, true);
+                        self.check_register_list(
+                            code,
+                            i,
+                            &code.register_lists[*registers as usize],
+                            Some(&widths),
+                        )?;
+                    }
+                }
+                Op::FilledNewArray => {
+                    let list = &code.register_lists[insn.aux as usize];
+                    self.check_register_list(code, i, list, None)?;
+                }
+                _ => {}
+            }
             if insn.op == Op::Return && insn.aux == ReturnKind::Void as u32 && insn.dst != 0 {
                 return Err(format!("insn {i} void return dst must be 0"));
             }
@@ -924,7 +1109,7 @@ mod tests {
                     reference: MethodId(0),
                     access_flags: 0,
                     code: Some(Code {
-                        registers: 1,
+                        registers: 2,
                         ins: 0,
                         outs: 0,
                         insns: vec![
@@ -1065,7 +1250,7 @@ mod tests {
                 signature: None,
                 start: InsnId(0),
                 end: InsnId(1),
-                register: 1,
+                register: 2,
             },
         ] {
             let mut program = program(1);
@@ -1077,5 +1262,25 @@ mod tests {
                 .locals = vec![local].into_boxed_slice();
             assert!(program.validate().is_err());
         }
+    }
+
+    #[test]
+    fn register_bounds_include_wide_pairs_and_lists() {
+        let cases: Vec<Vec<Insn>> = vec![
+            vec![Insn { op: Op::Move, operand: Operand::Reg, dst: 1, src: 0, aux: Width::Wide as u32 }],
+            vec![Insn { op: Op::Binary, operand: Operand::Reg, dst: 0, src: 1, aux: 11 }],
+            vec![Insn { op: Op::Branch, operand: Operand::BranchTarget, dst: 0, src: 0, aux: 2 << 16 }],
+            vec![Insn { op: Op::Invoke, operand: Operand::MethodRef, dst: 0, src: 0, aux: 0 }],
+        ];
+        for insns in cases {
+            let mut program = program(1);
+            let code = program.classes[0].direct_methods[0].code.as_mut().unwrap();
+            code.insns = insns.into_boxed_slice();
+            code.register_lists = vec![vec![2].into_boxed_slice()].into_boxed_slice();
+            assert!(program.validate().is_err());
+        }
+        let mut program = program(1);
+        program.classes[0].direct_methods[0].code.as_mut().unwrap().ins = 3;
+        assert!(program.validate().is_err());
     }
 }
