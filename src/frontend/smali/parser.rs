@@ -908,7 +908,7 @@ pub fn parse_all_charged(source: &str, charged: &mut u64, budget: u64) -> Result
         if member_seen && head == ".annotation" && !field_open { return Err(err(line, ".annotation for the class must come before .field and .method")); }
         match head {
             ".class" => {
-                if !class.name.is_empty() { return Err(err(line, &format!("duplicate .class {}, class {} is already declared in this file", tokens.get(1).map_or("", |t| t.text.as_str()), class.name))); }
+                if !class.name.is_empty() { return Err(err(line, &format!("duplicate .class {}, class {} is already declared in this file", tokens.last().map_or("", |t| t.text.as_str()), class.name))); }
                 let parts = texts(&tokens[1..]);
                 let (name, access) = parts.split_last().ok_or_else(|| err(line, ".class needs a type"))?;
                 check_descriptor(".class", name, line, true)?;
@@ -1636,6 +1636,8 @@ mod tests {
         assert!(unescape(r#""\q""#).is_err());
         let class = parse(".class Lx;\n.class Ly;\n").unwrap_err();
         assert!(class.message.contains("duplicate .class"), "{}", class.message);
+        let inline = parse(".class Lx;\n.annotation runtime LMeta;\n    items = { .subannotation LInner;\n    .end subannotation\n    }\n.end annotation\n").unwrap();
+        assert!(matches!(&inline.annotations[0].elements[0].1, AnnotationValue::Array(items) if items.len() == 1));
         let sup = parse(".class Lx;\n.super La;\n.super Lb;\n").unwrap_err();
         assert!(sup.message.contains("duplicate .super"), "{}", sup.message);
     }
