@@ -557,7 +557,7 @@ fn payload_finish(payload: PendingPayload, method: &mut Method) -> Result<(), Pa
 }
 
 
-fn descriptor_end(text: &str, allow_void: bool) -> Option<usize> {
+pub(super) fn descriptor_end(text: &str, allow_void: bool) -> Option<usize> {
     let bytes = text.as_bytes();
     let mut at = 0;
     while bytes.get(at) == Some(&b'[') { at += 1; }

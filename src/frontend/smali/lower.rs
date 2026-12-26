@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::parser::{
-    annotation_int, char_literal, parse_double, parse_float, unescape, Annotation as AstAnnotation, AnnotationValue as AstValue, Class as AstClass,
+    annotation_int, char_literal, descriptor_end, parse_double, parse_float, unescape, Annotation as AstAnnotation, AnnotationValue as AstValue, Class as AstClass,
     Local as AstLocal, Method as AstMethod, Param as AstParam, Payload as AstPayload,
     PayloadKind as AstPayloadKind,
 };
@@ -296,23 +296,8 @@ fn split_signature(signature: &str) -> Result<(Vec<&str>, &str), String> {
 }
 
 fn take_type(text: &str) -> Result<(&str, &str), String> {
-    let bytes = text.as_bytes();
-    let mut i = 0;
-    while bytes.get(i) == Some(&b'[') {
-        i += 1;
-    }
-    match bytes.get(i) {
-        Some(b'L') => {
-            let end = text[i..]
-                .find(';')
-                .ok_or_else(|| format!("bad type '{text}'"))?
-                + i
-                + 1;
-            Ok((&text[..end], &text[end..]))
-        }
-        Some(_) => Ok((&text[..i + 1], &text[i + 1..])),
-        None => Err(format!("bad type '{text}'")),
-    }
+    let end = descriptor_end(text, true).ok_or_else(|| format!("bad type '{text}'"))?;
+    Ok((&text[..end], &text[end..]))
 }
 
 fn shorty_of(descriptor: &str) -> char {
