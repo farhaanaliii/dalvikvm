@@ -1,6 +1,6 @@
 use std::env;
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::process;
 use std::sync::Arc;
@@ -256,17 +256,81 @@ fn parse_size(s: &str) -> Option<usize> {
 }
 
 const MAX_ARCHIVE_ENTRIES: usize = 100_000;
-const MAX_DEX_ENTRIES: usize = 1_024;
-const MAX_DEX_ENTRY_BYTES: u64 = 256 * 1024 * 1024;
-const MAX_TOTAL_DEX_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_LOAD_ENTRIES: usize = 1_024;
+const MAX_LOAD_ENTRY_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_TOTAL_LOAD_BYTES: u64 = 512 * 1024 * 1024;
 
-fn read_capped_file(path: &Path, label: &str, kind: &str) -> Result<Vec<u8>, String> {
-    let size = fs::metadata(path).map_err(|e| format!("Failed to stat '{}': {}", label, e))?.len();
-    if size > MAX_DEX_ENTRY_BYTES {
-        return Err(format!("{} file '{}' is {} bytes, over the {} byte limit", kind, label, size, MAX_DEX_ENTRY_BYTES));
+// One policy budget for every dex/smali unit loaded from the
+// bootclasspath and classpath together. These are slurp-protection
+// limits, not format limits: each unit is charged from stat or
+// archive metadata before its bytes are read, then reconciled with
+// the actual capped read.
+#[derive(Default)]
+struct LoadBudget {
+    entries: usize,
+    bytes: u64,
+}
+
+impl LoadBudget {
+    fn remaining_entries(&self) -> usize { MAX_LOAD_ENTRIES - self.entries }
+
+    fn charge(&mut self, label: &str, bytes: u64) -> Result<(), String> {
+        if self.entries >= MAX_LOAD_ENTRIES {
+            return Err(format!("Classpath entry '{}' exceeds the {} loaded dex/smali entry limit across bootclasspath and classpath", label, MAX_LOAD_ENTRIES));
+        }
+
+        self.charge_bytes(label, bytes)?;
+        self.entries += 1;
+        Ok(())
     }
 
-    fs::read(path).map_err(|e| format!("Failed to read '{}': {}", label, e))
+    fn charge_bytes(&mut self, label: &str, bytes: u64) -> Result<(), String> {
+        self.bytes = self.bytes.checked_add(bytes).filter(|total| *total <= MAX_TOTAL_LOAD_BYTES).ok_or_else(|| format!("Classpath entry '{}' exceeds the {} byte loaded dex/smali total limit across bootclasspath and classpath", label, MAX_TOTAL_LOAD_BYTES))?;
+        Ok(())
+    }
+
+    fn reconcile(&mut self, label: &str, reserved: u64, actual: u64) -> Result<(), String> {
+        if actual > reserved {
+            self.charge_bytes(label, actual - reserved)?;
+        } else {
+            self.bytes -= reserved - actual;
+        }
+
+        Ok(())
+    }
+}
+
+fn check_load_size(kind: &str, label: &str, size: u64) -> Result<(), String> {
+    if size > MAX_LOAD_ENTRY_BYTES {
+        return Err(format!("{} '{}' is {} bytes, over the {} byte limit", kind, label, size, MAX_LOAD_ENTRY_BYTES));
+    }
+
+    Ok(())
+}
+
+fn read_capped(reader: impl Read, label: &str, kind: &str) -> Result<Vec<u8>, String> {
+    let mut data = Vec::new();
+    let mut chunk = [0u8; 65_536];
+    let mut reader = reader.take(MAX_LOAD_ENTRY_BYTES + 1);
+    loop {
+        let read = reader.read(&mut chunk).map_err(|e| format!("Failed to read '{}': {}", label, e))?;
+        if read == 0 {
+            break;
+        }
+
+        data.extend_from_slice(&chunk[..read]);
+    }
+
+    if data.len() as u64 > MAX_LOAD_ENTRY_BYTES {
+        return Err(format!("{} '{}' expands over the {} byte limit", kind, label, MAX_LOAD_ENTRY_BYTES));
+    }
+
+    Ok(data)
+}
+
+fn read_capped_file(path: &Path, label: &str, kind: &str) -> Result<Vec<u8>, String> {
+    let file = fs::File::open(path).map_err(|e| format!("Failed to read '{}': {}", label, e))?;
+    read_capped(file, label, kind)
 }
 
 fn push_smali(result: &mut Vec<Arc<DexFile>>, source: &str, label: &str, verbose: bool) -> Result<(), String> {
@@ -280,10 +344,6 @@ fn push_smali(result: &mut Vec<Arc<DexFile>>, source: &str, label: &str, verbose
 }
 
 fn push_dex(result: &mut Vec<Arc<DexFile>>, data: &[u8], label: &str, verbose: bool, threads: usize) -> Result<(), String> {
-    if data.len() as u64 > MAX_DEX_ENTRY_BYTES {
-        return Err(format!("Dex file '{}' is {} bytes, over the {} byte limit", label, data.len(), MAX_DEX_ENTRY_BYTES));
-    }
-
     let dex = DexFile::parse_with_threads(data, threads)?;
     if verbose {
         eprintln!("[Loaded {}]", label);
@@ -293,7 +353,7 @@ fn push_dex(result: &mut Vec<Arc<DexFile>>, data: &[u8], label: &str, verbose: b
     Ok(())
 }
 
-fn load_dex_from_path(path_str: &str, verbose: bool, threads: usize) -> Result<Vec<Arc<DexFile>>, String> {
+fn load_dex_from_path(path_str: &str, verbose: bool, threads: usize, budget: &mut LoadBudget) -> Result<Vec<Arc<DexFile>>, String> {
     let path = Path::new(path_str);
     if !path.exists() {
         return Err(format!("Classpath entry not found: '{}'", path_str));
@@ -302,23 +362,39 @@ fn load_dex_from_path(path_str: &str, verbose: bool, threads: usize) -> Result<V
     let mut result = Vec::new();
 
     if path.is_file() {
+        let size = fs::metadata(path).map_err(|e| format!("Failed to stat '{}': {}", path_str, e))?.len();
         if has_ext(path_str, "smali") {
-            let source = fs::read_to_string(path).map_err(|e| format!("Failed to read '{}': {}", path_str, e))?;
+            check_load_size("Smali file", path_str, size)?;
+            budget.charge(path_str, size)?;
+            let data = read_capped_file(path, path_str, "Smali file")?;
+            budget.reconcile(path_str, size, data.len() as u64)?;
+            let source = String::from_utf8(data).map_err(|_| format!("'{}': smali source is not valid UTF-8", path_str))?;
             push_smali(&mut result, &source, path_str, verbose)?;
             return Ok(result);
         }
-        let data = fs::read(path).map_err(|e| format!("Failed to read '{}': {}", path_str, e))?;
-        if data.starts_with(b"PK\x03\x04") {
-            let cursor = std::io::Cursor::new(&data);
-            let mut archive = zip::ZipArchive::new(cursor).map_err(|e| format!("Invalid zip archive '{}': {}", path_str, e))?;
+
+        let mut file = fs::File::open(path).map_err(|e| format!("Failed to read '{}': {}", path_str, e))?;
+        let mut magic = [0u8; 4];
+        let mut magic_len = 0;
+        while magic_len < magic.len() {
+            let read = file.read(&mut magic[magic_len..]).map_err(|e| format!("Failed to read '{}': {}", path_str, e))?;
+            if read == 0 {
+                break;
+            }
+
+            magic_len += read;
+        }
+
+        if magic_len == magic.len() && &magic == b"PK\x03\x04" {
+            let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("Invalid zip archive '{}': {}", path_str, e))?;
             if archive.len() > MAX_ARCHIVE_ENTRIES {
                 return Err(format!("Archive '{}' has {} entries, over the {} entry limit", path_str, archive.len(), MAX_ARCHIVE_ENTRIES));
             }
 
             let mut dex_names = Vec::new();
             for i in 0..archive.len() {
-                let zip_file = archive.by_index(i).map_err(|e| format!("Zip entry error: {}", e))?;
-                let name = zip_file.name().map_err(|e| format!("Zip entry error: {}", e))?.into_owned();
+                let zip_file = archive.by_index(i).map_err(|e| format!("Zip entry error in '{}': {}", path_str, e))?;
+                let name = zip_file.name().map_err(|e| format!("Zip entry error in '{}': {}", path_str, e))?.into_owned();
                 if name.ends_with(".dex") {
                     dex_names.push(name);
                 }
@@ -331,31 +407,27 @@ fn load_dex_from_path(path_str: &str, verbose: bool, threads: usize) -> Result<V
                 return Err(format!("No .dex files found inside archive '{}'", path_str));
             }
 
-            if dex_names.len() > MAX_DEX_ENTRIES {
-                return Err(format!("Archive '{}' has {} dex entries, over the {} dex entry limit", path_str, dex_names.len(), MAX_DEX_ENTRIES));
+            let mut entries = Vec::with_capacity(dex_names.len());
+            for name in dex_names {
+                let label = format!("{}!/{}", path.display(), name);
+                let entry_size = archive.by_name(&name).map_err(|e| format!("Zip entry error in '{}': {}", path_str, e))?.size();
+                check_load_size("Dex entry", &label, entry_size)?;
+                budget.charge(&label, entry_size)?;
+                entries.push((name, label, entry_size));
             }
 
-            let mut total_dex_bytes: u64 = 0;
-            for name in dex_names {
-                let mut zip_file = archive.by_name(&name).map_err(|e| format!("Zip entry error: {}", e))?;
-                if zip_file.size() > MAX_DEX_ENTRY_BYTES {
-                    return Err(format!("Dex entry '{}' in '{}' is {} bytes, over the {} byte limit", name, path_str, zip_file.size(), MAX_DEX_ENTRY_BYTES));
-                }
-
-                total_dex_bytes += zip_file.size();
-                if total_dex_bytes > MAX_TOTAL_DEX_BYTES {
-                    return Err(format!("Dex entries in '{}' total over the {} byte limit", path_str, MAX_TOTAL_DEX_BYTES));
-                }
-
-                let mut buf = Vec::new();
-                zip_file.by_ref().take(MAX_DEX_ENTRY_BYTES + 1).read_to_end(&mut buf).map_err(|e| format!("Failed to read '{}' in '{}': {}", name, path_str, e))?;
-                if buf.len() as u64 > MAX_DEX_ENTRY_BYTES {
-                    return Err(format!("Dex entry '{}' in '{}' expands over the {} byte limit", name, path_str, MAX_DEX_ENTRY_BYTES));
-                }
-
-                push_dex(&mut result, &buf, &format!("{}!/{}", path.display(), name), verbose, threads)?;
+            for (name, label, entry_size) in entries {
+                let zip_file = archive.by_name(&name).map_err(|e| format!("Zip entry error in '{}': {}", path_str, e))?;
+                let data = read_capped(zip_file, &label, "Dex entry")?;
+                budget.reconcile(&label, entry_size, data.len() as u64)?;
+                push_dex(&mut result, &data, &label, verbose, threads)?;
             }
         } else {
+            check_load_size("Dex file", path_str, size)?;
+            budget.charge(path_str, size)?;
+            file.seek(SeekFrom::Start(0)).map_err(|e| format!("Failed to read '{}': {}", path_str, e))?;
+            let data = read_capped(file, path_str, "Dex file")?;
+            budget.reconcile(path_str, size, data.len() as u64)?;
             push_dex(&mut result, &data, path_str, verbose, threads)?;
         }
     } else if path.is_dir() {
@@ -367,25 +439,29 @@ fn load_dex_from_path(path_str: &str, verbose: bool, threads: usize) -> Result<V
         for entry in fs::read_dir(path).map_err(|e| format!("Failed to read directory '{}': {}", path_str, e))? {
             let p = entry.map_err(|e| e.to_string())?.path();
             if p.is_file() && p.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("dex") || ext.eq_ignore_ascii_case("smali")) {
+                if files.len() >= budget.remaining_entries() {
+                    return Err(format!("Directory '{}' exceeds the {} loaded dex/smali entry limit across bootclasspath and classpath", path_str, MAX_LOAD_ENTRIES));
+                }
+
                 files.push(p);
             }
         }
 
         files.sort_by(|a, b| a.file_name().cmp(&b.file_name()).then_with(|| a.cmp(b)));
-        if files.len() > MAX_DEX_ENTRIES {
-            return Err(format!("Directory '{}' has {} classpath files, over the {} file limit", path_str, files.len(), MAX_DEX_ENTRIES));
-        }
 
-        let mut total_bytes: u64 = 0;
+        let mut entries = Vec::with_capacity(files.len());
         for p in files {
             let label = p.display().to_string();
             let smali = p.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("smali"));
-            let data = read_capped_file(&p, &label, if smali { "Smali" } else { "Dex" })?;
-            total_bytes += data.len() as u64;
-            if total_bytes > MAX_TOTAL_DEX_BYTES {
-                return Err(format!("Classpath files in '{}' total over the {} byte limit", path_str, MAX_TOTAL_DEX_BYTES));
-            }
+            let size = fs::metadata(&p).map_err(|e| format!("Failed to stat '{}': {}", label, e))?.len();
+            check_load_size(if smali { "Smali file" } else { "Dex file" }, &label, size)?;
+            budget.charge(&label, size)?;
+            entries.push((p, label, smali, size));
+        }
 
+        for (p, label, smali, size) in entries {
+            let data = read_capped_file(&p, &label, if smali { "Smali file" } else { "Dex file" })?;
+            budget.reconcile(&label, size, data.len() as u64)?;
             if smali {
                 let source = String::from_utf8(data).map_err(|_| format!("'{}': smali source is not valid UTF-8", label))?;
                 push_smali(&mut result, &source, &label, verbose)?;
@@ -393,6 +469,8 @@ fn load_dex_from_path(path_str: &str, verbose: bool, threads: usize) -> Result<V
                 push_dex(&mut result, &data, &label, verbose, threads)?;
             }
         }
+    } else {
+        return Err(format!("Classpath entry '{}' is not a file or directory", path_str));
     }
 
     Ok(result)
@@ -608,9 +686,10 @@ fn run() -> i32 {
 
     vm.properties.insert("java.class.path".to_string(), classpath.clone());
 
+    let mut load_budget = LoadBudget::default();
     for (entries, boot) in [(split_paths(&bootclasspath), true), (split_paths(&classpath), false)] {
         for entry in entries {
-            match load_dex_from_path(entry, vm.verbose.class, threads) {
+            match load_dex_from_path(entry, vm.verbose.class, threads, &mut load_budget) {
                 Ok(dex_list) => dex_list.into_iter().for_each(|dex| vm.add_dex(dex)),
                 Err(err) if boot => {
                     eprintln!("dalvikvm: Bootclasspath error: {}", err);

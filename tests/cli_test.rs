@@ -319,3 +319,107 @@ fn cli_directory_loads_smali_and_dex_sorted_top_level() {
 
     std::fs::remove_dir_all(&base).ok();
 }
+
+fn write_sparse_archive(path: &std::path::Path, entries: &[(&str, u64)]) {
+    use std::io::{Seek, SeekFrom, Write};
+
+    let mut file = std::fs::File::create(path).expect("create sparse archive");
+    let mut central = Vec::new();
+    for (name, size) in entries {
+        let offset = file.stream_position().expect("archive offset") as u32;
+        let size = *size as u32;
+        let mut local = Vec::new();
+        local.extend_from_slice(&0x04034b50u32.to_le_bytes());
+        local.extend_from_slice(&20u16.to_le_bytes());
+        local.extend_from_slice(&[0u8; 8]);
+        local.extend_from_slice(&0u32.to_le_bytes());
+        local.extend_from_slice(&size.to_le_bytes());
+        local.extend_from_slice(&size.to_le_bytes());
+        local.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        local.extend_from_slice(&0u16.to_le_bytes());
+        local.extend_from_slice(name.as_bytes());
+        file.write_all(&local).expect("write local header");
+        file.seek(SeekFrom::Current(i64::from(size))).expect("seek sparse entry data");
+
+        central.extend_from_slice(&0x02014b50u32.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&[0u8; 8]);
+        central.extend_from_slice(&0u32.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        central.extend_from_slice(&[0u8; 12]);
+        central.extend_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(name.as_bytes());
+    }
+
+    let central_offset = file.stream_position().expect("central offset") as u32;
+    file.write_all(&central).expect("write central directory");
+    let mut end = Vec::new();
+    end.extend_from_slice(&0x06054b50u32.to_le_bytes());
+    end.extend_from_slice(&[0u8; 4]);
+    end.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    end.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    end.extend_from_slice(&(central.len() as u32).to_le_bytes());
+    end.extend_from_slice(&central_offset.to_le_bytes());
+    end.extend_from_slice(&0u16.to_le_bytes());
+    file.write_all(&end).expect("write archive end");
+}
+
+#[test]
+fn cli_load_caps_are_central_before_slurp() {
+    let base = std::env::temp_dir().join(format!("dalvikvm-cli-caps-{}", std::process::id()));
+    std::fs::remove_dir_all(&base).ok();
+    std::fs::create_dir_all(&base).expect("caps dir");
+    let hello = include_str!("fixtures/ir/Hello.smali");
+
+    // Sparse files over the per-entry limit are refused from stat,
+    // with the path and exact limit, before any whole-file read.
+    for (name, kind) in [("Big.smali", "Smali file"), ("Big.dex", "Dex file")] {
+        let path = base.join(name);
+        std::fs::File::create(&path).expect("create sparse file").set_len(256 * 1024 * 1024 + 1).expect("sparse length");
+        let out = run(&["-cp", path.to_str().expect("sparse path"), "Hello"]);
+        assert!(!out.status.success(), "{}", name);
+        assert!(stderr(&out).contains(&format!("{} '{}' is 268435457 bytes, over the 268435456 byte limit", kind, path.display())), "{}: {}", name, stderr(&out));
+        assert!(stdout(&out).is_empty(), "{}", name);
+    }
+
+    // Valid bootclasspath plus classpath loading is unchanged.
+    let hello_path = base.join("Hello.smali");
+    std::fs::write(&hello_path, hello).expect("write hello");
+    let boot = format!("-Xbootclasspath:{}", hello_path.display());
+    let out = run(&[&boot, "-cp", hello_path.to_str().expect("hello path"), "Hello"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stdout(&out), "hello\n");
+
+    // The 1024 loaded-entry limit is shared across bootclasspath
+    // and classpath: one boot entry plus a 1024-file directory is
+    // refused before the directory files are read or parsed.
+    let many = base.join("many");
+    std::fs::create_dir_all(&many).expect("many dir");
+    for i in 0..1024 {
+        std::fs::write(many.join(format!("f{:04}.smali", i)), "").expect("write many file");
+    }
+
+    let out = run(&[&boot, "-cp", many.to_str().expect("many path"), "Hello"]);
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains(&format!("Directory '{}' exceeds the 1024 loaded dex/smali entry limit across bootclasspath and classpath", many.display())), "{}", stderr(&out));
+    assert!(stdout(&out).is_empty());
+
+    // The 512 MiB loaded-byte limit is shared too. A padded valid
+    // boot smali plus archive entries declared at exactly 512 MiB
+    // crosses it from archive metadata, before extraction; the
+    // sparse archive container itself is seek-read, not slurped.
+    let padded = base.join("Padded.smali");
+    std::fs::write(&padded, format!("{}{}", "\n".repeat(1024 * 1024), hello)).expect("write padded hello");
+    let archive = base.join("big.jar");
+    write_sparse_archive(&archive, &[("a.dex", 256 * 1024 * 1024), ("b.dex", 256 * 1024 * 1024)]);
+    let padded_boot = format!("-Xbootclasspath:{}", padded.display());
+    let out = run(&[&padded_boot, "-cp", archive.to_str().expect("archive path"), "Hello"]);
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains(&format!("Classpath entry '{}!/b.dex' exceeds the 536870912 byte loaded dex/smali total limit across bootclasspath and classpath", archive.display())), "{}", stderr(&out));
+    assert!(stdout(&out).is_empty());
+
+    std::fs::remove_dir_all(&base).ok();
+}
