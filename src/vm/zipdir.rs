@@ -116,6 +116,22 @@ struct EntryFile {
     file: Arc<std::fs::File>,
     pos: u64,
     end: u64,
+    // Compressed bytes fetched with the local header in one
+    // pread for small entries; empty when streaming from file.
+    prefetch: Vec<u8>,
+    prefetch_pos: usize,
+}
+
+impl EntryFile {
+    fn empty(file: Arc<std::fs::File>) -> Self {
+        EntryFile {
+            file,
+            pos: 0,
+            end: 0,
+            prefetch: Vec::new(),
+            prefetch_pos: 0,
+        }
+    }
 }
 
 impl Read for EntryFile {
@@ -123,6 +139,13 @@ impl Read for EntryFile {
         let want = buf.len().min((self.end - self.pos) as usize);
         if want == 0 {
             return Ok(0);
+        }
+        if self.prefetch_pos < self.prefetch.len() {
+            let n = want.min(self.prefetch.len() - self.prefetch_pos);
+            buf[..n].copy_from_slice(&self.prefetch[self.prefetch_pos..self.prefetch_pos + n]);
+            self.prefetch_pos += n;
+            self.pos += n as u64;
+            return Ok(n);
         }
         let n = self.file.read_at(&mut buf[..want], self.pos)?;
         self.pos += n as u64;
@@ -163,6 +186,31 @@ fn return_decoder(decoder: Box<flate2::read::DeflateDecoder<EntryFile>>) {
         let mut pool = pool.borrow_mut();
         if pool.len() < 4 {
             pool.push(decoder);
+        }
+    });
+}
+
+// Prefetch buffers are pooled the same way, bounded in count
+// and size; they hold compressed bytes only, never expanded
+// entry data, and only for entries under the prefetch cap.
+thread_local! {
+    static BUFFER_POOL: std::cell::RefCell<Vec<Vec<u8>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn take_buffer() -> Vec<u8> {
+    BUFFER_POOL.with(|pool| pool.borrow_mut().pop().unwrap_or_default())
+}
+
+fn return_buffer(mut buffer: Vec<u8>) {
+    if buffer.capacity() > 128 * 1024 {
+        return;
+    }
+    buffer.clear();
+    BUFFER_POOL.with(|pool| {
+        let mut pool = pool.borrow_mut();
+        if pool.len() < 4 {
+            pool.push(buffer);
         }
     });
 }
@@ -259,16 +307,21 @@ impl ZipEntryReader {
         // Header and name in one pread: the directory name length
         // is the local length in every consistent archive, and a
         // mismatch falls back to reading the local name as declared.
-        let mut head_buf = [0u8; 286];
-        let mut long_head = Vec::new();
+        // Small entries fetch their compressed bytes in the same
+        // pread, with slack for a short local extra field, so the
+        // decoder reads from memory instead of a second syscall.
+        // The cap bounds the buffer; larger entries stream.
+        const PREFETCH_MAX_COMP: u64 = 64 * 1024;
         let head_len = 30 + name.len();
-        let head: &mut [u8] = if head_len <= head_buf.len() {
-            &mut head_buf[..head_len]
+        let avail = file_len.saturating_sub(meta.local_offset);
+        let read_len = if meta.comp_size <= PREFETCH_MAX_COMP && avail > head_len as u64 {
+            head_len + (64 + meta.comp_size as usize).min((avail - head_len as u64) as usize)
         } else {
-            long_head.resize(head_len, 0);
-            &mut long_head
+            head_len
         };
-        file.read_exact_at(head, meta.local_offset)?;
+        let mut head = take_buffer();
+        head.resize(read_len, 0);
+        file.read_exact_at(&mut head, meta.local_offset)?;
         let header: [u8; 30] = head[..30].try_into().unwrap();
         if header[0..4] != [0x50, 0x4b, 0x03, 0x04] {
             return Err(zip_error("bad zip local header".to_string()));
@@ -281,8 +334,8 @@ impl ZipEntryReader {
         let name_len = u16::from_le_bytes([header[26], header[27]]) as usize;
         let extra_len = u16::from_le_bytes([header[28], header[29]]) as usize;
         let mut long_name = Vec::new();
-        let local_name: &[u8] = if name_len == name.len() {
-            &head[30..]
+        let local_name: &[u8] = if 30 + name_len <= head.len() {
+            &head[30..30 + name_len]
         } else {
             long_name.resize(name_len, 0);
             file.read_exact_at(&mut long_name, meta.local_offset + 30)?;
@@ -317,10 +370,21 @@ impl ZipEntryReader {
         {
             return Err(zip_error("zip entry extends past archive".to_string()));
         }
+        let data_rel = 30 + name_len + extra_len;
+        let (prefetch, prefetch_pos) =
+            if meta.comp_size <= PREFETCH_MAX_COMP && data_rel + meta.comp_size as usize <= head.len() {
+                head.truncate(data_rel + meta.comp_size as usize);
+                (head, data_rel)
+            } else {
+                return_buffer(head);
+                (Vec::new(), 0)
+            };
         let entry_file = EntryFile {
             file,
             pos: data_start,
             end: data_start + meta.comp_size,
+            prefetch,
+            prefetch_pos,
         };
         let inner = if meta.method == 0 {
             ZipEntryInner::Stored(entry_file)
@@ -372,16 +436,15 @@ impl ZipEntryReader {
             ZipEntryInner::Stored(inner) => inner.file.clone(),
             ZipEntryInner::Deflate(inner) => inner.get_ref().file.clone(),
         };
-        let inner = std::mem::replace(
-            &mut self.inner,
-            ZipEntryInner::Stored(EntryFile {
-                file,
-                pos: 0,
-                end: 0,
-            }),
-        );
-        if let ZipEntryInner::Deflate(decoder) = inner {
-            return_decoder(decoder);
+        let inner = std::mem::replace(&mut self.inner, ZipEntryInner::Stored(EntryFile::empty(file)));
+        match inner {
+            ZipEntryInner::Stored(mut entry_file) => {
+                return_buffer(std::mem::take(&mut entry_file.prefetch));
+            }
+            ZipEntryInner::Deflate(mut decoder) => {
+                return_buffer(std::mem::take(&mut decoder.get_mut().prefetch));
+                return_decoder(decoder);
+            }
         }
         self.buffer = Vec::new();
         self.buf_pos = 0;
