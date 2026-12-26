@@ -1605,15 +1605,17 @@ fn parse_parameter_annotations(bytes: &[u8], offset: usize, expected: usize, ctx
     let mut reader = BinaryReader::at(bytes, offset);
     let size = reader.read_u32()? as usize;
     check_count(size, reader.remaining(), 4, "parameter annotations")?;
-    if size != expected { return Err(format!("DEX parameter annotations has {} entries, expected {} parameters", size, expected)); }
-    charge_amplification(ctx.materialized, (size + 1) * 64, ctx.budget, "parameter annotations")?;
-    let mut list = Vec::with_capacity(size);
+    if size > expected { return Err(format!("DEX parameter annotations has {} entries, expected at most {} parameters", size, expected)); }
+    charge_amplification(ctx.materialized, (expected + 1) * 64, ctx.budget, "parameter annotations")?;
+    let mut list = Vec::with_capacity(expected);
     for _ in 0..size {
         let set_off = reader.read_u32()? as usize;
         if set_off == 0 { list.push(Vec::new()); continue; }
         if set_off >= bytes.len() { return Err(format!("DEX parameter annotations set offset {} out of bounds ({} bytes)", set_off, bytes.len())); }
         list.push(parse_annotation_set(bytes, set_off, ctx.strings, ctx.types, ctx.fields, ctx.materialized, ctx.budget)?);
     }
+
+    list.resize_with(expected, Vec::new);
     Ok(list)
 }
 
@@ -1999,8 +2001,12 @@ mod tests {
     }
 
     fn parse_params(bytes: &[u8], budget: usize) -> Result<HashMap<u32, Vec<Vec<EncodedAnnotation>>>, String> {
+        parse_params_declared(bytes, 2, budget)
+    }
+
+    fn parse_params_declared(bytes: &[u8], parameters: usize, budget: usize) -> Result<HashMap<u32, Vec<Vec<EncodedAnnotation>>>, String> {
         let strings = vec!["LAnn;".to_string()];
-        let declared = HashMap::from([(0, 2)]);
+        let declared = HashMap::from([(0, parameters)]);
         parse_annotations_directory(bytes, 0, &declared, 4, &AnnotationContext { strings: &strings, types: &[0], fields: &[], materialized: &AtomicUsize::new(0), budget }).map(|maps| maps.3)
     }
 
@@ -2014,13 +2020,17 @@ mod tests {
         assert_eq!(empty[&0].iter().map(|inner| inner.len()).collect::<Vec<_>>(), [0, 0]);
         let empty_ref = parse_params(&param_directory(&[(0, Some(vec![None, Some(0)]))]), usize::MAX).unwrap();
         assert_eq!((empty_ref[&0][0].len(), empty_ref[&0][1][0].visibility), (0, 0));
+        let trimmed = parse_params(&param_directory(&[(0, Some(vec![Some(1)]))]), usize::MAX).unwrap();
+        assert_eq!((trimmed[&0].len(), trimmed[&0][0][0].visibility, trimmed[&0][1].len()), (2, 1, 0));
+        let merger_shape = parse_params_declared(&param_directory(&[(0, Some(vec![Some(1), None, Some(2)]))]), 4, usize::MAX).unwrap();
+        assert_eq!(merger_shape[&0].iter().map(|inner| inner.len()).collect::<Vec<_>>(), [1, 0, 1, 0]);
+        assert_eq!((merger_shape[&0][0][0].visibility, merger_shape[&0][2][0].visibility), (1, 2));
 
         let cases: Vec<(Vec<u8>, &str)> = vec![
             (param_directory(&[(0, None), (0, None)]), "DEX parameter annotations duplicate method_idx 0"),
             (param_directory(&[(1, None)]), "DEX parameter annotations method_idx 1 is not declared in this class"),
             (param_directory(&[(9, None)]), "DEX parameter annotations method_idx 9 out of bounds (4 methods)"),
-            (param_directory(&[(0, Some(vec![None]))]), "DEX parameter annotations method_idx 0: parameter annotations has 1 entries, expected 2 parameters"),
-            (param_directory(&[(0, Some(vec![None, None, None]))]), "DEX parameter annotations method_idx 0: parameter annotations has 3 entries, expected 2 parameters"),
+            (param_directory(&[(0, Some(vec![None, None, None]))]), "DEX parameter annotations method_idx 0: parameter annotations has 3 entries, expected at most 2 parameters"),
         ];
         for (bytes, expected) in cases { assert_eq!(parse_params(&bytes, usize::MAX).unwrap_err(), expected); }
 
