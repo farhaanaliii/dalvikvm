@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use super::lexer::{Token, lex};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -637,6 +639,7 @@ fn parse_local(tokens: &[Token], line: u32, method: &Method) -> Result<Local, Pa
 pub fn parse_all(source: &str) -> Result<Vec<Class>, ParseError> {
     let lines = lex(source).map_err(|e| err(e.line, &e.message))?;
     let mut classes: Vec<Class> = Vec::new();
+    let mut seen: HashSet<&str> = HashSet::new();
     let mut class = Class::default();
     let mut method: Option<Method> = None;
     let mut pending: Vec<PendingHandler> = Vec::new();
@@ -821,7 +824,7 @@ pub fn parse_all(source: &str) -> Result<Vec<Class>, ParseError> {
                 let (name, access) = parts.split_last().ok_or_else(|| err(line, ".class needs a type"))?;
                 check_descriptor(".class", name, line, true)?;
                 check_access(".class", access, line)?;
-                if class.name == *name || classes.iter().any(|done| done.name == *name) { return Err(err(line, &format!("duplicate .class {name} in this file"))); }
+                if !seen.insert(tokens.last().unwrap().text.as_str()) { return Err(err(line, &format!("duplicate .class {name} in this file"))); }
                 if !class.name.is_empty() {
                     if let Some((param_line, _)) = param_open { return Err(err(line, &format!("unterminated .param started at line {param_line}"))); }
                     if !pending.is_empty() { return Err(err(line, "unterminated try/catch in previous class")); }
