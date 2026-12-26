@@ -1116,6 +1116,9 @@ impl DexFile {
     /// the program ids, exactly as the dex frontend emits them.
     pub fn from_program(program: &crate::ir::Program) -> Result<Self, String> {
         program.validate()?;
+        fn index16(what: &str, value: u32) -> Result<u16, String> {
+            u16::try_from(value).map_err(|_| format!("{what} index {value} over u16"))
+        }
         let strings: Vec<String> = program.strings.iter().map(|s| s.to_string()).collect();
         let types: Vec<u32> = program.types.iter().map(|t| t.0).collect();
         let type_names: Vec<String> = types.iter().map(|t| strings[*t as usize].clone()).collect();
@@ -1128,32 +1131,32 @@ impl DexFile {
                     .iter()
                     .map(|p| type_names[p.index()].as_str())
                     .collect();
-                ProtoId {
+                Ok(ProtoId {
                     shorty_idx: proto.shorty.0,
                     return_type_idx: proto.return_type.0,
-                    parameters: proto.parameters.iter().map(|p| p.0 as u16).collect(),
+                    parameters: proto.parameters.iter().map(|p| index16("proto parameter type", p.0)).collect::<Result<Vec<_>, _>>()?,
                     signature: format!("({params}){}", type_names[proto.return_type.index()]),
-                }
+                })
             })
-            .collect();
+            .collect::<Result<Vec<_>, String>>()?;
         let fields: Vec<FieldId> = program
             .fields
             .iter()
-            .map(|f| FieldId {
-                class_idx: f.class.0 as u16,
-                type_idx: f.ty.0 as u16,
+            .map(|f| Ok(FieldId {
+                class_idx: index16("field class type", f.class.0)?,
+                type_idx: index16("field type", f.ty.0)?,
                 name_idx: f.name.0,
-            })
-            .collect();
+            }))
+            .collect::<Result<Vec<_>, String>>()?;
         let methods: Vec<MethodId> = program
             .methods
             .iter()
-            .map(|m| MethodId {
-                class_idx: m.class.0 as u16,
-                proto_idx: m.proto.0 as u16,
+            .map(|m| Ok(MethodId {
+                class_idx: index16("method class type", m.class.0)?,
+                proto_idx: index16("method proto", m.proto.0)?,
                 name_idx: m.name.0,
-            })
-            .collect();
+            }))
+            .collect::<Result<Vec<_>, String>>()?;
 
         fn annotation_value(
             value: &crate::ir::AnnotationValue,
@@ -1301,13 +1304,18 @@ impl DexFile {
                     })
                     .collect()
             };
+            for method in class.direct_methods.iter().chain(class.virtual_methods.iter()) {
+                if let Some(code) = &method.code {
+                    index16("tries count", u32::try_from(code.tries.len()).unwrap_or(u32::MAX))?;
+                }
+            }
             let direct_methods = convert_methods(&class.direct_methods);
             let virtual_methods = convert_methods(&class.virtual_methods);
             class_defs.push(ClassDef {
                 class_idx: class.ty.0,
                 access_flags: class.access_flags,
                 superclass_idx: class.superclass.map_or(NO_INDEX, |s| s.0),
-                interfaces: class.interfaces.iter().map(|i| i.0 as u16).collect(),
+                interfaces: class.interfaces.iter().map(|i| index16("interface type", i.0)).collect::<Result<Vec<_>, _>>()?,
                 source_file_idx: class.source_file.map_or(NO_INDEX, |s| s.0),
                 static_values_off: 0,
                 static_fields: convert_fields(&class.static_fields),
@@ -1982,6 +1990,41 @@ mod tests {
 
 
 
+
+#[test]
+    fn bridge_table_index_errors() {
+        use crate::ir::*;
+        let ret = Insn { op: Op::Return, operand: Operand::None, dst: 0, src: 0, aux: 3 };
+        let mut wide = Program {
+            strings: ["LMain;", "Ljava/lang/Object;", "V", "main"].iter().map(|s| Arc::from(*s)).collect(),
+            types: [StringId(0), StringId(1), StringId(2)].into(),
+            protos: [Proto { shorty: StringId(2), return_type: TypeId(2), parameters: Box::new([]) }].into(),
+            fields: Box::new([]),
+            methods: [MethodRef { class: TypeId(0), proto: ProtoId(0), name: StringId(3) }].into(),
+            method_handles: Box::new([]),
+            call_sites: Box::new([]),
+            classes: [Class {
+                ty: TypeId(0), access_flags: 1, superclass: Some(TypeId(1)), interfaces: Box::new([]),
+                source_file: None, static_fields: Box::new([]), instance_fields: Box::new([]),
+                direct_methods: [Method {
+                    reference: MethodId(0), access_flags: 9,
+                    code: Some(Arc::new(Code { registers: 2, ins: 0, outs: 0, insns: [ret].into(), payloads: Arc::from([]), register_lists: Box::new([]), tries: Arc::from([]), debug: DebugInfo::default() })),
+                    annotations: Box::new([]), parameter_annotations: Box::new([]), annotation_default: None,
+                }].into(),
+                virtual_methods: Box::new([]), annotations: Box::new([]),
+            }].into(),
+        };
+        wide.types = vec![StringId(2); 65537].into();
+        wide.protos[0].parameters = [TypeId(65536)].into();
+        wide.classes[0].direct_methods[0].parameter_annotations = Box::from([Box::from([] as [Annotation; 0])]);
+        let err = DexFile::from_program(&wide).err().unwrap();
+        assert!(err.contains("proto parameter type index 65536 over u16"), "{err}");
+        wide.protos[0].parameters = Box::new([]);
+        wide.classes[0].direct_methods[0].parameter_annotations = Box::new([]);
+        wide.classes[0].interfaces = [TypeId(65536)].into();
+        let err = DexFile::from_program(&wide).err().unwrap();
+        assert!(err.contains("interface type index 65536 over u16"), "{err}");
+    }
 
     #[test]
     fn thread_count_keeps_order_and_first_error() {
