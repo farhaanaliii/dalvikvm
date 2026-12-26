@@ -233,7 +233,7 @@ fn annotation_char(text: &str) -> Option<u16> {
     let mut chars = inner.chars();
     let value = match chars.next()? {
         '\\' => match chars.next()? {
-            'n' => '\n', 't' => '\t', 'r' => '\r', '\\' => '\\', '\'' => '\'', '"' => '"',
+            'b' => '\u{8}', 't' => '\t', 'n' => '\n', 'f' => '\u{c}', 'r' => '\r', '\\' => '\\', '\'' => '\'', '"' => '"',
             'u' => char::from_u32(u32::from_str_radix(&chars.by_ref().take(4).collect::<String>(), 16).ok()?)?,
             _ => return None,
         },
@@ -241,6 +241,20 @@ fn annotation_char(text: &str) -> Option<u16> {
     };
     if chars.next().is_some() { return None; }
     u16::try_from(value as u32).ok()
+}
+
+fn check_string_escapes(text: &str, line: u32) -> Result<(), ParseError> {
+    let mut chars = text[1..text.len() - 1].chars();
+    while let Some(ch) = chars.next() {
+        if ch != '\\' { continue; }
+        match chars.next() {
+            Some('b' | 't' | 'n' | 'f' | 'r' | '"' | '\'' | '\\') => {}
+            Some('u') => { let hex: String = chars.by_ref().take(4).collect(); if hex.len() != 4 || !hex.chars().all(|c| c.is_ascii_hexdigit()) { return Err(err(line, &format!("malformed string escape '\\u{hex}' in {text}, expected \\u followed by four hex digits"))); } }
+            Some(other) => return Err(err(line, &format!("malformed string escape '\\{other}' in {text}"))),
+            None => return Err(err(line, &format!("malformed string {text}, trailing backslash"))),
+        }
+    }
+    Ok(())
 }
 
 fn annotation_value(parts: &[String], index: &mut usize, line: u32) -> Result<AnnotationValue, ParseError> {
@@ -269,8 +283,10 @@ fn annotation_value(parts: &[String], index: &mut usize, line: u32) -> Result<An
         }
         _ => {}
     }
-    if text.starts_with('"') && text.ends_with('"') && text.len() >= 2 { return Ok(AnnotationValue::String(text)); }
-    if text.starts_with('\'') { return annotation_char(&text).map(AnnotationValue::Char).ok_or_else(unknown); }
+    if text.starts_with('"') && text.ends_with('"') && text.len() >= 2 { check_string_escapes(&text, line)?; return Ok(AnnotationValue::String(text)); }
+    if text.starts_with('\'') { return annotation_char(&text).map(AnnotationValue::Char).ok_or_else(|| err(line, &format!("malformed char literal {text}"))); }
+    if text.contains('@') { return Err(err(line, &format!("method handle annotation value '{text}' has no IR home yet"))); }
+    if text.starts_with('(') { return Err(err(line, &format!("method type annotation value '{text}' has no IR home yet"))); }
     if text.contains("->") { check_reference("annotation field value", &text, line, false)?; return Ok(AnnotationValue::Field(text)); }
     if text.starts_with('L') || text.starts_with('[') { check_descriptor("annotation type value", &text, line, false)?; return Ok(AnnotationValue::Type(text)); }
     if let Some(core) = text.strip_suffix('t') { return i8::try_from(ranged(annotation_int(core))?).map(AnnotationValue::Byte).map_err(|_| unknown()); }
@@ -902,6 +918,19 @@ mod tests {
         assert_eq!(annotation.elements[11].1, AnnotationValue::Array(vec![AnnotationValue::Int(1), AnnotationValue::String("\"two\"".into())]));
         let AnnotationValue::Annotation(nested) = &annotation.elements[12].1 else { panic!("nested annotation missing") };
         assert_eq!(nested.elements, [("flag".into(), AnnotationValue::Boolean(true)), ("empty".into(), AnnotationValue::Null)]);
+    }
+
+    #[test]
+    fn string_and_char_escapes_are_validated_by_name() {
+        let class = parse(".class Lx;\n.annotation runtime LMeta;\n    text = \"x\\n\\u0041\"\n    bell = '\\b'\n    form = '\\f'\n.end annotation\n").unwrap();
+        assert_eq!(class.annotations[0].elements[0].1, AnnotationValue::String("\"x\\n\\u0041\"".into()));
+        assert_eq!(class.annotations[0].elements[1].1, AnnotationValue::Char(8));
+        assert_eq!(class.annotations[0].elements[2].1, AnnotationValue::Char(12));
+        for (element, message) in [("text = \"x\\q\"", "malformed string escape '\\q'"), ("text = \"x\\u00zz\"", "malformed string escape '\\u00zz'"), ("c = '\\q'", "malformed char literal '\\q'"), ("c = 'ab'", "malformed char literal 'ab'"), ("c = ''", "malformed char literal ''"), ("h = invoke-static@Lx;->m()V", "method handle annotation value 'invoke-static@Lx;->m()V' has no IR home yet"), ("t = (I)V", "method type annotation value '(I)V' has no IR home yet")] {
+            let error = parse(&format!(".class Lx;\n.annotation runtime LMeta;\n    {element}\n.end annotation\n")).unwrap_err();
+            assert_eq!(error.line, 3);
+            assert!(error.message.contains(message), "{}", error.message);
+        }
     }
 
     #[test]
