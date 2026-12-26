@@ -48,8 +48,9 @@ pub mod interp;
 pub mod native;
 
 pub(crate) mod crypto;
-#[allow(dead_code)] // Stage 1 spec types, no frontend emits IR yet
 pub(crate) mod ir;
+#[path = "frontend/smali/mod.rs"]
+pub(crate) mod smali;
 #[doc(hidden)]
 pub mod hash;
 #[doc(hidden)]

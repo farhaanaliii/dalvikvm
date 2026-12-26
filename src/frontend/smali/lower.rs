@@ -1,0 +1,666 @@
+//! AST to canonical IR lowering. Minimal slice: the mnemonic
+//! families below lower exactly; anything else fails visibly by
+//! name instead of guessing. No writer, no printer.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use super::parser::{Class as AstClass, Method as AstMethod};
+use crate::ir::*;
+
+#[derive(Default)]
+struct Builder {
+    strings: Vec<Arc<str>>,
+    string_ids: HashMap<String, StringId>,
+    types: Vec<StringId>,
+    type_ids: HashMap<String, TypeId>,
+    protos: Vec<Proto>,
+    proto_ids: HashMap<String, ProtoId>,
+    fields: Vec<FieldRef>,
+    field_ids: HashMap<String, FieldId>,
+    methods: Vec<MethodRef>,
+    method_ids: HashMap<String, MethodId>,
+}
+
+impl Builder {
+    fn string(&mut self, value: &str) -> StringId {
+        if let Some(id) = self.string_ids.get(value) {
+            return *id;
+        }
+        let id = StringId(self.strings.len() as u32);
+        self.strings.push(Arc::from(value));
+        self.string_ids.insert(value.into(), id);
+        id
+    }
+
+    fn ty(&mut self, descriptor: &str) -> TypeId {
+        if let Some(id) = self.type_ids.get(descriptor) {
+            return *id;
+        }
+        let name = self.string(descriptor);
+        let id = TypeId(self.types.len() as u32);
+        self.types.push(name);
+        self.type_ids.insert(descriptor.into(), id);
+        id
+    }
+
+    fn proto(&mut self, signature: &str) -> Result<ProtoId, String> {
+        if let Some(id) = self.proto_ids.get(signature) {
+            return Ok(*id);
+        }
+        let (params, ret) = split_signature(signature)?;
+        let shorty_text: String = std::iter::once(shorty_of(ret))
+            .chain(params.iter().map(|p| shorty_of(p)))
+            .collect();
+        let shorty = self.string(&shorty_text);
+        let return_type = self.ty(ret);
+        let parameters: Vec<TypeId> = params.iter().map(|p| self.ty(p)).collect();
+        let id = ProtoId(self.protos.len() as u32);
+        self.protos.push(Proto {
+            shorty,
+            return_type,
+            parameters: parameters.into_boxed_slice(),
+        });
+        self.proto_ids.insert(signature.into(), id);
+        Ok(id)
+    }
+
+    fn field(&mut self, reference: &str) -> Result<FieldId, String> {
+        if let Some(id) = self.field_ids.get(reference) {
+            return Ok(*id);
+        }
+        let (class, rest) = reference
+            .split_once("->")
+            .ok_or_else(|| format!("bad field reference '{reference}'"))?;
+        let (name, ty) = rest
+            .split_once(':')
+            .ok_or_else(|| format!("bad field reference '{reference}'"))?;
+        let field = FieldRef {
+            class: self.ty(class),
+            ty: self.ty(ty),
+            name: self.string(name),
+        };
+        let id = FieldId(self.fields.len() as u32);
+        self.fields.push(field);
+        self.field_ids.insert(reference.into(), id);
+        Ok(id)
+    }
+
+    fn method(&mut self, reference: &str) -> Result<MethodId, String> {
+        if let Some(id) = self.method_ids.get(reference) {
+            return Ok(*id);
+        }
+        let (class, rest) = reference
+            .split_once("->")
+            .ok_or_else(|| format!("bad method reference '{reference}'"))?;
+        let open = rest
+            .find('(')
+            .ok_or_else(|| format!("bad method reference '{reference}'"))?;
+        let method = MethodRef {
+            class: self.ty(class),
+            proto: self.proto(&rest[open..])?,
+            name: self.string(&rest[..open]),
+        };
+        let id = MethodId(self.methods.len() as u32);
+        self.methods.push(method);
+        self.method_ids.insert(reference.into(), id);
+        Ok(id)
+    }
+}
+
+fn split_signature(signature: &str) -> Result<(Vec<&str>, &str), String> {
+    let close = signature
+        .find(')')
+        .ok_or_else(|| format!("bad signature '{signature}'"))?;
+    let mut params = Vec::new();
+    let mut rest = &signature[1..close];
+    while !rest.is_empty() {
+        let (ty, tail) = take_type(rest)?;
+        params.push(ty);
+        rest = tail;
+    }
+    Ok((params, &signature[close + 1..]))
+}
+
+fn take_type(text: &str) -> Result<(&str, &str), String> {
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while bytes.get(i) == Some(&b'[') {
+        i += 1;
+    }
+    match bytes.get(i) {
+        Some(b'L') => {
+            let end = text[i..]
+                .find(';')
+                .ok_or_else(|| format!("bad type '{text}'"))?
+                + i
+                + 1;
+            Ok((&text[..end], &text[end..]))
+        }
+        Some(_) => Ok((&text[..i + 1], &text[i + 1..])),
+        None => Err(format!("bad type '{text}'")),
+    }
+}
+
+fn shorty_of(descriptor: &str) -> char {
+    match descriptor.chars().next().unwrap() {
+        'L' | '[' => 'L',
+        other => other,
+    }
+}
+
+fn access_flags(words: &[String]) -> Result<u32, String> {
+    let mut flags = 0u32;
+    for word in words {
+        flags |= match word.as_str() {
+            "public" => 0x1,
+            "private" => 0x2,
+            "protected" => 0x4,
+            "static" => 0x8,
+            "final" => 0x10,
+            "synchronized" => 0x20,
+            "volatile" | "bridge" => 0x40,
+            "transient" | "varargs" => 0x80,
+            "native" => 0x100,
+            "interface" => 0x200,
+            "abstract" => 0x400,
+            "strictfp" => 0x800,
+            "synthetic" => 0x1000,
+            "annotation" => 0x2000,
+            "enum" => 0x4000,
+            "constructor" => 0x10000,
+            "declared-synchronized" => 0x20000,
+            other => return Err(format!("unknown access flag '{other}'")),
+        };
+    }
+    Ok(flags)
+}
+
+fn unescape(text: &str) -> Result<String, String> {
+    let inner = text
+        .strip_prefix('"')
+        .and_then(|t| t.strip_suffix('"'))
+        .ok_or_else(|| format!("bad string literal {text}"))?;
+    let mut out = String::new();
+    let mut chars = inner.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '\\' {
+            out.push(ch);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => out.push('\n'),
+            Some('t') => out.push('\t'),
+            Some('r') => out.push('\r'),
+            Some('"') => out.push('"'),
+            Some('\\') => out.push('\\'),
+            Some('\'') => out.push('\''),
+            Some('u') => {
+                let hex: String = chars.by_ref().take(4).collect();
+                let value = u32::from_str_radix(&hex, 16)
+                    .map_err(|_| format!("bad unicode escape in {text}"))?;
+                out.push(char::from_u32(value).ok_or("bad unicode escape")?);
+            }
+            _ => return Err(format!("bad escape in string {text}")),
+        }
+    }
+    Ok(out)
+}
+
+struct Lower<'a> {
+    builder: &'a mut Builder,
+    registers: u16,
+    ins: u16,
+    labels: HashMap<String, u32>,
+    payloads: Vec<Payload>,
+    register_lists: Vec<Box<[u16]>>,
+    outs: u16,
+}
+
+impl Lower<'_> {
+    fn reg(&self, text: &str) -> Result<u16, String> {
+        let (kind, number) = text.split_at(1);
+        let number: u16 = number
+            .parse()
+            .map_err(|_| format!("bad register '{text}'"))?;
+        match kind {
+            "v" => Ok(number),
+            "p" => Ok(self.registers - self.ins + number),
+            _ => Err(format!("bad register '{text}'")),
+        }
+    }
+
+    fn reg_list(&mut self, operands: &[String]) -> Result<(u32, bool), String> {
+        let joined = operands.join(" ");
+        let inner = joined
+            .strip_prefix('{')
+            .and_then(|t| t.strip_suffix('}'))
+            .ok_or_else(|| format!("bad register list '{joined}'"))?
+            .trim();
+        let mut regs = Vec::new();
+        let mut range = false;
+        if !inner.is_empty() {
+            for part in inner.split(|c: char| c == ',' || c.is_whitespace()).filter(|p| !p.is_empty()) {
+                let part = part.trim();
+                if let Some((first, last)) = part.split_once("..") {
+                    range = true;
+                    let (first, last) = (self.reg(first.trim())?, self.reg(last.trim())?);
+                    regs.extend(first..=last);
+                } else {
+                    regs.push(self.reg(part)?);
+                }
+            }
+        }
+        self.outs = self.outs.max(regs.len() as u16);
+        let index = self.register_lists.len() as u32;
+        self.register_lists.push(regs.into_boxed_slice());
+        Ok((index, range))
+    }
+
+    fn label(&self, text: &str) -> Result<u32, String> {
+        let name = text.strip_prefix(':').unwrap_or(text);
+        self.labels
+            .get(name)
+            .copied()
+            .ok_or_else(|| format!("undefined label ':{name}'"))
+    }
+
+    fn insn(&mut self, mnemonic: &str, ops: &[String]) -> Result<Insn, String> {
+        let bad = |want: &str| format!("{mnemonic} expects {want}, got {ops:?}");
+        let make = |op: Op, dst: u16, src: u32, aux: u32| Insn {
+            op,
+            operand: operand_spec(op).0,
+            dst,
+            src,
+            aux,
+        };
+        let field_subop = |suffix: &str| match suffix {
+            "" => Some(0),
+            "-wide" => Some(1),
+            "-object" => Some(2),
+            "-boolean" => Some(3),
+            "-byte" => Some(4),
+            "-char" => Some(5),
+            "-short" => Some(6),
+            _ => None,
+        };
+        for (prefix, op, instance) in [
+            ("iget", Op::InstanceGet, true),
+            ("iput", Op::InstancePut, true),
+            ("sget", Op::StaticGet, false),
+            ("sput", Op::StaticPut, false),
+        ] {
+            if let Some(suffix) = mnemonic.strip_prefix(prefix)
+                && let Some(subop) = field_subop(suffix)
+            {
+                if ops.len() != if instance { 3 } else { 2 } {
+                    return Err(bad("register, [object,] field"));
+                }
+                let field = self.builder.field(ops.last().unwrap())?;
+                let aux = if instance {
+                    subop | (self.reg(&ops[1])? as u32) << 16
+                } else {
+                    subop
+                };
+                return Ok(make(op, self.reg(&ops[0])?, field.0, aux));
+            }
+        }
+        for (name, kind) in [
+            ("invoke-virtual", InvokeKind::Virtual),
+            ("invoke-super", InvokeKind::Super),
+            ("invoke-direct", InvokeKind::Direct),
+            ("invoke-static", InvokeKind::Static),
+            ("invoke-interface", InvokeKind::Interface),
+        ] {
+            if mnemonic == name || mnemonic == format!("{name}/range") {
+                let (reference, list) = ops
+                    .split_last()
+                    .ok_or_else(|| bad("{registers}, method"))?;
+                let (list_index, range) = self.reg_list(list)?;
+                let dst = kind as u16
+                    | if range || mnemonic.ends_with("/range") {
+                        INVOKE_RANGE_BIT
+                    } else {
+                        0
+                    };
+                let method = self.builder.method(reference)?;
+                return Ok(make(Op::Invoke, dst, method.0, list_index));
+            }
+        }
+        let branch = [
+            "if-eq", "if-ne", "if-lt", "if-ge", "if-gt", "if-le", "if-eqz", "if-nez", "if-ltz",
+            "if-gez", "if-gtz", "if-lez",
+        ]
+        .iter()
+        .position(|name| *name == mnemonic);
+        if let Some(subop) = branch {
+            let zero = subop >= 6;
+            if ops.len() != if zero { 2 } else { 3 } {
+                return Err(bad("registers, :label"));
+            }
+            let aux = subop as u32
+                | if zero {
+                    0
+                } else {
+                    (self.reg(&ops[1])? as u32) << 16
+                };
+            return Ok(make(
+                Op::Branch,
+                self.reg(&ops[0])?,
+                self.label(ops.last().unwrap())?,
+                aux,
+            ));
+        }
+        match mnemonic {
+            "nop" => Ok(make(Op::Nop, 0, 0, 0)),
+            "move" | "move/from16" | "move/16" => Ok(make(
+                Op::Move,
+                self.reg(&ops[0])?,
+                self.reg(&ops[1])? as u32,
+                Width::Single as u32,
+            )),
+            "move-wide" | "move-wide/from16" | "move-wide/16" => Ok(make(
+                Op::Move,
+                self.reg(&ops[0])?,
+                self.reg(&ops[1])? as u32,
+                Width::Wide as u32,
+            )),
+            "move-object" | "move-object/from16" | "move-object/16" => Ok(make(
+                Op::Move,
+                self.reg(&ops[0])?,
+                self.reg(&ops[1])? as u32,
+                Width::Object as u32,
+            )),
+            "move-result" | "move-result-wide" | "move-result-object" | "move-exception" => {
+                let width = match mnemonic {
+                    "move-result-wide" => Width::Wide,
+                    "move-result-object" | "move-exception" => Width::Object,
+                    _ => Width::Single,
+                };
+                let op = if mnemonic == "move-exception" {
+                    Op::MoveException
+                } else {
+                    Op::MoveResult
+                };
+                Ok(make(op, self.reg(&ops[0])?, 0, width as u32))
+            }
+            "return-void" => Ok(make(Op::Return, 0, 0, ReturnKind::Void as u32)),
+            "return" | "return-wide" | "return-object" => {
+                let kind = match mnemonic {
+                    "return-wide" => ReturnKind::Wide,
+                    "return-object" => ReturnKind::Object,
+                    _ => ReturnKind::Single,
+                };
+                Ok(make(Op::Return, self.reg(&ops[0])?, 0, kind as u32))
+            }
+            "const/4" | "const/16" | "const" | "const/high16" => {
+                let value: i64 = parse_int(&ops[1])?;
+                let value = if mnemonic == "const/high16" {
+                    value << 16
+                } else {
+                    value
+                };
+                Ok(make(
+                    Op::Const,
+                    self.reg(&ops[0])?,
+                    value as i32 as u32,
+                    ConstKind::I32 as u32,
+                ))
+            }
+            "const-wide/16" | "const-wide/32" | "const-wide" | "const-wide/high16" => {
+                let value: i64 = parse_int(&ops[1])?;
+                let value = if mnemonic == "const-wide/high16" {
+                    value << 48
+                } else {
+                    value
+                };
+                let index = self.payloads.len() as u32;
+                self.payloads.push(Payload::WideConst(value));
+                Ok(Insn {
+                    op: Op::Const,
+                    operand: Operand::Lit64,
+                    dst: self.reg(&ops[0])?,
+                    src: 0,
+                    aux: index,
+                })
+            }
+            "const-string" | "const-string/jumbo" => {
+                let id = self.builder.string(&unescape(&ops[1])?);
+                Ok(make(Op::ConstString, self.reg(&ops[0])?, id.0, 0))
+            }
+            "const-class" | "new-instance" => {
+                let op = if mnemonic == "const-class" {
+                    Op::ConstClass
+                } else {
+                    Op::NewInstance
+                };
+                let ty = self.builder.ty(&ops[1]);
+                Ok(make(op, self.reg(&ops[0])?, ty.0, 0))
+            }
+            "check-cast" => {
+                let ty = self.builder.ty(&ops[1]);
+                Ok(make(
+                    Op::CheckCast,
+                    self.reg(&ops[0])?,
+                    ty.0,
+                    Width::Object as u32,
+                ))
+            }
+            "instance-of" => {
+                let ty = self.builder.ty(&ops[2]);
+                Ok(make(
+                    Op::InstanceOf,
+                    self.reg(&ops[0])?,
+                    ty.0,
+                    self.reg(&ops[1])? as u32,
+                ))
+            }
+            "array-length" => Ok(make(
+                Op::ArrayLength,
+                self.reg(&ops[0])?,
+                self.reg(&ops[1])? as u32,
+                0,
+            )),
+            "new-array" => {
+                let ty = self.builder.ty(&ops[2]);
+                Ok(make(
+                    Op::NewArray,
+                    self.reg(&ops[0])?,
+                    ty.0,
+                    self.reg(&ops[1])? as u32,
+                ))
+            }
+            "throw" | "monitor-enter" | "monitor-exit" => {
+                let (op, aux) = match mnemonic {
+                    "throw" => (Op::Throw, 0),
+                    "monitor-enter" => (Op::Monitor, 0),
+                    _ => (Op::Monitor, 1),
+                };
+                Ok(make(op, 0, self.reg(&ops[0])? as u32, aux))
+            }
+            "goto" | "goto/16" | "goto/32" => {
+                Ok(make(Op::Goto, 0, self.label(&ops[0])?, 0))
+            }
+            other => Err(format!("unsupported smali mnemonic '{other}'")),
+        }
+    }
+}
+
+fn parse_int(text: &str) -> Result<i64, String> {
+    let text = text.trim_end_matches(['L', 'l']);
+    let (sign, digits) = match text.strip_prefix('-') {
+        Some(rest) => (-1i64, rest),
+        None => (1, text.strip_prefix('+').unwrap_or(text)),
+    };
+    let value = if let Some(hex) = digits.strip_prefix("0x") {
+        i64::from_str_radix(hex, 16)
+    } else {
+        digits.parse()
+    }
+    .map_err(|_| format!("bad integer '{text}'"))?;
+    Ok(sign * value)
+}
+
+fn lower_method(
+    builder: &mut Builder,
+    class_name: &str,
+    method: &AstMethod,
+) -> Result<Method, String> {
+    let open = method
+        .signature
+        .find('(')
+        .ok_or_else(|| format!("bad method signature '{}'", method.signature))?;
+    let reference = format!("{class_name}->{}", method.signature);
+    let reference = builder.method(&reference)?;
+    let (params, _) = split_signature(&method.signature[open..])?;
+    let flags = access_flags(&method.access)?;
+    let param_words: u16 = params
+        .iter()
+        .map(|p| if matches!(*p, "J" | "D") { 2 } else { 1 })
+        .sum();
+    let ins = param_words + u16::from(flags & 0x8 == 0);
+    let registers = match (method.registers, method.locals) {
+        (Some(registers), _) => registers,
+        (None, Some(locals)) => locals + ins,
+        (None, None) => ins,
+    };
+    let code = if flags & 0x500 != 0 {
+        None
+    } else {
+        let mut lower = Lower {
+            builder,
+            registers,
+            ins,
+            labels: method
+                .labels
+                .iter()
+                .map(|(name, index)| (name.clone(), *index as u32))
+                .collect(),
+            payloads: Vec::new(),
+            register_lists: Vec::new(),
+            outs: 0,
+        };
+        let mut insns = Vec::new();
+        for insn in &method.insns {
+            insns.push(
+                lower
+                    .insn(&insn.mnemonic, &insn.operands)
+                    .map_err(|e| format!("line {}: {e}", insn.line))?,
+            );
+        }
+        Some(Code {
+            registers,
+            ins,
+            outs: lower.outs,
+            insns: insns.into_boxed_slice(),
+            payloads: lower.payloads.into_boxed_slice(),
+            register_lists: lower.register_lists.into_boxed_slice(),
+            tries: Box::new([]),
+            debug: DebugInfo::default(),
+        })
+    };
+    Ok(Method {
+        reference,
+        access_flags: flags,
+        code,
+        annotations: Box::new([]),
+    })
+}
+
+pub fn lower(class: &AstClass) -> Result<Program, String> {
+    let mut builder = Builder::default();
+    let ty = builder.ty(&class.name);
+    let superclass = class.superclass.as_deref().map(|s| builder.ty(s));
+    let interfaces: Vec<TypeId> = class.interfaces.iter().map(|i| builder.ty(i)).collect();
+    let source_file = class
+        .source_file
+        .as_deref()
+        .map(unescape)
+        .transpose()?
+        .map(|s| builder.string(&s));
+    let mut static_fields = Vec::new();
+    let mut instance_fields = Vec::new();
+    for field in &class.fields {
+        let (signature, access) = field
+            .split_last()
+            .ok_or_else(|| "empty .field".to_string())?;
+        if signature == "=" || access.iter().any(|word| word == "=") {
+            return Err("static field initial values have no IR home yet".into());
+        }
+        let flags = access_flags(access)?;
+        let reference = builder.field(&format!("{}->{signature}", class.name))?;
+        let field = Field {
+            reference,
+            access_flags: flags,
+            annotations: Box::new([]),
+        };
+        if flags & 0x8 != 0 {
+            static_fields.push(field);
+        } else {
+            instance_fields.push(field);
+        }
+    }
+    let mut direct_methods = Vec::new();
+    let mut virtual_methods = Vec::new();
+    for method in &class.methods {
+        let lowered = lower_method(&mut builder, &class.name, method)?;
+        let name = &method.signature[..method.signature.find('(').unwrap()];
+        if lowered.access_flags & 0xa != 0 || name.starts_with('<') {
+            direct_methods.push(lowered);
+        } else {
+            virtual_methods.push(lowered);
+        }
+    }
+    let program = Program {
+        strings: builder.strings.into_boxed_slice(),
+        types: builder.types.into_boxed_slice(),
+        protos: builder.protos.into_boxed_slice(),
+        fields: builder.fields.into_boxed_slice(),
+        methods: builder.methods.into_boxed_slice(),
+        method_handles: Box::new([]),
+        call_sites: Box::new([]),
+        classes: vec![Class {
+            ty,
+            access_flags: access_flags(&class.access)?,
+            superclass,
+            interfaces: interfaces.into_boxed_slice(),
+            source_file,
+            static_fields: static_fields.into_boxed_slice(),
+            instance_fields: instance_fields.into_boxed_slice(),
+            direct_methods: direct_methods.into_boxed_slice(),
+            virtual_methods: virtual_methods.into_boxed_slice(),
+            annotations: Box::new([]),
+        }]
+        .into_boxed_slice(),
+    };
+    program.validate()?;
+    Ok(program)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::parser::parse;
+    use super::*;
+
+    #[test]
+    fn hello_lowers_to_canonical_ir() {
+        let program = lower(&parse(include_str!("../../../tests/fixtures/ir/Hello.smali")).unwrap())
+            .unwrap();
+        let class = &program.classes[0];
+        assert_eq!(class.direct_methods.len(), 2);
+        let main = &class.direct_methods[1];
+        let code = main.code.as_ref().unwrap();
+        assert_eq!((code.registers, code.ins, code.outs), (3, 1, 2));
+        assert_eq!(
+            code.insns.iter().map(|i| i.op).collect::<Vec<_>>(),
+            [Op::StaticGet, Op::ConstString, Op::Invoke, Op::Return]
+        );
+        assert_eq!(code.register_lists[0].as_ref(), [0, 1]);
+    }
+
+    #[test]
+    fn unknown_mnemonic_fails_by_name() {
+        let class = parse(".class Lx;\n.super Ljava/lang/Object;\n.method public static main()V\n.registers 1\npacked-switch v0, :x\nreturn-void\n.end method\n").unwrap();
+        assert!(lower(&class).unwrap_err().contains("packed-switch"));
+    }
+}
