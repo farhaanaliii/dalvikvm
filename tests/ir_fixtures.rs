@@ -341,7 +341,7 @@ fn hostile_fixtures_against_real_frontend() {
     }
 
     for (stem, needle) in [
-        ("DuplicateMethod", "duplicate method member"),
+        ("DuplicateMethod", "duplicate .method f()V in this class"),
         ("RegisterOverflow", "out of range"),
     ] {
         let source = read(&dir, &format!("{stem}.smali"));
@@ -728,7 +728,7 @@ fn hostile_audit_pins() {
         ("MoveResultPlacement", "move-result must follow invoke"),
         ("MoveExceptionNotHandlerFirst", "move-exception must start a handler"),
         ("DuplicateMember", "duplicate field member"),
-        ("DuplicateInterface", "duplicate interface"),
+        ("DuplicateInterface", "duplicate .implements Ljava/lang/Runnable; in this file"),
         ("CatchAllNotLast", "catch-all handler must be last"),
         ("PayloadVariantMismatch", "switch target label ':data' is not defined"),
     ] {

@@ -650,38 +650,23 @@ pub fn parse(source: &str) -> Result<Class, ParseError> {
         if !matches!(head, ".annotation" | ".end") { field_open = false; }
         match head {
             ".class" => {
+                if !class.name.is_empty() { return Err(err(line, "duplicate .class in this file")); }
                 let parts = texts(&tokens[1..]);
-                let (name, access) = parts
-                    .split_last()
-                    .ok_or_else(|| err(line, ".class needs a type"))?;
+                let (name, access) = parts.split_last().ok_or_else(|| err(line, ".class needs a type"))?;
                 class.name = name.clone();
                 class.access = access.to_vec();
             }
-            ".super" => {
-                class.superclass = Some(
-                    tokens
-                        .get(1)
-                        .ok_or_else(|| err(line, ".super needs a type"))?
-                        .text
-                        .clone(),
-                )
+            ".super" | ".source" => {
+                let slot = if head == ".super" { &mut class.superclass } else { &mut class.source_file };
+                if slot.is_some() { return Err(err(line, &format!("duplicate {head} in this file"))); }
+                if tokens.len() != 2 { return Err(err(line, &format!("malformed {head}, expected {head} <{}>, got '{}'", if head == ".super" { "type" } else { "name" }, texts(&tokens[1..]).join(" ")))); }
+                *slot = Some(tokens[1].text.clone());
             }
-            ".source" => {
-                class.source_file = Some(
-                    tokens
-                        .get(1)
-                        .ok_or_else(|| err(line, ".source needs a name"))?
-                        .text
-                        .clone(),
-                )
+            ".implements" => {
+                if tokens.len() != 2 { return Err(err(line, &format!("malformed .implements, expected .implements <type>, got '{}'", texts(&tokens[1..]).join(" ")))); }
+                if class.interfaces.contains(&tokens[1].text) { return Err(err(line, &format!("duplicate .implements {} in this file", tokens[1].text))); }
+                class.interfaces.push(tokens[1].text.clone());
             }
-            ".implements" => class.interfaces.push(
-                tokens
-                    .get(1)
-                    .ok_or_else(|| err(line, ".implements needs a type"))?
-                    .text
-                    .clone(),
-            ),
             ".annotation" => annotations.push(annotation_start(head, tokens, line, Some(if field_open { AnnotationTarget::Field } else { AnnotationTarget::Class }))?),
             ".end" if field_open && tokens.get(1).is_some_and(|t| t.text == "field") => field_open = false,
             ".end" => return Err(stray_end_error(tokens, line)),
@@ -694,9 +679,8 @@ pub fn parse(source: &str) -> Result<Class, ParseError> {
             ".method" => {
                 field_open = false;
                 let parts = texts(&tokens[1..]);
-                let (signature, access) = parts
-                    .split_last()
-                    .ok_or_else(|| err(line, ".method needs a signature"))?;
+                let (signature, access) = parts.split_last().ok_or_else(|| err(line, ".method needs a signature"))?;
+                if class.methods.iter().any(|method| &method.signature == signature) { return Err(err(line, &format!("duplicate .method {signature} in this class"))); }
                 method = Some(Method {
                     access: access.to_vec(),
                     signature: signature.clone(),
@@ -1016,6 +1000,25 @@ mod tests {
         assert_eq!(valid.methods[0].labels, [("try".into(), 0), ("end".into(), 1), ("handler".into(), 2), ("case".into(), 4), ("data".into(), 5)]);
         assert_eq!(valid.methods[0].tries[0].handlers[0].target, 2);
         assert_eq!(valid.methods[0].payloads[0].kind, PayloadKind::PackedSwitch { first_key: 0, targets: vec![4] });
+    }
+
+    #[test]
+    fn class_directives_do_not_overwrite_each_other() {
+        let valid = parse(".class public final Lx;\n.super Ljava/lang/Object;\n.source \"x.java\"\n.implements La;\n.implements Lb;\n.method public f()V\n.registers 1\nreturn-void\n.end method\n.method public f(I)V\n.registers 2\nreturn-void\n.end method\n").unwrap();
+        assert_eq!(valid.interfaces, ["La;", "Lb;"]);
+        assert_eq!(valid.methods.len(), 2);
+        let class = parse(".class Lx;\n.class Ly;\n").unwrap_err();
+        assert_eq!((class.line, class.message.as_str()), (2, "duplicate .class in this file"));
+        let superclass = parse(".class Lx;\n.super La;\n.super Lb;\n").unwrap_err();
+        assert_eq!(superclass.message, "duplicate .super in this file");
+        let source = parse(".class Lx;\n.source \"a\"\n.source \"b\"\n").unwrap_err();
+        assert_eq!(source.message, "duplicate .source in this file");
+        let extra = parse(".class Lx;\n.super La; Lb;\n").unwrap_err();
+        assert_eq!(extra.message, "malformed .super, expected .super <type>, got 'La; Lb;'");
+        let implements = parse(".class Lx;\n.implements La;\n.implements La;\n").unwrap_err();
+        assert_eq!(implements.message, "duplicate .implements La; in this file");
+        let method = parse(".class Lx;\n.method public f()V\n.registers 1\nreturn-void\n.end method\n.method private f()V\n.registers 1\nreturn-void\n.end method\n").unwrap_err();
+        assert_eq!(method.message, "duplicate .method f()V in this class");
     }
 
     #[test]
