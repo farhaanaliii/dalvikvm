@@ -1753,5 +1753,26 @@ mod tests {
     fn unknown_mnemonic_fails_by_name() {
         let classes = parse_all(".class Lx;\n.super Ljava/lang/Object;\n.method public static main()V\n.registers 1\npacked-switch v0, :x\nreturn-void\n.end method\n").unwrap();
         assert!(lower(&classes).unwrap_err().contains("packed-switch"));
+    fn access_flag_bits_are_pinned_exactly() {
+        // All 19 words, exact bit each. No smali or dex writer
+        // exists, so round-trip stops at smali to IR bits, named.
+        for (word, bit) in [
+            ("public", 0x1), ("private", 0x2), ("protected", 0x4), ("static", 0x8),
+            ("final", 0x10), ("synchronized", 0x20), ("volatile", 0x40), ("bridge", 0x40),
+            ("transient", 0x80), ("varargs", 0x80), ("native", 0x100), ("interface", 0x200),
+            ("abstract", 0x400), ("strictfp", 0x800), ("synthetic", 0x1000), ("annotation", 0x2000),
+            ("enum", 0x4000), ("constructor", 0x10000), ("declared-synchronized", 0x20000),
+        ] {
+            assert_eq!(access_flags(&[word.to_string()]).unwrap(), bit, "{word}");
+        }
+        assert_eq!(access_flags(&["bogus".to_string()]).unwrap_err(), "unknown access flag 'bogus'");
+        let program = lower(&parse_all(".class public interface abstract annotation LMeta;\n.super Ljava/lang/Object;\n.field public static final enum FAST:LKind;\n.method public varargs bridge g([I)V\n.registers 2\nreturn-void\n.end method\n.method public constructor <init>()V\n.registers 1\nreturn-void\n.end method\n.method public synchronized declared-synchronized h()V\n.registers 1\nreturn-void\n.end method\n").unwrap()).unwrap();
+        let class = &program.classes[0];
+        assert_eq!(class.access_flags, 0x1 | 0x200 | 0x400 | 0x2000);
+        assert_eq!(class.static_fields[0].access_flags, 0x1 | 0x8 | 0x10 | 0x4000);
+        let bits: Vec<u32> = class.direct_methods.iter().chain(&class.virtual_methods).map(|m| m.access_flags).collect();
+        assert!(bits.contains(&(0x1 | 0x80 | 0x40)), "{bits:x?}");
+        assert!(bits.contains(&(0x1 | 0x10000)), "{bits:x?}");
+        assert!(bits.contains(&(0x1 | 0x20 | 0x20000)), "{bits:x?}");
     }
 }

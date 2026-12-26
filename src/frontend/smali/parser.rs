@@ -1447,4 +1447,37 @@ mod tests {
     fn unknown_directive_fails_visibly() {
         assert!(parse_one(".class LHello;\n.param p0\n").is_err());
     }
+
+
+    #[test]
+    fn access_flag_bit_sharing_traps_are_pinned() {
+        // Named trap for cut 4: bridge and volatile share 0x40,
+        // varargs and transient share 0x80. A bit-mask validity
+        // check would accept every row below; context must win.
+        for (source, message) in [
+            (".class Lx;\n.field public bridge count:I\n", "access flag 'bridge' is not valid on .field"),
+            (".class Lx;\n.method public volatile f()V\n.registers 1\nreturn-void\n.end method\n", "access flag 'volatile' is not valid on .method"),
+            (".class Lx;\n.field public varargs count:I\n", "access flag 'varargs' is not valid on .field"),
+            (".class Lx;\n.method public transient f()V\n.registers 1\nreturn-void\n.end method\n", "access flag 'transient' is not valid on .method"),
+            (".class bridge Lx;\n", "access flag 'bridge' is not valid on .class"),
+            (".class volatile Lx;\n", "access flag 'volatile' is not valid on .class"),
+        ] {
+            assert_eq!(parse_one(source).unwrap_err().message, message, "{source}");
+        }
+    }
+
+    #[test]
+    fn access_flag_error_precedence_is_pinned() {
+        for (source, message) in [
+            (".class bogus public public Lx;\n", "unknown access flag 'bogus' on .class"),
+            (".class Lx;\n.field bridge bridge count:I\n", "access flag 'bridge' is not valid on .field"),
+            (".class public public bogus Lx;\n", "duplicate access flag 'public' on .class"),
+            (".class protected private public Lx;\n", "conflicting access flags 'public' and 'private' on .class"),
+            (".class abstract final Lx;\n", "conflicting access flags 'final' and 'abstract' on .class"),
+            (".class Lx;\n.method public strictfp native f()V\n.registers 1\nreturn-void\n.end method\n", "conflicting access flags 'native' and 'strictfp' on .method"),
+            (".class Lx;\n.field volatile final count:I\n", "conflicting access flags 'final' and 'volatile' on .field"),
+        ] {
+            assert_eq!(parse_one(source).unwrap_err().message, message, "{source}");
+        }
+    }
 }
