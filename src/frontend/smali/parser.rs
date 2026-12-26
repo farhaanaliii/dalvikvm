@@ -754,9 +754,7 @@ pub fn parse(source: &str) -> Result<Class, ParseError> {
                 let at = parts.iter().position(|part| part == signature).unwrap();
                 check_access(".field", &parts[..at], line)?;
                 if !parts.iter().any(|part| part == "=") && parts.last().map(String::as_str) != Some(signature) { return Err(err(line, &format!("malformed .field, unexpected tokens after '{signature}'"))); }
-                if let Some(signature) = field_signature(&parts) {
-                    if class.fields.iter().any(|field| field_signature(field) == Some(signature)) { return Err(err(line, &format!("duplicate .field {signature} in this class"))); }
-                }
+                if class.fields.iter().any(|field| field_signature(field) == Some(signature)) { return Err(err(line, &format!("duplicate .field {signature} in this class"))); }
                 class.field_initial_values.push(parse_field_initial(tokens, line)?);
                 class.fields.push(parts);
                 class.field_annotations.push(Vec::new());
