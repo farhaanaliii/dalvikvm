@@ -8,7 +8,7 @@
 
 use super::*;
 use crate::dex::{AnnotationValue as DexValue, BinaryReader, CodeItem, DexFile, EncodedAnnotation};
-use crate::opcode::decode_insn;
+use crate::opcode::{DecodedInsn, decode_insn};
 use std::collections::HashMap;
 
 struct Builder {
@@ -473,8 +473,42 @@ impl CodeBuilder<'_> {
             .ok_or_else(|| format!("DEX branch target pc {pc} is not an instruction"))
     }
 
-    fn registers(&mut self, regs: &[u16]) -> Result<RegisterListId, String> {
-        self.register_lists.push(regs)
+    fn decoded_registers(
+        &mut self,
+        decoded: &DecodedInsn,
+        range: bool,
+    ) -> Result<RegisterListId, String> {
+        if range {
+            return Ok(self
+                .register_lists
+                .push_range(decoded.literal as u16, decoded.arg_count as u16));
+        }
+        let mut regs = [0; 5];
+        for (index, reg) in regs.iter_mut().enumerate().take(decoded.arg_count as usize) {
+            *reg = decoded.get_arg(index) as u16;
+        }
+        self.register_lists.push(&regs[..decoded.arg_count as usize])
+    }
+
+    fn modern_registers(
+        &mut self,
+        stream: &[u16],
+        pc: usize,
+        aa: u16,
+        range: bool,
+    ) -> Result<RegisterListId, String> {
+        if range {
+            return Ok(self.register_lists.push_range(stream[pc + 2], aa));
+        }
+        let word = stream[pc + 2];
+        let regs = [
+            word & 0xf,
+            (word >> 4) & 0xf,
+            (word >> 8) & 0xf,
+            word >> 12,
+            aa & 0xf,
+        ];
+        self.register_lists.push(&regs[..(aa >> 4) as usize])
     }
 
     fn payload(&mut self, payload: Payload) -> PayloadId {
@@ -611,20 +645,7 @@ fn emit_insn(builder: &mut CodeBuilder, pc: usize) -> Result<Insn, String> {
         0xfa | 0xfb => {
             let range = op_byte == 0xfb;
             let method = stream[pc + 1] as u32;
-            let regs = if range {
-                (stream[pc + 2]..stream[pc + 2] + aa).collect()
-            } else {
-                let word = stream[pc + 2];
-                [
-                    word & 0xf,
-                    (word >> 4) & 0xf,
-                    (word >> 8) & 0xf,
-                    word >> 12,
-                    aa & 0xf,
-                ][..(aa >> 4) as usize]
-                    .to_vec()
-            };
-            let registers = builder.registers(&regs)?;
+            let registers = builder.modern_registers(stream, pc, aa, range)?;
             let proto = ProtoId(stream[pc + 3] as u32);
             let aux = builder.payload(Payload::InvokePolymorphic { proto, registers });
             return Ok(insn(Op::InvokePolymorphic, range as u16, method, aux.0));
@@ -632,20 +653,7 @@ fn emit_insn(builder: &mut CodeBuilder, pc: usize) -> Result<Insn, String> {
         0xfc | 0xfd => {
             let range = op_byte == 0xfd;
             let site = stream[pc + 1] as u32;
-            let regs = if range {
-                (stream[pc + 2]..stream[pc + 2] + aa).collect()
-            } else {
-                let word = stream[pc + 2];
-                [
-                    word & 0xf,
-                    (word >> 4) & 0xf,
-                    (word >> 8) & 0xf,
-                    word >> 12,
-                    aa & 0xf,
-                ][..(aa >> 4) as usize]
-                    .to_vec()
-            };
-            let aux = builder.registers(&regs)?;
+            let aux = builder.modern_registers(stream, pc, aa, range)?;
             return Ok(insn(Op::InvokeCustom, range as u16, site, aux.0));
         }
         0xfe => return Ok(insn(Op::ConstMethodHandle, aa, stream[pc + 1] as u32, 0)),
@@ -668,8 +676,7 @@ fn emit_insn(builder: &mut CodeBuilder, pc: usize) -> Result<Insn, String> {
         };
     let invoke =
         |builder: &mut CodeBuilder, kind: InvokeKind, range: bool| -> Result<Insn, String> {
-            let regs: Vec<u16> = decoded.arg_list().iter().map(|r| *r as u16).collect();
-            let aux = builder.registers(&regs)?;
+            let aux = builder.decoded_registers(&decoded, range)?;
             Ok(insn(
                 Op::Invoke,
                 kind as u16 | if range { INVOKE_RANGE_BIT } else { 0 },
@@ -704,8 +711,7 @@ fn emit_insn(builder: &mut CodeBuilder, pc: usize) -> Result<Insn, String> {
         0x22 => insn(Op::NewInstance, va, index, 0),
         0x23 => insn(Op::NewArray, va, index, vb as u32),
         0x24 | 0x25 => {
-            let regs: Vec<u16> = decoded.arg_list().iter().map(|r| *r as u16).collect();
-            let aux = builder.registers(&regs)?;
+            let aux = builder.decoded_registers(&decoded, op_byte == 0x25)?;
             insn(Op::FilledNewArray, (op_byte == 0x25) as u16, index, aux.0)
         }
         0x26 | 0x2b | 0x2c => {

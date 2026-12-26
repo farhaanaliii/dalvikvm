@@ -442,6 +442,7 @@ impl Lower<'_> {
         let mut regs: Vec<u16> = Vec::new();
         let mut range = false;
         let mut range_from: Option<u16> = None;
+        let mut span = None;
         if !inner.is_empty() {
             for part in inner
                 .split(|c: char| c == ',' || c.is_whitespace())
@@ -449,6 +450,9 @@ impl Lower<'_> {
             {
                 if part == ".." {
                     range = true;
+                    if let Some((start, end)) = span.take() {
+                        regs.extend(start..=end);
+                    }
                     range_from = regs.pop();
                     if range_from.is_none() {
                         return Err(format!("bad register list '{joined}'"));
@@ -457,11 +461,29 @@ impl Lower<'_> {
                 }
                 if let Some((first, last)) = part.split_once("..") {
                     range = true;
-                    let (first, last) = (self.reg(first)?, self.reg(last)?);
-                    regs.extend(first..=last);
+                    let (first, last) = (self.reg(first.trim())?, self.reg(last.trim())?);
+                    if regs.is_empty() && span.is_none() && range_from.is_none() {
+                        span = Some((first, last));
+                    } else {
+                        if let Some((start, end)) = span.take() {
+                            regs.extend(start..=end);
+                        }
+                        regs.extend(first..=last);
+                    }
                 } else if let Some(first) = range_from.take() {
-                    regs.extend(first..=self.reg(part)?);
+                    let last = self.reg(part)?;
+                    if regs.is_empty() && span.is_none() {
+                        span = Some((first, last));
+                    } else {
+                        if let Some((start, end)) = span.take() {
+                            regs.extend(start..=end);
+                        }
+                        regs.extend(first..=last);
+                    }
                 } else {
+                    if let Some((start, end)) = span.take() {
+                        regs.extend(start..=end);
+                    }
                     regs.push(self.reg(part)?);
                 }
             }
@@ -469,8 +491,18 @@ impl Lower<'_> {
         if range_from.is_some() {
             return Err(format!("bad register list '{joined}'"));
         }
-        self.outs = self.outs.max(regs.len() as u16);
-        let index = self.register_lists.push(&regs)?;
+        let count = match span {
+            Some((first, last)) if last >= first => (last - first + 1) as usize,
+            Some(_) => 0,
+            None => regs.len(),
+        };
+        self.outs = self.outs.max(count as u16);
+        let index = match span {
+            Some((first, last)) => self
+                .register_lists
+                .push_range(first, if last >= first { last - first + 1 } else { 0 }),
+            None => self.register_lists.push(&regs)?,
+        };
         Ok((index.0, range))
     }
 
@@ -603,7 +635,7 @@ impl Lower<'_> {
             let method = self.builder.method(reference)?;
             let aux = self.payloads.len() as u32;
             self.payloads
-                .push(Payload::InvokePolymorphic { proto, registers });
+                .push(Payload::InvokePolymorphic { proto, registers: RegisterListId(registers) });
             let dst = u16::from(range || mnemonic.ends_with("/range")) * RANGE_BIT;
             return Ok(make(Op::InvokePolymorphic, dst, method.0, aux));
         }
@@ -1292,7 +1324,7 @@ mod tests {
 
     #[test]
     fn range_invoke_over_five_registers_lowers() {
-        let source = ".class Lx;\n.super Ljava/lang/Object;\n.method public static main()V\n.registers 12\ninvoke-static/range {v2..v10}, Lx;->target()V\nreturn-void\n.end method\n";
+        let source = ".class Lx;\n.super Ljava/lang/Object;\n.method public static main()V\n.registers 12\ninvoke-static/range {v2..v10}, Lx;->target(IIIIIIIII)V\nreturn-void\n.end method\n";
         let program = lower(&parse(source).unwrap()).unwrap();
         let code = program.classes[0].direct_methods[0].code.as_ref().unwrap();
         assert!(code.insns[0].is_range());
@@ -1350,8 +1382,8 @@ mod tests {
         assert_eq!(got[4].1, 0);
         assert_eq!(got[5].0, Op::FilledNewArray);
         assert_eq!(got[5].1, RANGE_BIT);
-        assert_eq!(code.register_lists[0].as_ref(), [0, 1]);
-        assert_eq!(code.register_lists[1].as_ref(), [0, 1]);
+        assert_eq!(code.register_lists[0].iter().collect::<Vec<_>>(), [0, 1]);
+        assert_eq!(code.register_lists[1].iter().collect::<Vec<_>>(), [0, 1]);
     }
 
     #[test]
@@ -1397,10 +1429,10 @@ mod tests {
             ]
         );
         assert_eq!(code.register_lists.len(), 4);
-        assert_eq!(code.register_lists[0].as_ref(), [0, 1]);
+        assert_eq!(code.register_lists[0].iter().collect::<Vec<_>>(), [0, 1]);
         assert!(matches!(
             code.payloads[0],
-            Payload::InvokePolymorphic { registers: 0, .. }
+            Payload::InvokePolymorphic { registers: RegisterListId(0), .. }
         ));
         assert_eq!(program.method_handles.len(), 2);
         assert_eq!(program.method_handles[0].kind, 4);

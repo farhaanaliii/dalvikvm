@@ -989,7 +989,7 @@ impl Program {
         &self,
         code: &Code,
         index: usize,
-        list: &[u16],
+        list: RegisterList,
         widths: Option<&[u16]>,
     ) -> Result<(), String> {
         if let Some(widths) = widths {
@@ -1001,8 +1001,8 @@ impl Program {
                 ));
             }
         }
-        for register in list {
-            Self::check_reg(code, index, *register, 1, "register list")?;
+        for register in list.iter() {
+            Self::check_reg(code, index, register, 1, "register list")?;
         }
         Ok(())
     }
@@ -1244,7 +1244,7 @@ impl Program {
                     self.check_register_list(
                         code,
                         i,
-                        &code.register_lists[insn.aux as usize],
+                        code.register_lists[insn.aux as usize],
                         Some(&widths),
                     )?;
                 }
@@ -1254,7 +1254,7 @@ impl Program {
                     self.check_register_list(
                         code,
                         i,
-                        &code.register_lists[insn.aux as usize],
+                        code.register_lists[insn.aux as usize],
                         Some(&widths),
                     )?;
                 }
@@ -1266,13 +1266,13 @@ impl Program {
                         self.check_register_list(
                             code,
                             i,
-                            &code.register_lists[*registers as usize],
+                            code.register_lists[registers.index()],
                             Some(&widths),
                         )?;
                     }
                 }
                 Op::FilledNewArray => {
-                    let list = &code.register_lists[insn.aux as usize];
+                    let list = code.register_lists[insn.aux as usize];
                     self.check_register_list(code, i, list, None)?;
                 }
                 _ => {}
@@ -1632,7 +1632,7 @@ mod tests {
             let mut program = program(1);
             let code = program.classes[0].direct_methods[0].code.as_mut().unwrap();
             code.insns = insns.into_boxed_slice();
-            code.register_lists = vec![vec![2].into_boxed_slice()].into_boxed_slice();
+            code.register_lists = vec![RegisterList::new(&[2]).unwrap()].into_boxed_slice();
             assert!(program.validate().is_err());
         }
         let mut program = program(1);
@@ -1669,7 +1669,7 @@ mod tests {
             let code = program.classes[0].direct_methods[0].code.as_mut().unwrap();
             code.insns = insns.into_boxed_slice();
             code.payloads = vec![Payload::WideConst(0)].into_boxed_slice();
-            code.register_lists = vec![vec![0].into_boxed_slice()].into_boxed_slice();
+            code.register_lists = vec![RegisterList::new(&[0]).unwrap()].into_boxed_slice();
             assert!(program.validate().is_err());
         }
         let mut caught = program(1);
@@ -1693,7 +1693,7 @@ mod tests {
             insn(Op::MoveException, 0, 0, Width::Object as u32),
         ]
         .into_boxed_slice();
-        code.register_lists = vec![vec![0].into_boxed_slice()].into_boxed_slice();
+        code.register_lists = vec![RegisterList::new(&[0]).unwrap()].into_boxed_slice();
         code.tries = vec![Try {
             start: InsnId(0),
             end: InsnId(1),
