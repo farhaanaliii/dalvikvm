@@ -1235,6 +1235,9 @@ mod tests {
         assert_eq!(array(1, "-128").unwrap().methods[0].payloads[0].kind, PayloadKind::FillArray { element_width: 1, data: vec![0x80] });
         assert_eq!(array(1, "256").unwrap_err().message, ".array-data element '256' does not fit element width 1");
         assert_eq!(array(1, "-129").unwrap_err().message, ".array-data element '-129' does not fit element width 1");
+    }
+
+    #[test]
     fn duplicate_fields_name_the_signature() {
         let valid = parse_one(".class Lx;\n.field public count:I\n.field private count:J\n.field public name:Ljava/lang/String;\n").unwrap();
         assert_eq!(valid.fields.len(), 3);

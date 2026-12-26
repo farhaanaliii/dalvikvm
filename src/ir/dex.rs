@@ -1083,6 +1083,9 @@ mod tests {
             assert_eq!(program_method.proto.0, dex_method.proto_idx as u32);
             assert_eq!(program_method.name.0, dex_method.name_idx);
         }
+    }
+
+    #[test]
     fn dex_parameter_annotations_emit_aligned() {
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
         let mut files: Vec<_> = std::fs::read_dir(dir).unwrap().filter_map(|entry| entry.ok().map(|entry| entry.path())).filter(|path| path.extension().is_some_and(|ext| ext == "dex")).collect();

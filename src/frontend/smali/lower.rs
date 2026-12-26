@@ -1698,6 +1698,9 @@ mod tests {
         assert_eq!(program.protos.len(), 3);
         assert_eq!(program.fields.len(), 1);
         assert_eq!(program.methods.len(), 4);
+    }
+
+    #[test]
     fn debug_lines_locals_and_markers_lower_and_merge_params() {
         let class = parse_all(".class Lx;\n.super Ljava/lang/Object;\n.method public f(JI)V\n.registers 5\n.param p0, \"this\"\n.param p1, \"wide\"\n.param p3, \"count\"\n.prologue\n.line 10\n.local v0, \"tmp\\n\":I, \"sig\\t\"\nnop\n.line 11\n.end local v0\nnop\n.restart local v0\n.local p3, \"again\":I\nnop\n.end local v0\n.end local p3\n.epilogue\nreturn-void\n.line 12\n.end method\n").unwrap();
         let program = lower(&class).unwrap();
