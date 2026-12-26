@@ -257,6 +257,11 @@ fn check_string_escapes(text: &str, line: u32) -> Result<(), ParseError> {
     Ok(())
 }
 
+fn check_string_token(text: &str, line: u32) -> Result<(), ParseError> {
+    if !(text.starts_with('"') && text.ends_with('"') && text.len() >= 2) { return Err(err(line, &format!("malformed string {text}, expected a quoted string"))); }
+    check_string_escapes(text, line)
+}
+
 fn annotation_value(parts: &[String], index: &mut usize, line: u32) -> Result<AnnotationValue, ParseError> {
     let text = parts.get(*index).ok_or_else(|| err(line, "annotation element needs a value"))?.clone();
     *index += 1;
@@ -283,7 +288,7 @@ fn annotation_value(parts: &[String], index: &mut usize, line: u32) -> Result<An
         }
         _ => {}
     }
-    if text.starts_with('"') && text.ends_with('"') && text.len() >= 2 { check_string_escapes(&text, line)?; return Ok(AnnotationValue::String(text)); }
+    if text.starts_with('"') { check_string_token(&text, line)?; return Ok(AnnotationValue::String(text)); }
     if text.starts_with('\'') { return annotation_char(&text).map(AnnotationValue::Char).ok_or_else(|| err(line, &format!("malformed char literal {text}"))); }
     if text.contains('@') { return Err(err(line, &format!("method handle annotation value '{text}' has no IR home yet"))); }
     if text.starts_with('(') { return Err(err(line, &format!("method type annotation value '{text}' has no IR home yet"))); }
@@ -511,7 +516,7 @@ fn check_reference(head: &str, text: &str, line: u32, enum_only: bool) -> Result
 
 fn check_operand_descriptors(mnemonic: &str, operands: &[String], line: u32) -> Result<(), ParseError> {
     for operand in operands {
-        if operand.starts_with('"') { continue; }
+        if operand.starts_with('"') { check_string_token(operand, line)?; continue; }
         if operand.contains("->") { check_reference(mnemonic, operand.split_once('@').map_or(operand, |(_, reference)| reference), line, false)?; }
         else if operand.starts_with('L') || operand.starts_with('[') { check_descriptor(mnemonic, operand, line, false)?; }
     }
@@ -573,6 +578,7 @@ fn parse_param(tokens: &[Token], line: u32, method: &Method) -> Result<Param, Pa
     };
     let number = register.strip_prefix('p').and_then(|rest| rest.parse::<u16>().ok());
     if number.is_none() { return Err(err(line, &format!("malformed .param register '{register}', expected p<N>"))); }
+    if let Some(name) = &name { check_string_token(name, line)?; }
     if method.params.iter().any(|param| param.register == *register) { return Err(err(line, &format!("duplicate .param register '{register}'"))); }
     Ok(Param { register: register.clone(), name, annotations: Vec::new(), line })
 }
@@ -600,8 +606,10 @@ fn parse_local(tokens: &[Token], line: u32, method: &Method) -> Result<Local, Pa
         _ => return Err(err(line, &format!("malformed .local, expected .local v<N>, \"name\":<type>, got '{}'", parts.join(" ")))),
     };
     if name.as_ref().is_some_and(|name| !(name.starts_with('"') && name.ends_with('"') && name.len() >= 2)) { return Err(err(line, &format!("malformed .local name '{}', expected a quoted string", name.unwrap()))); }
+    if let Some(name) = &name { check_string_token(name, line)?; }
     if let Some(ty) = &ty { check_descriptor(".local", ty, line, false)?; }
     if signature.as_ref().is_some_and(|signature| !(signature.starts_with('"') && signature.ends_with('"') && signature.len() >= 2)) { return Err(err(line, &format!("malformed .local signature '{}', expected a quoted string", signature.unwrap()))); }
+    if let Some(signature) = &signature { check_string_token(signature, line)?; }
     Ok(Local { name, ty, signature, start: method.insns.len(), end: method.insns.len(), register: debug_register(register, line, ".local")?, line })
 }
 
@@ -780,6 +788,7 @@ pub fn parse(source: &str) -> Result<Class, ParseError> {
                 if slot.is_some() { return Err(err(line, &format!("duplicate {head} in this file"))); }
                 if tokens.len() != 2 { return Err(err(line, &format!("malformed {head}, expected {head} <{}>, got '{}'", if head == ".super" { "type" } else { "name" }, texts(&tokens[1..]).join(" ")))); }
                 if head == ".super" { check_descriptor(head, &tokens[1].text, line, true)?; }
+                if head == ".source" && tokens[1].text.starts_with('"') { check_string_token(&tokens[1].text, line)?; }
                 *slot = Some(tokens[1].text.clone());
             }
             ".implements" => {
@@ -932,6 +941,21 @@ mod tests {
             let error = parse(&format!(".class Lx;\n.annotation runtime LMeta;\n    {element}\n.end annotation\n")).unwrap_err();
             assert_eq!(error.line, 3);
             assert!(error.message.contains(message), "{}", error.message);
+        }
+    }
+
+    #[test]
+    fn string_operand_escapes_use_central_validation() {
+        let class = parse(".class Lx;\n.source \"x\\n.java\"\n.method public f(I)V\n.registers 2\n.param p0, \"a\\u0041\"\nconst-string v0, \"hi\\t\\u0042\"\nconst-string/jumbo v1, \"bye\\n\"\n.local v0, \"count\\n\":I, \"sig\\t\"\nreturn-void\n.end local v0\n.end method\n").unwrap();
+        assert_eq!(class.source_file.as_deref(), Some("\"x\\n.java\""));
+        assert_eq!(class.methods[0].params[0].name.as_deref(), Some("\"a\\u0041\""));
+        assert_eq!(class.methods[0].insns[0].operands[1], "\"hi\\t\\u0042\"");
+        assert_eq!(class.methods[0].insns[1].operands[1], "\"bye\\n\"");
+        assert_eq!(class.methods[0].debug_locals[0].name.as_deref(), Some("\"count\\n\""));
+        for (source, line) in [(".class Lx;\n.source \"x\\q.java\"\n", 2), (".class Lx;\n.method public f()V\n.registers 1\nconst-string v0, \"x\\u00zz\"\nreturn-void\n.end method\n", 4), (".class Lx;\n.method public f(I)V\n.registers 2\n.param p0, \"a\\q\"\nreturn-void\n.end method\n", 4), (".class Lx;\n.method public f()V\n.registers 1\nconst-string v0, \"x\"\n.local v0, \"n\\q\":I\nreturn-void\n.end local v0\n.end method\n", 5)] {
+            let error = parse(source).unwrap_err();
+            assert_eq!(error.line, line);
+            assert!(error.message.contains("malformed string escape"), "{}", error.message);
         }
     }
 
