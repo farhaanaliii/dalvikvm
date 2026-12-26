@@ -1775,4 +1775,27 @@ mod tests {
         assert!(bits.contains(&(0x1 | 0x10000)), "{bits:x?}");
         assert!(bits.contains(&(0x1 | 0x20 | 0x20000)), "{bits:x?}");
     }
+
+    #[test]
+    fn descriptor_lowering_gaps_are_pinned() {
+        // Current lower copy is permissive where the parser copy
+        // is strict. Named gaps for cut 6: strict central
+        // behavior flips these only under Farhan's decision.
+        let (params, ret) = split_signature("(ZBCSIJFD[ILjava/lang/String;)[Ljava/lang/String;").unwrap();
+        assert_eq!(params, ["Z", "B", "C", "S", "I", "J", "F", "D", "[I", "Ljava/lang/String;"]);
+        assert_eq!(ret, "[Ljava/lang/String;");
+        let shorty: String = std::iter::once(shorty_of(ret)).chain(params.iter().map(|p| shorty_of(p))).collect();
+        assert_eq!(shorty, "LZBCSIJFDLL");
+        assert_eq!(split_signature("(X)V").unwrap(), (vec!["X"], "V"));
+        assert_eq!(split_signature("(V)V").unwrap(), (vec!["V"], "V"));
+        let deep = format!("({}I)V", "[".repeat(256));
+        assert_eq!(split_signature(&deep).unwrap().0.len(), 1);
+        assert_eq!(split_signature("(I").unwrap_err(), "bad signature '(I'");
+        assert_eq!(take_type("Lbad").unwrap_err(), "bad type 'Lbad'");
+        assert_eq!(take_type("").unwrap_err(), "bad type ''");
+        // Empty return reaches shorty_of and panics today.
+        let empty = split_signature("()").unwrap();
+        assert_eq!(empty, (Vec::<&str>::new(), ""));
+        assert!(std::panic::catch_unwind(|| shorty_of("")).is_err());
+    }
 }

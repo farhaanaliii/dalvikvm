@@ -1480,4 +1480,39 @@ mod tests {
             assert_eq!(parse_one(source).unwrap_err().message, message, "{source}");
         }
     }
+
+    #[test]
+    fn descriptor_scanner_edges_are_pinned() {
+        for ty in ["Z", "B", "C", "S", "I", "J", "F", "D", "Ljava/lang/String;", "[[I", "[Ljava/lang/String;"] {
+            assert_eq!(descriptor_end(ty, false), Some(ty.len()), "{ty}");
+        }
+        assert_eq!(descriptor_end("V", true), Some(1));
+        assert_eq!(descriptor_end("V", false), None);
+        assert_eq!(descriptor_end("[V", true), None);
+        let deep = format!("{}I", "[".repeat(255));
+        assert_eq!(descriptor_end(&deep, false), Some(256));
+        assert_eq!(descriptor_end(&format!("{}I", "[".repeat(256)), false), None);
+        for ty in ["X", "L;", "Ljava.lang.String;", "Lx", "", "["] {
+            assert_eq!(descriptor_end(ty, false), None, "{ty}");
+        }
+        // Named gap: generic text scans as a class descriptor
+        // today, angle brackets are not rejected in the name.
+        assert_eq!(descriptor_end("Ljava/util/List<Ljava/lang/String;>;", false), Some(34));
+        // Generic signatures are not descriptors and must not
+        // route through this scanner: .local keeps one verbatim.
+        let class = parse_one(".class Lx;\n.method public static f()V\n.registers 1\n.local v0, \"items\":Ljava/util/List;, \"Ljava/util/List<Ljava/lang/String;>;\"\nnop\n.end local v0\nreturn-void\n.end method\n").unwrap();
+        assert_eq!(class.methods[0].debug_locals[0].signature.as_deref(), Some("\"Ljava/util/List<Ljava/lang/String;>;\""));
+        for (source, message) in [
+            (".class Lx;\n.method public f(X)V\n.registers 1\nreturn-void\n.end method\n", "malformed .method descriptor 'f(X)V', expected name(<parameter types>)<return type>"),
+            (".class Lx;\n.method public f(V)V\n.registers 1\nreturn-void\n.end method\n", "malformed .method descriptor 'f(V)V', expected name(<parameter types>)<return type>"),
+            (".class Lx;\n.field public x:L;\n", "malformed .field descriptor 'L;', expected a type descriptor"),
+            (".class Lx;\n.field public x:Ljava.lang.String;\n", "malformed .field descriptor 'Ljava.lang.String;', expected a type descriptor"),
+        ] {
+            assert_eq!(parse_one(source).unwrap_err().message, message, "{source}");
+        }
+        let deep_field = format!(".class Lx;\n.field public x:{}I\n", "[".repeat(256));
+        assert!(parse_one(&deep_field).unwrap_err().message.starts_with("malformed .field descriptor '"));
+        let ok_field = format!(".class Lx;\n.field public x:{}I\n", "[".repeat(255));
+        assert!(parse_one(&ok_field).is_ok());
+    }
 }
