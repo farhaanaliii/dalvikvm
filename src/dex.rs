@@ -1114,6 +1114,7 @@ impl DexFile {
     /// directly, so code items seed their IR cell and no u16
     /// stream is encoded anywhere. Tables stay positional over
     /// the program ids, exactly as the dex frontend emits them.
+    #[cold]
     pub fn from_program(program: &crate::ir::Program) -> Result<Self, String> {
         program.validate()?;
         fn index16(what: &str, value: u32) -> Result<u16, String> {
