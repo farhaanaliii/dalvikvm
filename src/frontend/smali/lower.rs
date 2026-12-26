@@ -1397,4 +1397,92 @@ mod tests {
         let class = parse(".class Lx;\n.super Ljava/lang/Object;\n.method public static f()V\n.registers 2\nconst-wide v0, -9223372036854775808L\nreturn-void\n.end method\n").unwrap();
         assert_eq!(lower(&class).unwrap_err(), "line 5: bad integer '-9223372036854775808'");
     }
+
+    #[test]
+    fn call_site_arg_kinds_are_pinned() {
+        let mut builder = Builder::default();
+        assert_eq!(builder.annotation_value("null").unwrap(), AnnotationValue::Null);
+        assert_eq!(builder.annotation_value("true").unwrap(), AnnotationValue::Boolean(true));
+        assert_eq!(builder.annotation_value("false").unwrap(), AnnotationValue::Boolean(false));
+        let AnnotationValue::String(id) = builder.annotation_value("\"a\\n\"").unwrap() else { panic!("string arg") };
+        assert_eq!(&*builder.strings[id.index()], "a\n");
+        assert_eq!(builder.annotation_value("'a'").unwrap(), AnnotationValue::Char(97));
+        assert_eq!(builder.annotation_value("0x7").unwrap(), AnnotationValue::Int(7));
+        assert_eq!(builder.annotation_value("-3L").unwrap(), AnnotationValue::Long(-3));
+        assert_eq!(builder.annotation_value("1.5f").unwrap(), AnnotationValue::Float(1.5));
+        assert_eq!(builder.annotation_value("2.5").unwrap(), AnnotationValue::Double(2.5));
+        let AnnotationValue::Type(id) = builder.annotation_value("Lx;").unwrap() else { panic!("type arg") };
+        assert_eq!(&*builder.strings[builder.types[id.index()].index()], "Lx;");
+        let AnnotationValue::Field(id) = builder.annotation_value("Lx;->f:I").unwrap() else { panic!("field arg") };
+        assert_eq!(&*builder.strings[builder.fields[id.index()].name.index()], "f");
+        // Proto and handle args are stored as Long ids, matching the
+        // dex frontend. This is load-bearing for the central step.
+        assert_eq!(builder.annotation_value("(I)V").unwrap(), AnnotationValue::Long(0));
+        assert_eq!(builder.protos.len(), 1);
+        assert_eq!(builder.annotation_value("invoke-static@Lx;->boot()V").unwrap(), AnnotationValue::Long(0));
+        assert_eq!(builder.method_handles.len(), 1);
+        // Named gaps at current rejection: char escape and the
+        // byte, short, and char suffixes have no arm in this copy.
+        for (text, error) in [("'\\n'", "bad char literal ''\\n''"), ("1t", "bad integer '1t'"), ("1s", "bad integer '1s'"), ("97c", "bad integer '97c'")] {
+            assert_eq!(builder.annotation_value(text).unwrap_err(), error, "{text}");
+        }
+    }
+
+    #[test]
+    fn annotation_value_drift_is_pinned() {
+        let mut builder = Builder::default();
+        // Named gaps, current behavior: each row flips only under a
+        // direct decision, preserve-exact is the alternative.
+        assert_eq!(builder.annotation_value("4294967296").unwrap(), AnnotationValue::Int(0));
+        assert_eq!(builder.annotation_value("1.5F").unwrap(), AnnotationValue::Float(1.5));
+        assert_eq!(builder.annotation_value("1e40f").unwrap(), AnnotationValue::Float(f32::INFINITY));
+        assert_eq!(builder.annotation_value("Infinity").unwrap_err(), "bad integer 'Infinity'");
+        assert_eq!(builder.annotation_value("NaN").unwrap_err(), "bad integer 'NaN'");
+        let AnnotationValue::Type(id) = builder.annotation_value("Lx").unwrap() else { panic!("type arg") };
+        assert_eq!(&*builder.strings[builder.types[id.index()].index()], "Lx");
+        let AnnotationValue::Field(id) = builder.annotation_value("Lx;->f:").unwrap() else { panic!("field arg") };
+        assert_eq!(&*builder.strings[builder.types[builder.fields[id.index()].ty.index()].index()], "");
+    }
+
+    #[test]
+    fn annotation_round_trip_shape_is_pinned() {
+        let class = parse(".class Lx;\n.super Ljava/lang/Object;\n.annotation build LMeta;\n    z = 0x1\n    a = \"two\"\n    nested = .subannotation LInner;\n        flag = true\n    .end subannotation\n.end annotation\n.annotation runtime LMeta;\n.end annotation\n.annotation system LMeta;\n.end annotation\n.annotation runtime LAnnotationDefault;\n    value = 0x2\n.end annotation\n").unwrap();
+        let program = lower(&class).unwrap();
+        let annotations = &program.classes[0].annotations;
+        assert_eq!(annotations.iter().map(|a| a.visibility).collect::<Vec<_>>(), [0, 1, 2, 1]);
+        assert_eq!(annotations[0].elements.iter().map(|(name, _)| program.strings[name.index()].as_ref()).collect::<Vec<_>>(), ["z", "a", "nested"]);
+        let AnnotationValue::Annotation(nested) = &annotations[0].elements[2].1 else { panic!("nested annotation") };
+        assert_eq!(nested.visibility, 0);
+        // AnnotationDefault stays a plain annotation at parse time,
+        // not merged into anything.
+        assert_eq!(&*program.strings[program.types[annotations[3].ty.index()].index()], "LAnnotationDefault;");
+        assert_eq!(annotations[3].elements.len(), 1);
+        let duplicate = parse(".class Lx;\n.super Ljava/lang/Object;\n.annotation runtime LMeta;\n    a = 0x1\n    a = 0x2\n.end annotation\n").unwrap_err();
+        assert_eq!(duplicate.message, "duplicate annotation element 'a'");
+        assert_eq!(duplicate.line, 5);
+    }
+
+    #[test]
+    fn annotation_nesting_has_no_cap_today() {
+        // Current behavior pinned as is: no depth cap in the smali
+        // parser or ast_value. A cap is a separate decision.
+        let depth = 80;
+        let mut text = String::from(".class Lx;\n.super Ljava/lang/Object;\n.annotation runtime LMeta;\n");
+        for level in 0..depth {
+            text.push_str(&format!("{}n{level} = .subannotation LInner;\n", " ".repeat(level + 1)));
+        }
+        text.push_str("flag = true\n");
+        for _ in 0..depth {
+            text.push_str(".end subannotation\n");
+        }
+        text.push_str(".end annotation\n");
+        let program = lower(&parse(&text).unwrap()).unwrap();
+        let mut annotation = &program.classes[0].annotations[0];
+        for _ in 0..depth {
+            let AnnotationValue::Annotation(next) = &annotation.elements[0].1 else { panic!("nested annotation") };
+            annotation = next;
+        }
+        assert_eq!(annotation.elements[0].1, AnnotationValue::Boolean(true));
+    }
+
 }
