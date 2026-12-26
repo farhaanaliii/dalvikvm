@@ -569,22 +569,34 @@ impl ZipEntryReader {
 
     // Materialising path: the budget is the RAM cap, charged on
     // actual bytes, and the Vec grows by bounded chunks instead of
-    // a declared-size preallocation.
+    // a declared-size preallocation. Decoding lands in the output
+    // directly; the entry buffer only drains bytes a prior small
+    // read already filled.
     pub fn read_to_end_capped(&mut self) -> std::io::Result<Vec<u8>> {
         let mut out = Vec::new();
-        loop {
-            if self.buf_pos >= self.buf_len {
-                self.fill()?;
-                if self.buf_len == 0 {
-                    return Ok(out);
-                }
-            }
+        if self.buf_pos < self.buf_len {
             self.budget
                 .lock()
                 .unwrap()
                 .charge((self.buf_len - self.buf_pos) as u64)?;
             out.extend_from_slice(&self.buffer[self.buf_pos..self.buf_len]);
             self.buf_pos = self.buf_len;
+        }
+        loop {
+            let want = (self.size.saturating_sub(self.actual) + 1)
+                .min(ZIP_ENTRY_BUFFER_BYTES as u64) as usize;
+            let start = out.len();
+            out.resize(start + want, 0);
+            let n = self.inner.read(&mut out[start..])?;
+            out.truncate(start + n);
+            if n == 0 {
+                self.verify()?;
+                self.release();
+                return Ok(out);
+            }
+            self.hasher.update(&out[start..]);
+            self.account(n)?;
+            self.budget.lock().unwrap().charge(n as u64)?;
         }
     }
 }
