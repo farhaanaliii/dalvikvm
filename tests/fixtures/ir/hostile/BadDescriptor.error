@@ -1,0 +1,3 @@
+category bad-descriptor
+defect parameter descriptor LMissing has no terminating semicolon
+expected clean error naming the defect, no panic, no partial Program

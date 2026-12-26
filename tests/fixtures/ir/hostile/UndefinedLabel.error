@@ -1,0 +1,3 @@
+category undefined-label
+defect branch to a label that is never defined
+expected clean error naming the defect, no panic, no partial Program

@@ -1,0 +1,29 @@
+# Switch payloads lifted out of stream, FillArrayData, NewArray, ArrayLength, ArrayGet.
+# Payload targets are instruction indexes, never byte offsets.
+class LControl; super Ljava/lang/Object; access public
+method direct pick(I)I access public static registers 4 ins 1 outs 0
+  0 Switch PayloadRef dst 3 src 0 aux packed-switch
+  1 Const Lit32 dst 0 src 0
+  2 Goto BranchTarget dst 0 src 7
+  3 Const Lit32 dst 0 src 1
+  4 Goto BranchTarget dst 0 src 7
+  5 Const Lit32 dst 0 src 2
+  6 Nop None
+  7 Return Reg dst 0 src 0
+  payload 0 PackedSwitch first_key 1 targets 3,5
+method direct sparse(I)I access public static registers 4 ins 1 outs 0
+  0 Switch PayloadRef dst 3 src 0 aux sparse-switch
+  1 Const Lit32 dst 0 src 0
+  2 Return Reg dst 0 src 0
+  3 Const Lit32 dst 0 src 100
+  4 Return Reg dst 0 src 0
+  payload 0 SparseSwitch keys -5,100 targets 3,3
+method direct table()[I access public static registers 3 ins 0 outs 0
+  0 Const Lit32 dst 0 src 3
+  1 NewArray TypeRef dst 0 src [I reg2 0
+  2 FillArrayData PayloadRef dst 0 src 0
+  3 ArrayLength Reg dst 1 src 0
+  4 ArrayGet Reg dst 1 src 0 aux aget reg2 1
+  5 Return Reg dst 0 src 0
+  payload 0 FillArray element_width 4 data 7,8,9
+result pick(1)=1 pick(2)=2 pick(9)=0 sparse(-5)=100 sparse(0)=0 table=[7,8,9]

@@ -1,0 +1,26 @@
+# Monitor, CheckCast, InstanceOf, MoveException, Throw, try range, Compare, FilledNewArray, ArrayPut.
+# Try range is [start, end) in instruction indexes. Catch-all handler has no catch type.
+class LExceptions; super Ljava/lang/Object; access public
+method direct guard(Ljava/lang/Object;)I access public static registers 4 ins 1 outs 0
+  0 Monitor Reg dst 3 src 3 aux enter
+  1 CheckCast TypeRef dst 3 src Ljava/lang/String;
+  2 InstanceOf TypeRef dst 0 src Ljava/lang/CharSequence; reg2 3
+  3 Monitor Reg dst 3 src 3 aux exit
+  4 Return Reg dst 0 src 0
+  5 MoveException Reg dst 1 src 1
+  6 Monitor Reg dst 3 src 3 aux exit
+  7 Throw Reg dst 1 src 1
+  try 1..5 handlers catchall->5
+method direct compare(JJ)I access public static registers 7 ins 4 outs 0
+  0 Compare Reg dst 0 src 3 aux cmp-long reg2 5
+  1 Return Reg dst 0 src 0
+method direct pair()[Ljava/lang/String; access public static registers 4 ins 0 outs 2
+  0 ConstString StringRef dst 0 src "a"
+  1 ConstString StringRef dst 1 src "b"
+  2 FilledNewArray TypeRef dst 0 src [Ljava/lang/String; regs 0,1
+  3 MoveResult Reg dst 2 src 2
+  4 Const Lit32 dst 0 src 0
+  5 ArrayGet Reg dst 1 src 2 aux aget-object reg2 0
+  6 ArrayPut Reg dst 1 src 2 aux aput-object reg2 0
+  7 Return Reg dst 2 src 2
+result guard("x")=1 guard(non-string) throws ClassCastException, compare(1,2)=-1, pair=[a,b]

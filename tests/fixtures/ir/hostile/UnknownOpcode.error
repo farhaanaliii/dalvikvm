@@ -1,0 +1,3 @@
+category unknown-opcode
+defect frobnicate is not a Dalvik opcode
+expected clean error naming the defect, no panic, no partial Program

@@ -1,0 +1,3 @@
+category undefined-handler
+defect catch handler label :nowhere is never defined
+expected clean error naming the defect, no panic, no partial Program

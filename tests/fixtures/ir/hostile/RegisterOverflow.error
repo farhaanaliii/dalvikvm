@@ -1,0 +1,3 @@
+category register-overflow
+defect v7 used with .registers 2
+expected clean error naming the defect, no panic, no partial Program

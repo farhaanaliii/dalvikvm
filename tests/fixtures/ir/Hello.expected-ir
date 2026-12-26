@@ -1,0 +1,12 @@
+# Canonical IR expectation. Vocabulary: Stage 1 Program IR (Op, Operand).
+# Targets are instruction indexes. References are symbolic, never pool indexes.
+class LHello; super Ljava/lang/Object; access public source Hello.java
+method direct <init>()V access public constructor registers 1 ins 1 outs 1
+  0 Invoke MethodRef dst 0 src Ljava/lang/Object;-><init>()V aux direct regs 0
+  1 Return None
+method direct main([Ljava/lang/String;)V access public static registers 3 ins 1 outs 2
+  0 StaticGet FieldRef dst 0 src Ljava/lang/System;->out:Ljava/io/PrintStream;
+  1 ConstString StringRef dst 1 src "hello"
+  2 Invoke MethodRef dst 0 src Ljava/io/PrintStream;->println(Ljava/lang/String;)V aux virtual regs 0,1
+  3 Return None
+result stdout "hello"

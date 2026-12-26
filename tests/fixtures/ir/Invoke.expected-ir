@@ -1,0 +1,14 @@
+# NewInstance, Invoke direct/static/interface/virtual, MoveResult, interfaces.
+class LInvoke; super Ljava/lang/Object; access public interfaces Ljava/lang/Runnable;
+method direct make()LInvoke; access public static registers 2 ins 0 outs 1
+  0 NewInstance TypeRef dst 0 src LInvoke;
+  1 Invoke MethodRef dst 0 src LInvoke;-><init>()V aux direct regs 0
+  2 Return Reg dst 0 src 0
+method virtual run()V access public registers 3 ins 1 outs 1
+  0 Invoke MethodRef dst 0 src LInvoke;->make()LInvoke; aux static regs -
+  1 MoveResult Reg dst 0 src 0
+  2 Invoke MethodRef dst 2 src Ljava/lang/Runnable;->run()V aux interface regs 2
+  3 Invoke MethodRef dst 0 src Ljava/lang/Object;->hashCode()I aux virtual regs 0
+  4 MoveResult Reg dst 1 src 1
+  5 Return None
+result make returns fresh LInvoke, hashCode result consumed

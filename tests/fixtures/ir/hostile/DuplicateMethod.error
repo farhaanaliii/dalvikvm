@@ -1,0 +1,3 @@
+category duplicate-method
+defect same name and proto defined twice in one class
+expected clean error naming the defect, no panic, no partial Program

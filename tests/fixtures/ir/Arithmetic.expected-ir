@@ -1,0 +1,12 @@
+# Binary, BinaryLit, Unary, Branch, Goto, Const, Move, Return.
+class LArithmetic; super Ljava/lang/Object; access public
+method direct compute(II)I access public static registers 5 ins 2 outs 0
+  0 Binary Reg dst 0 src 3 aux add-int reg2 4
+  1 BinaryLit Lit32 dst 1 src 3 aux add-int/lit8 reg2 0
+  2 Unary Reg dst 2 src 1 aux neg-int
+  3 Branch BranchTarget dst 2 src 6 aux if-gez
+  4 Const Lit32 dst 0 src -1
+  5 Goto BranchTarget dst 0 src 7
+  6 Move Reg dst 0 src 2
+  7 Return Reg dst 0 src 0
+result compute(10, 20) = -1

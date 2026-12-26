@@ -1,0 +1,13 @@
+# StaticGet/StaticPut, InstanceGet/InstancePut, ConstClass, field tables.
+class LFields; super Ljava/lang/Object; access public
+field static count:I access public
+field instance name:Ljava/lang/String; access public
+method virtual bump()Ljava/lang/String; access public registers 3 ins 1 outs 0
+  0 StaticGet FieldRef dst 0 src LFields;->count:I
+  1 BinaryLit Lit32 dst 0 src 1 aux add-int/lit8 reg2 0
+  2 StaticPut FieldRef dst 0 src LFields;->count:I
+  3 InstanceGet FieldRef dst 1 src LFields;->name:Ljava/lang/String; reg2 2
+  4 ConstClass TypeRef dst 2 src LFields;
+  5 InstancePut FieldRef dst 1 src LFields;->name:Ljava/lang/String; reg2 2
+  6 Return Reg dst 1 src 1
+result count increments by 1, name round-trips
