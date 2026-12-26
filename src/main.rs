@@ -42,8 +42,10 @@ class argument itself is still a class name, not a file.
 Options that do something here:
   -cp <path>              classpath: .dex file, archive containing dex
   -classpath <path>       (.apk, or .jar with classes.dex), or directory
-                          of .dex files. Entries are separated
-                          by ':' (';' on Windows). Default: classes.dex
+                          of .dex and .smali files (top level only,
+                          loaded in sorted file-name order). Entries
+                          are separated by ':' (';' on Windows).
+                          Default: classes.dex
   -Xbootclasspath:<path>  extra dex loaded before the classpath
   -D<name>=<value>        set a system property (-D<name> means "true")
   -Xms<size>              initial heap size (parsed, currently advisory)
@@ -141,7 +143,7 @@ fn check_input_kinds(class_name: &str, entries: &[&str]) {
 
     for entry in entries {
         if has_ext(entry, "class") || has_ext(entry, "java") {
-            cli_error(&format!("Unsupported classpath entry '{}': expected a .dex file, an archive containing dex (.apk, or .jar with classes.dex), or a directory of .dex files.", entry));
+            cli_error(&format!("Unsupported classpath entry '{}': expected a .dex file, an archive containing dex (.apk, or .jar with classes.dex), or a directory of .dex and .smali files.", entry));
         }
     }
 }
@@ -258,13 +260,23 @@ const MAX_DEX_ENTRIES: usize = 1_024;
 const MAX_DEX_ENTRY_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_TOTAL_DEX_BYTES: u64 = 512 * 1024 * 1024;
 
-fn read_capped_file(path: &Path, label: &str) -> Result<Vec<u8>, String> {
+fn read_capped_file(path: &Path, label: &str, kind: &str) -> Result<Vec<u8>, String> {
     let size = fs::metadata(path).map_err(|e| format!("Failed to stat '{}': {}", label, e))?.len();
     if size > MAX_DEX_ENTRY_BYTES {
-        return Err(format!("Dex file '{}' is {} bytes, over the {} byte limit", label, size, MAX_DEX_ENTRY_BYTES));
+        return Err(format!("{} file '{}' is {} bytes, over the {} byte limit", kind, label, size, MAX_DEX_ENTRY_BYTES));
     }
 
     fs::read(path).map_err(|e| format!("Failed to read '{}': {}", label, e))
+}
+
+fn push_smali(result: &mut Vec<Arc<DexFile>>, source: &str, label: &str, verbose: bool) -> Result<(), String> {
+    let dex = dalvikvm::parse_smali(source).map_err(|e| format!("'{}': {}", label, e))?;
+    if verbose {
+        eprintln!("[Loaded smali: {}]", label);
+    }
+
+    result.push(Arc::new(dex));
+    Ok(())
 }
 
 fn push_dex(result: &mut Vec<Arc<DexFile>>, data: &[u8], label: &str, verbose: bool, threads: usize) -> Result<(), String> {
@@ -292,11 +304,7 @@ fn load_dex_from_path(path_str: &str, verbose: bool, threads: usize) -> Result<V
     if path.is_file() {
         if has_ext(path_str, "smali") {
             let source = fs::read_to_string(path).map_err(|e| format!("Failed to read '{}': {}", path_str, e))?;
-            let dex = dalvikvm::parse_smali(&source).map_err(|e| format!("'{}': {}", path_str, e))?;
-            if verbose {
-                eprintln!("[Loaded smali: {}]", path_str);
-            }
-            result.push(Arc::new(dex));
+            push_smali(&mut result, &source, path_str, verbose)?;
             return Ok(result);
         }
         let data = fs::read(path).map_err(|e| format!("Failed to read '{}': {}", path_str, e))?;
@@ -351,22 +359,38 @@ fn load_dex_from_path(path_str: &str, verbose: bool, threads: usize) -> Result<V
             push_dex(&mut result, &data, path_str, verbose, threads)?;
         }
     } else if path.is_dir() {
-        let mut total_dex_bytes: u64 = 0;
+        // Top level only: subdirectories are ignored, hidden files
+        // load like any other. Sorted file-name order makes load
+        // order deterministic, so a duplicate class resolves to the
+        // first file in sorted order on every run.
+        let mut files = Vec::new();
         for entry in fs::read_dir(path).map_err(|e| format!("Failed to read directory '{}': {}", path_str, e))? {
-            let entry = entry.map_err(|e| e.to_string())?;
-            let p = entry.path();
-            if p.is_file() && p.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("dex")) {
-                if result.len() >= MAX_DEX_ENTRIES {
-                    return Err(format!("Directory '{}' has over {} dex files", path_str, MAX_DEX_ENTRIES));
-                }
+            let p = entry.map_err(|e| e.to_string())?.path();
+            if p.is_file() && p.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("dex") || ext.eq_ignore_ascii_case("smali")) {
+                files.push(p);
+            }
+        }
 
-                let data = read_capped_file(&p, &p.display().to_string())?;
-                total_dex_bytes += data.len() as u64;
-                if total_dex_bytes > MAX_TOTAL_DEX_BYTES {
-                    return Err(format!("Dex files in '{}' total over the {} byte limit", path_str, MAX_TOTAL_DEX_BYTES));
-                }
+        files.sort_by(|a, b| a.file_name().cmp(&b.file_name()).then_with(|| a.cmp(b)));
+        if files.len() > MAX_DEX_ENTRIES {
+            return Err(format!("Directory '{}' has {} classpath files, over the {} file limit", path_str, files.len(), MAX_DEX_ENTRIES));
+        }
 
-                push_dex(&mut result, &data, &p.display().to_string(), verbose, threads)?;
+        let mut total_bytes: u64 = 0;
+        for p in files {
+            let label = p.display().to_string();
+            let smali = p.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("smali"));
+            let data = read_capped_file(&p, &label, if smali { "Smali" } else { "Dex" })?;
+            total_bytes += data.len() as u64;
+            if total_bytes > MAX_TOTAL_DEX_BYTES {
+                return Err(format!("Classpath files in '{}' total over the {} byte limit", path_str, MAX_TOTAL_DEX_BYTES));
+            }
+
+            if smali {
+                let source = String::from_utf8(data).map_err(|_| format!("'{}': smali source is not valid UTF-8", label))?;
+                push_smali(&mut result, &source, &label, verbose)?;
+            } else {
+                push_dex(&mut result, &data, &label, verbose, threads)?;
             }
         }
     }

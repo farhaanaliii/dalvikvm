@@ -260,3 +260,62 @@ fn cli_smali_hello_executes_and_wrong_inputs_fail_by_name() {
 
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn cli_directory_loads_smali_and_dex_sorted_top_level() {
+    let base = std::env::temp_dir().join(format!("dalvikvm-cli-dir-{}", std::process::id()));
+    std::fs::remove_dir_all(&base).ok();
+    let hello = |text: &str| include_str!("fixtures/ir/Hello.smali").replace("\"hello\"", &format!("\"{}\"", text));
+
+    // Mixed directory: uppercase extensions load, hidden files load,
+    // subdirectories and other extensions are ignored.
+    let mixed = base.join("mixed");
+    std::fs::create_dir_all(mixed.join("nested")).expect("mixed dir");
+    std::fs::write(mixed.join("B.SMALI"), hello("hello")).expect("write smali");
+    let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ArrayInstanceofBehavior.dex");
+    std::fs::copy(&fixture, mixed.join("Z.DEX")).expect("copy dex");
+    std::fs::write(mixed.join("nested/Bad.smali"), "not smali").expect("write nested");
+    std::fs::write(mixed.join("notes.txt"), "not smali").expect("write notes");
+    let out = run(&["-verbose:class", "-cp", mixed.to_str().expect("mixed path"), "Hello"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stdout(&out), "hello\n");
+    assert!(stderr(&out).contains("B.SMALI"), "{}", stderr(&out));
+    assert!(stderr(&out).contains("Z.DEX"), "{}", stderr(&out));
+
+    // Duplicate class: first file in sorted order wins, every run.
+    let dup = base.join("dup");
+    std::fs::create_dir_all(&dup).expect("dup dir");
+    std::fs::write(dup.join("z-second.smali"), hello("second")).expect("write second");
+    std::fs::write(dup.join("a-first.smali"), hello("first")).expect("write first");
+    for _ in 0..3 {
+        let out = run(&["-cp", dup.to_str().expect("dup path"), "Hello"]);
+        assert!(out.status.success(), "{}", stderr(&out));
+        assert_eq!(stdout(&out), "first\n");
+    }
+
+    // Hidden smali file loads.
+    let hidden = base.join("hidden");
+    std::fs::create_dir_all(&hidden).expect("hidden dir");
+    std::fs::write(hidden.join(".hidden.smali"), hello("hidden")).expect("write hidden");
+    let out = run(&["-cp", hidden.to_str().expect("hidden path"), "Hello"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stdout(&out), "hidden\n");
+
+    // Malformed smali in a directory fails by file path.
+    let bad = base.join("bad");
+    std::fs::create_dir_all(&bad).expect("bad dir");
+    std::fs::write(bad.join("Bad.smali"), ".class public LBad;\n.bogus\n").expect("write bad");
+    let out = run(&["-cp", bad.to_str().expect("bad path"), "Bad"]);
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("Bad.smali"), "{}", stderr(&out));
+    assert!(stdout(&out).is_empty());
+
+    // Empty directory keeps the current main-not-found error.
+    let empty = base.join("empty");
+    std::fs::create_dir_all(&empty).expect("empty dir");
+    let out = run(&["-cp", empty.to_str().expect("empty path"), "Hello"]);
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("does not contain public static void main"), "{}", stderr(&out));
+
+    std::fs::remove_dir_all(&base).ok();
+}
