@@ -1485,4 +1485,123 @@ mod tests {
         assert_eq!(annotation.elements[0].1, AnnotationValue::Boolean(true));
     }
 
+
+    fn lower_one(mnemonic: &str, ops: &[&str]) -> Result<Insn, String> {
+        let mut builder = Builder::default();
+        let mut lower = Lower {
+            builder: &mut builder,
+            registers: 8,
+            ins: 0,
+            labels: HashMap::from([("target".to_string(), 7)]),
+            ast_payloads: &[],
+            payloads: Vec::new(),
+            register_lists: Vec::new(),
+            outs: 0,
+        };
+        lower.insn(mnemonic, &ops.iter().map(|op| op.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn tail_mnemonics_are_pinned() {
+        // All 42 tail names, minimal operands, exact
+        // (Op, dst, src, aux). Aliases collapse to identical IR.
+        type Case<'a> = (&'a str, &'a [&'a str], (Op, u16, u32, u32));
+        let cases: &[Case] = &[
+            ("nop", &[], (Op::Nop, 0, 0, 0)),
+            ("move", &["v1", "v2"], (Op::Move, 1, 2, 0)),
+            ("move/from16", &["v1", "v2"], (Op::Move, 1, 2, 0)),
+            ("move/16", &["v1", "v2"], (Op::Move, 1, 2, 0)),
+            ("move-wide", &["v1", "v2"], (Op::Move, 1, 2, 1)),
+            ("move-wide/from16", &["v1", "v2"], (Op::Move, 1, 2, 1)),
+            ("move-wide/16", &["v1", "v2"], (Op::Move, 1, 2, 1)),
+            ("move-object", &["v1", "v2"], (Op::Move, 1, 2, 2)),
+            ("move-object/from16", &["v1", "v2"], (Op::Move, 1, 2, 2)),
+            ("move-object/16", &["v1", "v2"], (Op::Move, 1, 2, 2)),
+            ("move-result", &["v1"], (Op::MoveResult, 1, 0, 0)),
+            ("move-result-wide", &["v1"], (Op::MoveResult, 1, 0, 1)),
+            ("move-result-object", &["v1"], (Op::MoveResult, 1, 0, 2)),
+            ("move-exception", &["v1"], (Op::MoveException, 1, 0, 2)),
+            ("return-void", &[], (Op::Return, 0, 0, 3)),
+            ("return", &["v1"], (Op::Return, 1, 0, 0)),
+            ("return-wide", &["v1"], (Op::Return, 1, 0, 1)),
+            ("return-object", &["v1"], (Op::Return, 1, 0, 2)),
+            ("const/4", &["v1", "0x1234"], (Op::Const, 1, 0x1234, 0)),
+            ("const/16", &["v1", "0x12345678"], (Op::Const, 1, 0x12345678, 0)),
+            ("const", &["v1", "-1"], (Op::Const, 1, u32::MAX, 0)),
+            ("const/high16", &["v1", "0x12345678"], (Op::Const, 1, 0x12340000, 0)),
+            ("const-wide/16", &["v1", "0x1234"], (Op::Const, 1, 0, 0)),
+            ("const-wide/32", &["v1", "0x12345678"], (Op::Const, 1, 0, 0)),
+            ("const-wide", &["v1", "0x123456789abcdef0L"], (Op::Const, 1, 0, 0)),
+            ("const-wide/high16", &["v1", "0x123456789abcdef0L"], (Op::Const, 1, 0, 0)),
+            ("const-string", &["v1", "\"hi\""], (Op::ConstString, 1, 0, 0)),
+            ("const-string/jumbo", &["v1", "\"hi\""], (Op::ConstString, 1, 0, 0)),
+            ("const-class", &["v1", "Lx;"], (Op::ConstClass, 1, 0, 0)),
+            ("new-instance", &["v1", "Lx;"], (Op::NewInstance, 1, 0, 0)),
+            ("const-method-handle", &["v1", "static-get@Lx;->f:I"], (Op::ConstMethodHandle, 1, 0, 0)),
+            ("const-method-type", &["v1", "(I)V"], (Op::ConstMethodType, 1, 0, 0)),
+            ("check-cast", &["v1", "Lx;"], (Op::CheckCast, 1, 0, 2)),
+            ("instance-of", &["v1", "v2", "Lx;"], (Op::InstanceOf, 1, 0, 2)),
+            ("array-length", &["v1", "v2"], (Op::ArrayLength, 1, 2, 0)),
+            ("new-array", &["v1", "v2", "[I"], (Op::NewArray, 1, 0, 2)),
+            ("throw", &["v1"], (Op::Throw, 0, 1, 0)),
+            ("monitor-enter", &["v1"], (Op::Monitor, 0, 1, 0)),
+            ("monitor-exit", &["v1"], (Op::Monitor, 0, 1, 1)),
+            ("goto", &[":target"], (Op::Goto, 0, 7, 0)),
+            ("goto/16", &[":target"], (Op::Goto, 0, 7, 0)),
+            ("goto/32", &[":target"], (Op::Goto, 0, 7, 0)),
+        ];
+        assert_eq!(cases.len(), 42);
+        for (mnemonic, ops, want) in cases {
+            let insn = lower_one(mnemonic, ops).unwrap();
+            assert_eq!((insn.op, insn.dst, insn.src, insn.aux), *want, "{mnemonic}");
+        }
+    }
+
+    #[test]
+    fn tail_arity_gaps_are_pinned() {
+        // Named gaps at current behavior, not asserted correct:
+        // extra operands are silently ignored today, short operand
+        // lists panic. Clean errors both directions exist only
+        // under a direct arity decision.
+        let insn = lower_one("move", &["v1", "v2", "v3"]).unwrap();
+        assert_eq!((insn.op, insn.dst, insn.src), (Op::Move, 1, 2));
+        let insn = lower_one("nop", &["v1"]).unwrap();
+        assert_eq!(insn.op, Op::Nop);
+        let panicked = std::panic::catch_unwind(|| lower_one("move", &["v1"]));
+        assert!(panicked.is_err(), "short operands panic today");
+        // The two arity-checked tail arms already fail cleanly.
+        assert_eq!(lower_one("const-method-handle", &["v1"]).unwrap_err(), "const-method-handle expects destination, method-handle, got [\"v1\"]");
+        assert_eq!(lower_one("const-method-type", &["v1", "(I)V", "v2"]).unwrap_err(), "const-method-type expects destination, signature, got [\"v1\", \"(I)V\", \"v2\"]");
+    }
+
+    #[test]
+    fn mnemonic_error_precedence_is_pinned() {
+        assert_eq!(lower_one("iget-foo", &["v1", "v2", "Lx;->f:I"]).unwrap_err(), "unsupported smali mnemonic 'iget-foo'");
+        assert_eq!(lower_one("move-wdie", &["v1", "v2"]).unwrap_err(), "unsupported smali mnemonic 'move-wdie'");
+        // The type is interned before the register is read, and a
+        // permissive type text is accepted, so the register error
+        // is the one reported.
+        assert_eq!(lower_one("instance-of", &["vx", "v2", "Lx"]).unwrap_err(), "bad register 'vx'");
+        assert_eq!(lower_one("check-cast", &["vx", "Lx;"]).unwrap_err(), "bad register 'vx'");
+        assert_eq!(lower_one("const-string", &["vx", "\"a\\q\""]).unwrap_err(), "bad escape in string \"a\\q\"");
+        assert_eq!(lower_one("goto", &[":missing"]).unwrap_err(), "undefined label ':missing'");
+    }
+
+    #[test]
+    fn earlier_family_spot_pins() {
+        for (mnemonic, ops, want) in [
+            ("add-int/2addr", &["v1", "v2"][..], (Op::Binary, 1, 1, 2 << 16)),
+            ("rsub-int/lit16", &["v1", "v2", "0x10"][..], (Op::BinaryLit, 1, 0x10, 1 | 2 << 16)),
+            ("iget-wide", &["v1", "v2", "Lx;->f:J"][..], (Op::InstanceGet, 1, 0, 1 | 2 << 16)),
+        ] {
+            let insn = lower_one(mnemonic, ops).unwrap();
+            assert_eq!((insn.op, insn.dst, insn.src, insn.aux), want, "{mnemonic}");
+        }
+        let insn = lower_one("invoke-virtual/range", &["{v0", "..", "v1}", "Lx;->f()V"]).unwrap();
+        assert_eq!(insn.op, Op::Invoke);
+        assert_eq!(insn.dst, INVOKE_RANGE_BIT);
+        let insn = lower_one("filled-new-array/range", &["{v0", "..", "v1}", "[I"]).unwrap();
+        assert_eq!((insn.op, insn.dst), (Op::FilledNewArray, RANGE_BIT));
+    }
+
 }
