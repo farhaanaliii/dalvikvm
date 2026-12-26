@@ -14,12 +14,13 @@
   (100,000 archive entries, 1,024 loaded units, 256 MiB each,
   512 MiB total across bootclasspath and classpath) fail
   over-cap inputs by name before they are read whole.
-  Try/catch ranges, class, field, and method annotations,
-  parameter names, referenced payloads, and debug info
-  lower into the IR; parameter annotations,
-  static field initial values, and method handle and method
-  type annotation values fail by name as having no IR home
-  yet. One
+  Try/catch ranges, class, field, method, and parameter
+  annotations, parameter names, referenced payloads, and
+  debug info lower into the IR; dex parameter annotations
+  are not read yet and parameter annotations do not reach
+  reflection yet. Static field initial values and method
+  handle and method type annotation values fail by name
+  as having no IR home yet. One
   `.smali` file may define several classes in sequence, a
   local extension; a duplicate class inside one file fails
   by name, duplicates across separate units keep the first

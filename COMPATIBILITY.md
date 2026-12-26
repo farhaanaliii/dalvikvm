@@ -36,11 +36,13 @@ not format limits; README Command-Line Interface is the central
 statement. Smali is a minimal frontend slice: unsupported
 directives and mnemonics fail by name, several classes
 per file is a local extension. Try/catch ranges, class,
-field, and method annotations, parameter names, and
-referenced payloads, and debug info lower into the IR;
-parameter annotations, static field initial
-values, and method handle and method type annotation
-values fail by name as having no IR home yet. A `.smali`
+field, method, and parameter annotations, parameter
+names, referenced payloads, and debug info lower into
+the IR; dex parameter annotations are not read yet and
+parameter annotations do not reach reflection yet.
+Static field initial values and method handle and method
+type annotation values fail by name as having no IR
+home yet. A `.smali`
 class argument and `.class` or `.java` classpath entries
 fail by name with usage.
 

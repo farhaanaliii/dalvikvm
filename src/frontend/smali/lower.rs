@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use super::parser::{
     Annotation as AstAnnotation, AnnotationValue as AstValue, Class as AstClass,
-    Local as AstLocal, Method as AstMethod, Payload as AstPayload,
+    Local as AstLocal, Method as AstMethod, Param as AstParam, Payload as AstPayload,
     PayloadKind as AstPayloadKind,
 };
 use crate::ir::*;
@@ -912,24 +912,39 @@ fn debug_string(builder: &mut Builder, text: Option<&str>, line: u32) -> Result<
     text.map(|text| unescape(text).map(|value| builder.string(&value)).map_err(|e| format!("line {line}: {e}"))).transpose()
 }
 
-fn debug_register(text: &str, line: u32, registers: u16, ins: u16, slots: &[(u16, &str)]) -> Result<u16, String> {
+fn debug_register(text: &str, line: u32, registers: u16, ins: u16, slots: &[(u16, &str, Option<usize>)]) -> Result<u16, String> {
     let number: u16 = text[1..].parse().map_err(|_| format!("line {line}: bad .local register '{text}'"))?;
     match &text[..1] {
         "v" if number < registers => Ok(number),
         "v" => Err(format!("line {line}: .local {text} is out of range ({registers} registers)")),
-        "p" if slots.iter().any(|(slot, _)| *slot == number) => Ok(registers - ins + number),
+        "p" if slots.iter().any(|(slot, _, _)| *slot == number) => Ok(registers - ins + number),
         "p" => Err(format!("line {line}: .local {text} does not name a parameter register")),
         _ => Err(format!("line {line}: bad .local register '{text}'")),
     }
 }
 
-fn lower_debug(builder: &mut Builder, method: &AstMethod, registers: u16, ins: u16, slots: &[(u16, &str)], has_code: bool) -> Result<DebugInfo, String> {
+fn param_slot<'a>(param: &AstParam, ins: u16, slots: &[(u16, &'a str, Option<usize>)]) -> Result<(u16, &'a str, Option<usize>), String> {
+    let number: u16 = param.register[1..].parse().map_err(|_| format!("line {}: bad .param register '{}'", param.line, param.register))?;
+    if let Some((_, ty, index)) = slots.iter().find(|(slot, _, _)| *slot == number) { return Ok((number, ty, *index)); }
+    if number < ins { return Err(format!("line {}: .param {} is the second half of a wide parameter", param.line, param.register)); }
+    Err(format!("line {}: .param {} is out of range ({ins} parameter words)", param.line, param.register))
+}
+
+fn lower_parameter_annotations(builder: &mut Builder, method: &AstMethod, ins: u16, slots: &[(u16, &str, Option<usize>)], parameters: usize) -> Result<Box<[Box<[Annotation]>]>, String> {
+    let mut aligned: Vec<Box<[Annotation]>> = (0..parameters).map(|_| Box::default()).collect();
+    for param in &method.params {
+        let (_, _, index) = param_slot(param, ins, slots)?;
+        if param.annotations.is_empty() { continue; }
+        let Some(index) = index else { return Err(format!("line {}: parameter annotations on {} name the receiver, which has no parameter slot", param.line, param.register)); };
+        aligned[index] = builder.annotations(&param.annotations).map_err(|e| format!("line {}: {e}", param.line))?;
+    }
+    Ok(aligned.into_boxed_slice())
+}
+
+fn lower_debug(builder: &mut Builder, method: &AstMethod, registers: u16, ins: u16, slots: &[(u16, &str, Option<usize>)], has_code: bool) -> Result<DebugInfo, String> {
     let mut locals = Vec::new();
     for param in &method.params {
-        let number: u16 = param.register[1..].parse().map_err(|_| format!("bad .param register '{}'", param.register))?;
-        let Some((_, ty)) = slots.iter().find(|(slot, _)| *slot == number) else {
-            return Err(format!("line {}: .param {} does not name a parameter register", param.line, param.register));
-        };
+        let (number, ty, _) = param_slot(param, ins, slots)?;
         if let Some(name) = &param.name {
             locals.push(Local {
                 name: debug_string(builder, Some(name), param.line)?,
@@ -956,7 +971,7 @@ fn lower_debug(builder: &mut Builder, method: &AstMethod, registers: u16, ins: u
     })
 }
 
-fn lower_local(builder: &mut Builder, local: &AstLocal, registers: u16, ins: u16, slots: &[(u16, &str)]) -> Result<Local, String> {
+fn lower_local(builder: &mut Builder, local: &AstLocal, registers: u16, ins: u16, slots: &[(u16, &str, Option<usize>)]) -> Result<Local, String> {
     let register = debug_register(&local.register, local.line, registers, ins, slots)?;
     if local.ty.as_deref().is_some_and(|ty| matches!(ty, "J" | "D")) && register + 1 >= registers {
         return Err(format!("line {}: .local {} wide type {} exceeds {registers} registers", local.line, local.register, local.ty.as_deref().unwrap()));
@@ -1000,17 +1015,6 @@ fn lower_method(
             method.signature
         ));
     }
-    if let Some(param) = method
-        .params
-        .iter()
-        .find(|param| !param.annotations.is_empty())
-    {
-        return Err(format!(
-            "line {}: parameter annotations on {} have no IR home yet: \
-             Method in src/ir/mod.rs has no per-parameter annotation list",
-            param.line, param.register
-        ));
-    }
     let annotations = builder.annotations(&method.annotations)?;
     let mut tries = Vec::new();
     for item in &method.tries {
@@ -1027,17 +1031,18 @@ fn lower_method(
             handlers: handlers.into_boxed_slice(),
         });
     }
-    let mut slots: Vec<(u16, &str)> = Vec::new();
+    let mut slots: Vec<(u16, &str, Option<usize>)> = Vec::new();
     let mut word = 0u16;
     if flags & 0x8 == 0 {
-        slots.push((word, class_name));
+        slots.push((word, class_name, None));
         word += 1;
     }
-    for param in &params {
-        slots.push((word, param));
+    for (index, param) in params.iter().enumerate() {
+        slots.push((word, param, Some(index)));
         word += if matches!(*param, "J" | "D") { 2 } else { 1 };
     }
     let debug = lower_debug(builder, method, registers, ins, &slots, flags & 0x500 == 0)?;
+    let parameter_annotations = lower_parameter_annotations(builder, method, ins, &slots, params.len())?;
     let code = if flags & 0x500 != 0 {
         None
     } else {
@@ -1079,7 +1084,7 @@ fn lower_method(
         access_flags: flags,
         code,
         annotations,
-        parameter_annotations: empty_parameter_annotations(params.len()),
+        parameter_annotations,
     })
 }
 
@@ -1401,11 +1406,42 @@ mod tests {
             ("name", 2)
         );
         let class = parse_all(".class Lx;\n.super Ljava/lang/Object;\n.method public static f(I)V\n.registers 2\n.param p0\n.annotation runtime LMeta;\n.end annotation\n.end param\nreturn-void\n.end method\n").unwrap();
-        assert!(
-            lower(&class)
-                .unwrap_err()
-                .contains("parameter annotations on p0 have no IR home yet")
-        );
+        let program = lower(&class).unwrap();
+        assert_eq!(program.classes[0].direct_methods[0].parameter_annotations[0][0].visibility, 1);
+    }
+
+    #[test]
+    fn parameter_annotations_fill_aligned_slots() {
+        let class = parse_all(".class public abstract Lx;\n.super Ljava/lang/Object;\n.method public f(JI)V\n.registers 5\n.param p3, \"count\"\n.annotation runtime LMeta;\n    value = 0x7\n.end annotation\n.end param\n.param p0, \"this\"\n.param p1, \"wide\"\nreturn-void\n.end method\n.method public static g(ILjava/lang/String;J)V\n.registers 5\n.param p2\n.annotation build LMeta;\n    value = \"wide\"\n.end annotation\n.end param\n.param p0\n.annotation system LMeta;\n    flag = true\n.end annotation\n.end param\nreturn-void\n.end method\n.method public abstract a(I)V\n.param p1\n.annotation runtime LMeta;\n.end annotation\n.end param\n.end method\n.method public static native n(I)V\n.param p0\n.annotation build LMeta;\n.end annotation\n.end param\n.end method\n.method public constructor <init>(I)V\n.registers 3\n.param p1, \"count\"\n.annotation runtime LMeta;\n.end annotation\n.end param\nreturn-void\n.end method\n").unwrap();
+        let program = lower(&class).unwrap();
+        let class = &program.classes[0];
+        let f = &class.virtual_methods[0];
+        assert_eq!(f.parameter_annotations.len(), 2);
+        assert!(f.parameter_annotations[0].is_empty());
+        assert_eq!(f.parameter_annotations[1][0].visibility, 1);
+        assert!(matches!(f.parameter_annotations[1][0].elements[0].1, AnnotationValue::Int(7)));
+        let g = &class.direct_methods[0];
+        assert_eq!(g.parameter_annotations.iter().map(|a| a.len()).collect::<Vec<_>>(), [1, 0, 1]);
+        assert_eq!((g.parameter_annotations[0][0].visibility, g.parameter_annotations[2][0].visibility), (2, 0));
+        assert!(matches!(g.parameter_annotations[0][0].elements[0].1, AnnotationValue::Boolean(true)));
+        assert!(matches!(g.parameter_annotations[2][0].elements[0].1, AnnotationValue::String(_)));
+        let a = &class.virtual_methods[1];
+        assert_eq!((a.code.is_none(), a.parameter_annotations[0][0].visibility), (true, 1));
+        let n = &class.direct_methods[1];
+        assert_eq!((n.code.is_none(), n.parameter_annotations[0][0].visibility), (true, 0));
+        let init = &class.direct_methods[2];
+        assert_eq!(init.parameter_annotations[0][0].visibility, 1);
+        for (source, error) in [
+            (".class Lx;\n.method public f(I)V\n.registers 3\n.param p0\n.annotation runtime LMeta;\n.end annotation\n.end param\nreturn-void\n.end method\n", "Lx;: line 4: parameter annotations on p0 name the receiver, which has no parameter slot"),
+            (".class Lx;\n.method public static f(J)V\n.registers 3\n.param p1\n.annotation runtime LMeta;\n.end annotation\n.end param\nreturn-void\n.end method\n", "Lx;: line 4: .param p1 is the second half of a wide parameter"),
+            (".class Lx;\n.method public f(J)V\n.registers 4\n.param p2\nreturn-void\n.end method\n", "Lx;: line 4: .param p2 is the second half of a wide parameter"),
+            (".class Lx;\n.method public static f(I)V\n.registers 2\n.param p1\n.annotation runtime LMeta;\n.end annotation\n.end param\nreturn-void\n.end method\n", "Lx;: line 4: .param p1 is out of range (1 parameter words)"),
+            (".class public abstract Lx;\n.method public abstract f(I)V\n.param p2\n.end method\n", "Lx;: line 3: .param p2 is out of range (2 parameter words)"),
+            (".class Lx;\n.method public static native f(J)V\n.param p1\n.end method\n", "Lx;: line 3: .param p1 is the second half of a wide parameter"),
+        ] {
+            let class = parse_all(source).unwrap();
+            assert_eq!(lower(&class).unwrap_err(), error, "{source}");
+        }
     }
 
     #[test]
@@ -1679,7 +1715,7 @@ mod tests {
         for (source, error) in [
             (".class Lx;\n.method public static f()V\n.registers 1\n.local v9, \"x\":I\nnop\n.end local v9\nreturn-void\n.end method\n", "Lx;: line 4: .local v9 is out of range (1 registers)"),
             (".class Lx;\n.method public f(J)V\n.registers 3\n.local p2, \"x\":I\nnop\n.end local p2\nreturn-void\n.end method\n", "Lx;: line 4: .local p2 does not name a parameter register"),
-            (".class Lx;\n.method public static f(I)V\n.registers 2\n.param p9\nreturn-void\n.end method\n", "Lx;: line 4: .param p9 does not name a parameter register"),
+            (".class Lx;\n.method public static f(I)V\n.registers 2\n.param p9\nreturn-void\n.end method\n", "Lx;: line 4: .param p9 is out of range (1 parameter words)"),
             (".class Lx;\n.method public abstract f()V\n.line 10\n.end method\n", "Lx;: method f()V has debug info but no code to attach it to"),
             (".class Lx;\n.method public static f()V\n.registers 1\n.local v0, \"x\":J\nnop\n.end local v0\nreturn-void\n.end method\n", "Lx;: line 4: .local v0 wide type J exceeds 1 registers"),
         ] {
