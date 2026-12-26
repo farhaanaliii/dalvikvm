@@ -465,6 +465,10 @@ pub struct Field {
     pub reference: FieldId,
     pub access_flags: u32,
     pub annotations: Box<[Annotation]>,
+    /// Static initial value, same encoded-value tree as
+    /// annotation values. `None` on instance fields and on
+    /// static fields with no encoded initial value.
+    pub initial_value: Option<AnnotationValue>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -503,6 +507,11 @@ pub struct DebugInfo {
     pub locals: Box<[Local]>,
     pub prologue: Option<InsnId>,
     pub epilogue: Option<InsnId>,
+    /// Aligned with the proto parameter list when present,
+    /// empty when the frontend kept no parameter names.
+    pub parameter_names: Box<[Option<StringId>]>,
+    pub prologue_end: Option<InsnId>,
+    pub epilogue_begin: Option<InsnId>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -535,6 +544,10 @@ pub struct Method {
 /// inner box per declared parameter.
 pub fn empty_parameter_annotations(parameters: usize) -> Box<[Box<[Annotation]>]> {
     (0..parameters).map(|_| Box::default()).collect()
+    /// One slot per proto parameter, explicit empty slots.
+    pub parameter_annotations: Box<[Box<[Annotation]>]>,
+    /// Annotation element default, annotation-type methods only.
+    pub annotation_default: Option<AnnotationValue>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -785,7 +798,7 @@ impl Program {
         if let Some(source) = class.source_file {
             self.check_string(source, "source file")?;
         }
-        for field in class.static_fields.iter().chain(&class.instance_fields) {
+        for field in &class.static_fields {
             if field.reference.index() >= self.fields.len() {
                 return Err(format!("field {} out of range", field.reference.0));
             }
@@ -796,6 +809,18 @@ impl Program {
                 ));
             }
             self.validate_annotations(&field.annotations)?;
+            if let Some(value) = &field.initial_value {
+                self.validate_value(value)?;
+            }
+        }
+        for field in &class.instance_fields {
+            if field.reference.index() >= self.fields.len() {
+                return Err(format!("field {} out of range", field.reference.0));
+            }
+            self.validate_annotations(&field.annotations)?;
+            if field.initial_value.is_some() {
+                return Err("instance field has an initial value".to_string());
+            }
         }
         self.validate_annotations(&class.annotations)?;
         for method in class.direct_methods.iter().chain(&class.virtual_methods) {
@@ -915,11 +940,20 @@ impl Program {
             return Err(format!(
                 "method {} parameter annotations length {} does not match {parameters} parameters",
                 method.reference.0,
+        let parameters = self.protos[self.methods[method.reference.index()].proto.index()]
+            .parameters
+            .len();
+        if method.parameter_annotations.len() != parameters {
+            return Err(format!(
+                "parameter annotations {} slots for {parameters} parameters",
                 method.parameter_annotations.len()
             ));
         }
         for annotations in &method.parameter_annotations {
             self.validate_annotations(annotations)?;
+        }
+        if let Some(value) = &method.annotation_default {
+            self.validate_value(value)?;
         }
         let Some(code) = &method.code else {
             return Ok(());
@@ -1230,6 +1264,28 @@ impl Program {
                 ));
             }
         }
+        if !code.debug.parameter_names.is_empty()
+            && code.debug.parameter_names.len() != parameters
+        {
+            return Err(format!(
+                "parameter names {} slots for {parameters} parameters",
+                code.debug.parameter_names.len()
+            ));
+        }
+        for name in code.debug.parameter_names.iter().flatten() {
+            self.check_string(*name, "parameter name")?;
+        }
+        for marker in [code.debug.prologue_end, code.debug.epilogue_begin]
+            .into_iter()
+            .flatten()
+        {
+            if marker.index() > count {
+                return Err(format!(
+                    "debug marker {} out of range ({count} insns)",
+                    marker.0
+                ));
+            }
+        }
         Ok(())
     }
 }
@@ -1296,6 +1352,7 @@ mod tests {
                     }),
                     annotations: Box::new([]),
                     parameter_annotations: Box::new([]),
+                    annotation_default: None,
                 }]
                 .into_boxed_slice(),
                 virtual_methods: Box::new([]),

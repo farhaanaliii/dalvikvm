@@ -1085,6 +1085,8 @@ fn lower_method(
         code,
         annotations,
         parameter_annotations,
+        parameter_annotations: vec![Box::<[Annotation]>::default(); params.len()].into_boxed_slice(),
+        annotation_default: None,
     })
 }
 
@@ -1117,6 +1119,7 @@ fn lower_class(builder: &mut Builder, class: &AstClass) -> Result<Class, String>
             reference,
             access_flags: flags,
             annotations: builder.annotations(&class.field_annotations[index])?,
+            initial_value: None,
         };
         if flags & 0x8 != 0 {
             static_fields.push(field);

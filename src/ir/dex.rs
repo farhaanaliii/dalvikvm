@@ -344,6 +344,7 @@ fn emit_class(
                 Field {
                     reference: FieldId(field.field_idx),
                     access_flags: field.access_flags,
+                    initial_value: None,
                     annotations: def
                         .field_annotations
                         .get(name)
@@ -376,6 +377,14 @@ fn emit_class(
                         Some(list) => list.iter().map(|inner| annotations(inner, dex, builder).into_boxed_slice()).collect(),
                         None => empty_parameter_annotations(dex.protos[dex.methods[method.method_idx as usize].proto_idx as usize].parameters.len()),
                     },
+                    parameter_annotations: vec![
+                        Box::<[Annotation]>::default();
+                        dex.protos[dex.methods[method.method_idx as usize].proto_idx as usize]
+                            .parameters
+                            .len()
+                    ]
+                    .into_boxed_slice(),
+                    annotation_default: None,
                 })
             })
             .collect()
@@ -914,6 +923,9 @@ fn emit_debug(builder: &mut Builder, code_builder: &CodeBuilder) -> DebugInfo {
             locals: locals.into_boxed_slice(),
             prologue,
             epilogue,
+            parameter_names: Box::new([]),
+            prologue_end: None,
+            epilogue_begin: None,
         })
     })();
     parsed.unwrap_or_default()
