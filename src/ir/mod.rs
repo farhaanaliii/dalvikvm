@@ -525,6 +525,16 @@ pub struct Method {
     pub access_flags: u32,
     pub code: Option<Code>,
     pub annotations: Box<[Annotation]>,
+    /// One entry per declared parameter in proto order. The
+    /// receiver has no entry; an unannotated parameter is an
+    /// empty inner box, never a shorter outer box.
+    pub parameter_annotations: Box<[Box<[Annotation]>]>,
+}
+
+/// The aligned empty form every frontend starts from: one empty
+/// inner box per declared parameter.
+pub fn empty_parameter_annotations(parameters: usize) -> Box<[Box<[Annotation]>]> {
+    (0..parameters).map(|_| Box::default()).collect()
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -899,6 +909,18 @@ impl Program {
             ));
         }
         self.validate_annotations(&method.annotations)?;
+        let proto = self.methods[method.reference.index()].proto;
+        let parameters = self.protos[proto.index()].parameters.len();
+        if method.parameter_annotations.len() != parameters {
+            return Err(format!(
+                "method {} parameter annotations length {} does not match {parameters} parameters",
+                method.reference.0,
+                method.parameter_annotations.len()
+            ));
+        }
+        for annotations in &method.parameter_annotations {
+            self.validate_annotations(annotations)?;
+        }
         let Some(code) = &method.code else {
             return Ok(());
         };
@@ -1273,6 +1295,7 @@ mod tests {
                         debug: DebugInfo::default(),
                     }),
                     annotations: Box::new([]),
+                    parameter_annotations: Box::new([]),
                 }]
                 .into_boxed_slice(),
                 virtual_methods: Box::new([]),
@@ -1570,6 +1593,48 @@ mod tests {
         ]
         .into_boxed_slice();
         distinct_sites.validate().unwrap();
+    }
+
+    #[test]
+    fn parameter_annotations_are_proto_aligned() {
+        let aligned = |program: &mut Program| {
+            program.protos[0].parameters = vec![TypeId(0), TypeId(0)].into_boxed_slice();
+            program.classes[0].direct_methods[0].parameter_annotations = empty_parameter_annotations(2);
+        };
+        let mut valid = program(1);
+        aligned(&mut valid);
+        assert_eq!(valid.classes[0].direct_methods[0].parameter_annotations.len(), 2);
+        assert!(valid.classes[0].direct_methods[0].parameter_annotations.iter().all(|inner| inner.is_empty()));
+        valid.validate().unwrap();
+        for (flags, name) in [(0x8, "main"), (0, "<init>"), (0x400, "main"), (0x100, "main"), (0x1000, "main")] {
+            let mut program = program(1);
+            aligned(&mut program);
+            program.strings[1] = Arc::from(name);
+            let method = &mut program.classes[0].direct_methods[0];
+            method.access_flags = flags;
+            if flags & 0x500 != 0 {
+                method.code = None;
+            }
+            program.validate().unwrap();
+        }
+        for length in [1, 3] {
+            let mut program = program(1);
+            aligned(&mut program);
+            program.classes[0].direct_methods[0].parameter_annotations = empty_parameter_annotations(length);
+            assert_eq!(
+                program.validate().unwrap_err(),
+                format!("method 0 parameter annotations length {length} does not match 2 parameters")
+            );
+        }
+        let mut bad = program(1);
+        aligned(&mut bad);
+        bad.classes[0].direct_methods[0].parameter_annotations[1] = vec![Annotation {
+            visibility: 1,
+            ty: TypeId(99),
+            elements: Box::new([]),
+        }]
+        .into_boxed_slice();
+        assert_eq!(bad.validate().unwrap_err(), "annotation type 99 out of range");
     }
 
     #[test]

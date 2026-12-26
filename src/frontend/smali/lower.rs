@@ -1079,6 +1079,7 @@ fn lower_method(
         access_flags: flags,
         code,
         annotations,
+        parameter_annotations: empty_parameter_annotations(params.len()),
     })
 }
 

@@ -372,6 +372,11 @@ fn emit_class(
                         .map(|list| annotations(list, dex, builder))
                         .unwrap_or_default()
                         .into_boxed_slice(),
+                    parameter_annotations: empty_parameter_annotations(
+                        dex.protos[dex.methods[method.method_idx as usize].proto_idx as usize]
+                            .parameters
+                            .len(),
+                    ),
                 })
             })
             .collect()
