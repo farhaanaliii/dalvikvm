@@ -1610,6 +1610,19 @@ fn parse_annotation_item(
     if visibility > 2 {
         return Err(format!("DEX annotation visibility {} invalid, expected 0 build, 1 runtime, or 2 system", visibility));
     }
+    parse_encoded_annotation(&mut reader, strings, types, fields, 0, visibility, materialized, budget)
+}
+
+fn parse_encoded_annotation(
+    reader: &mut BinaryReader,
+    strings: &[String],
+    types: &[u32],
+    fields: &[FieldId],
+    depth: usize,
+    visibility: u8,
+    materialized: &AtomicUsize,
+    budget: usize,
+) -> Result<EncodedAnnotation, String> {
     let type_idx = reader.read_uleb128()? as usize;
     let type_name = if type_idx < types.len() {
         let str_idx = types[type_idx] as usize;
@@ -1627,15 +1640,11 @@ fn parse_annotation_item(
         let name_idx = reader.read_uleb128()? as usize;
         let elem_name = strings.get(name_idx).cloned().unwrap_or_default();
         charge_amplification(materialized, elem_name.len(), budget, "annotation elements")?;
-        let value = parse_encoded_value(&mut reader, strings, types, fields, 0, materialized, budget)?;
+        let value = parse_encoded_value(reader, strings, types, fields, depth, materialized, budget)?;
         elements.insert(elem_name, value);
     }
 
-    Ok(EncodedAnnotation {
-        visibility,
-        type_name,
-        elements,
-    })
+    Ok(EncodedAnnotation { visibility, type_name, elements })
 }
 
 fn parse_encoded_value(
@@ -1818,34 +1827,9 @@ fn parse_encoded_value(
             Ok(AnnotationValue::Array(arr))
         }
 
-        0x1d => {
-            let type_idx = reader.read_uleb128()? as usize;
-            let type_name = if type_idx < types.len() {
-                let str_idx = types[type_idx] as usize;
-                strings.get(str_idx).cloned().unwrap_or_default()
-            } else {
-                String::new()
-            };
-
-            charge_amplification(materialized, type_name.len(), budget, "annotations")?;
-            let num_elements = reader.read_uleb128()? as usize;
-            check_count(num_elements, reader.remaining(), 2, "annotation elements")?;
-            charge_amplification(materialized, num_elements * 64, budget, "annotation elements")?;
-            let mut elements = HashMap::new();
-            for _ in 0..num_elements {
-                let name_idx = reader.read_uleb128()? as usize;
-                let elem_name = strings.get(name_idx).cloned().unwrap_or_default();
-                charge_amplification(materialized, elem_name.len(), budget, "annotation elements")?;
-                let value = parse_encoded_value(reader, strings, types, fields, depth + 1, materialized, budget)?;
-                elements.insert(elem_name, value);
-            }
-
-            Ok(AnnotationValue::Annotation(EncodedAnnotation {
-                visibility: 0,
-                type_name,
-                elements,
-            }))
-        }
+        0x1d => Ok(AnnotationValue::Annotation(parse_encoded_annotation(
+            reader, strings, types, fields, depth + 1, 0, materialized, budget,
+        )?)),
 
         0x1e => Ok(AnnotationValue::Null),
         0x1f => Ok(AnnotationValue::Boolean(val_arg != 0)),
