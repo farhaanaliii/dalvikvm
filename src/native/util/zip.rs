@@ -426,7 +426,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             // central reader instead of materialising in RAM.
             static SPOOL_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             let spool = std::env::temp_dir().join(format!("dalvikvm-zipinput-{}-{}", std::process::id(), SPOOL_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
-            let spool_result = (|| -> Result<crate::vm::ZipDir, String> {
+            let spool_result = (|| -> Result<(crate::vm::ZipDir, Option<Arc<std::fs::File>>, u64), String> {
                 use std::io::Write;
                 let mut file = std::fs::File::create(&spool).map_err(|e| format!("java.io.IOException: {}", e))?;
                 let mut chunk = [0u8; crate::vm::ZIP_ENTRY_BUFFER_BYTES];
@@ -438,21 +438,23 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                     file.write_all(&chunk[..n]).map_err(|e| format!("java.io.IOException: {}", e))?;
                 }
                 drop(file);
-                if std::fs::metadata(&spool).map(|m| m.len()).unwrap_or(0) == 0 {
-                    return Ok(crate::vm::ZipDir::default());
+                let len = std::fs::metadata(&spool).map(|m| m.len()).unwrap_or(0);
+                if len == 0 {
+                    return Ok((crate::vm::ZipDir::default(), None, 0));
                 }
                 let mut file = std::fs::File::open(&spool).map_err(|e| format!("java.io.IOException: {}", e))?;
-                crate::vm::parse_zip_dir_file(&mut file).ok_or_else(|| "java.util.zip.ZipException: invalid zip stream".to_string())
+                let dir = crate::vm::parse_zip_dir_file(&mut file).ok_or_else(|| "java.util.zip.ZipException: invalid zip stream".to_string())?;
+                Ok((dir, Some(Arc::new(file)), len))
             })();
-            let dir = match spool_result {
-                Ok(dir) => dir,
+            let (dir, file, len) = match spool_result {
+                Ok(parsed) => parsed,
                 Err(e) => {
                     let _ = std::fs::remove_file(&spool);
                     return Some(Err(e));
                 }
             };
 
-            let state = crate::vm::ZipInputState { spool, dir, index: 0, current: None, budget: crate::vm::ZipBudget::streaming() };
+            let state = crate::vm::ZipInputState { spool, file, len, dir, index: 0, current: None, budget: crate::vm::ZipBudget::streaming() };
             let state_id = ctx.vm.heap.alloc(DalvikObject::Native(NativeResource::ZipInput(Arc::new(Mutex::new(state)))));
             set_field(ctx.vm, this_id, "zipInput", state_id);
             set_field(ctx.vm, this_id, crate::vm::FIELD_IN, in_id);
@@ -483,7 +485,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 };
                 let meta = state.dir.get(&name).unwrap().clone();
                 state.index += 1;
-                let reader = match crate::vm::ZipEntryReader::open(&state.spool.to_string_lossy(), &name, &meta, state.budget.clone()) {
+                let reader = match crate::vm::ZipEntryReader::open_shared(state.file.clone().unwrap(), state.len, &name, &meta, state.budget.clone()) {
                     Ok(reader) => reader,
                     Err(e) => return Some(Err(format!("java.util.zip.ZipException: {}", e))),
                 };

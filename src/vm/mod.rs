@@ -3102,7 +3102,7 @@ pub struct Vm {
     pub(crate) key_override_cache: InternalMap<String, (bool, bool)>,
     pub(crate) key_override_by_id: Vec<Option<(bool, bool, u8)>>,
     pub(crate) dex_receiver_cache: std::cell::RefCell<InternalMap<(&'static str, &'static str), bool>>,
-    pub(crate) zip_dirs: InternalMap<String, Option<Arc<ZipDir>>>,
+    pub(crate) zip_dirs: InternalMap<String, Option<ZipArchiveCache>>,
     pub(crate) zip_entry_cache: InternalMap<String, Arc<Vec<u8>>>,
     pub(crate) zip_entry_cache_bytes: usize,
     pub profiling: bool,
@@ -4785,17 +4785,29 @@ crate::interp::invoke_instance_method(self, a, METHOD_COMPARE_TO, &[b]).map(|v| 
         }
     }
 
-    pub fn get_zip_dir(&mut self, path: &str) -> Option<Arc<ZipDir>> {
-        if let Some(dir) = self.zip_dirs.get(path) {
-            return dir.clone();
+    pub fn get_zip_archive_cache(&mut self, path: &str) -> Option<ZipArchiveCache> {
+        if let Some(cached) = self.zip_dirs.get(path) {
+            return cached.clone();
         }
 
-        let parsed = std::fs::File::open(path).ok().and_then(|mut file| parse_zip_dir_file(&mut file)).map(Arc::new);
+        let parsed = std::fs::File::open(path).ok().and_then(|mut file| {
+            let len = file.metadata().ok()?.len();
+            let dir = parse_zip_dir_file(&mut file)?;
+            Some(ZipArchiveCache {
+                dir: Arc::new(dir),
+                file: Arc::new(file),
+                len,
+            })
+        });
         if self.zip_dirs.len() >= MAX_ZIP_CACHE_ENTRIES * 2 {
             self.zip_dirs.clear();
         }
         self.zip_dirs.insert(path.to_string(), parsed.clone());
         parsed
+    }
+
+    pub fn get_zip_dir(&mut self, path: &str) -> Option<Arc<ZipDir>> {
+        self.get_zip_archive_cache(path).map(|cache| cache.dir)
     }
 
     pub fn zip_dir_cache_len(&self) -> usize {
@@ -4821,13 +4833,13 @@ crate::interp::invoke_instance_method(self, a, METHOD_COMPARE_TO, &[b]).map(|v| 
     // Streaming entry read through the central reader: bounded
     // buffer, actual-bytes budget, no materialised-size refusal.
     pub fn open_zip_entry_stream(&mut self, path: &str, name: &str) -> std::io::Result<Option<ZipEntryReader>> {
-        let Some(dir) = self.get_zip_dir(path) else {
+        let Some(cache) = self.get_zip_archive_cache(path) else {
             return Ok(None);
         };
-        let Some(meta) = dir.entries.get(name).cloned() else {
+        let Some(meta) = cache.dir.entries.get(name).cloned() else {
             return Ok(None);
         };
-        ZipEntryReader::open(path, name, &meta, ZipBudget::streaming()).map(Some)
+        ZipEntryReader::open_shared(cache.file, cache.len, name, &meta, ZipBudget::streaming()).map(Some)
     }
 
     // Materialising entry read for callers that need the whole
@@ -4842,12 +4854,12 @@ crate::interp::invoke_instance_method(self, a, METHOD_COMPARE_TO, &[b]).map(|v| 
             return Some(bytes.as_ref().clone());
         }
 
-        let out = if let Some(dir) = self.get_zip_dir(path) {
-            let meta = dir.entries.get(name)?.clone();
+        let out = if let Some(cache) = self.get_zip_archive_cache(path) {
+            let meta = cache.dir.entries.get(name)?.clone();
             if meta.size > MAX_ZIP_ENTRY_BYTES {
                 return None;
             }
-            let mut reader = ZipEntryReader::open(path, name, &meta, ZipBudget::new(MAX_ZIP_ENTRY_BYTES)).ok()?;
+            let mut reader = ZipEntryReader::open_shared(cache.file, cache.len, name, &meta, ZipBudget::new(MAX_ZIP_ENTRY_BYTES)).ok()?;
             reader.read_to_end_capped().ok()?
         } else {
             let mut archive = self.open_zip_archive(path)?;

@@ -1,5 +1,6 @@
 use super::*;
 use std::io::{Read, Seek, SeekFrom};
+use std::os::unix::fs::FileExt;
 use std::sync::Mutex;
 
 pub const MAX_ZIP_ENTRIES: usize = 1_000_000;
@@ -100,9 +101,38 @@ fn zip_error(message: String) -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::InvalidData, message)
 }
 
+// One open archive handle shared by every entry reader in a
+// session. Entries read with pread at their own offsets, so
+// opening an entry costs no open, stat, seek, or close syscall;
+// the directory cache owns the handle and its length.
+#[derive(Clone)]
+pub struct ZipArchiveCache {
+    pub dir: Arc<ZipDir>,
+    pub file: Arc<std::fs::File>,
+    pub len: u64,
+}
+
+struct EntryFile {
+    file: Arc<std::fs::File>,
+    pos: u64,
+    end: u64,
+}
+
+impl Read for EntryFile {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let want = buf.len().min((self.end - self.pos) as usize);
+        if want == 0 {
+            return Ok(0);
+        }
+        let n = self.file.read_at(&mut buf[..want], self.pos)?;
+        self.pos += n as u64;
+        Ok(n)
+    }
+}
+
 enum ZipEntryInner {
-    Stored(std::io::Take<std::fs::File>),
-    Deflate(Box<flate2::read::DeflateDecoder<std::io::Take<std::fs::File>>>),
+    Stored(EntryFile),
+    Deflate(Box<flate2::read::DeflateDecoder<EntryFile>>),
 }
 
 impl ZipEntryInner {
@@ -114,7 +144,7 @@ impl ZipEntryInner {
     }
     fn compressed_consumed(&self, comp_size: u64) -> u64 {
         match self {
-            ZipEntryInner::Stored(inner) => comp_size - inner.limit(),
+            ZipEntryInner::Stored(inner) => comp_size - (inner.end - inner.pos),
             ZipEntryInner::Deflate(inner) => inner.total_in(),
         }
     }
@@ -160,7 +190,18 @@ impl ZipEntryReader {
     }
 
     pub fn open_file(
-        mut file: std::fs::File,
+        file: std::fs::File,
+        name: &str,
+        meta: &ZipEntryMeta,
+        budget: SharedZipBudget,
+    ) -> std::io::Result<Self> {
+        let len = file.metadata()?.len();
+        Self::open_shared(Arc::new(file), len, name, meta, budget)
+    }
+
+    pub fn open_shared(
+        file: Arc<std::fs::File>,
+        file_len: u64,
         name: &str,
         meta: &ZipEntryMeta,
         budget: SharedZipBudget,
@@ -177,10 +218,20 @@ impl ZipEntryReader {
             ));
         }
 
-        let file_len = file.metadata()?.len();
-        file.seek(SeekFrom::Start(meta.local_offset))?;
-        let mut header = [0u8; 30];
-        file.read_exact(&mut header)?;
+        // Header and name in one pread: the directory name length
+        // is the local length in every consistent archive, and a
+        // mismatch falls back to reading the local name as declared.
+        let mut head_buf = [0u8; 286];
+        let mut long_head = Vec::new();
+        let head_len = 30 + name.len();
+        let head: &mut [u8] = if head_len <= head_buf.len() {
+            &mut head_buf[..head_len]
+        } else {
+            long_head.resize(head_len, 0);
+            &mut long_head
+        };
+        file.read_exact_at(head, meta.local_offset)?;
+        let header: [u8; 30] = head[..30].try_into().unwrap();
         if header[0..4] != [0x50, 0x4b, 0x03, 0x04] {
             return Err(zip_error("bad zip local header".to_string()));
         }
@@ -191,9 +242,17 @@ impl ZipEntryReader {
         let method = u16::from_le_bytes([header[8], header[9]]);
         let name_len = u16::from_le_bytes([header[26], header[27]]) as usize;
         let extra_len = u16::from_le_bytes([header[28], header[29]]) as usize;
-        let mut local_name = vec![0u8; name_len];
-        file.read_exact(&mut local_name)?;
-        if method != meta.method || String::from_utf8_lossy(&local_name) != name {
+        let mut long_name = Vec::new();
+        let local_name: &[u8] = if name_len == name.len() {
+            &head[30..]
+        } else {
+            long_name.resize(name_len, 0);
+            file.read_exact_at(&mut long_name, meta.local_offset + 30)?;
+            &long_name
+        };
+        if method != meta.method
+            || (local_name != name.as_bytes() && String::from_utf8_lossy(local_name) != name)
+        {
             return Err(zip_error(
                 "zip local header differs from central directory".to_string(),
             ));
@@ -220,14 +279,21 @@ impl ZipEntryReader {
         {
             return Err(zip_error("zip entry extends past archive".to_string()));
         }
-        file.seek(SeekFrom::Start(data_start))?;
-        let take = file.take(meta.comp_size);
+        let entry_file = EntryFile {
+            file,
+            pos: data_start,
+            end: data_start + meta.comp_size,
+        };
         let inner = if meta.method == 0 {
-            ZipEntryInner::Stored(take)
+            ZipEntryInner::Stored(entry_file)
         } else {
-            ZipEntryInner::Deflate(Box::new(flate2::read::DeflateDecoder::new(take)))
+            ZipEntryInner::Deflate(Box::new(flate2::read::DeflateDecoder::new_with_buf(
+                entry_file,
+                vec![0u8; meta.comp_size.clamp(1, 8192) as usize],
+            )))
         };
 
+        let buffer = vec![0u8; meta.size.min(ZIP_ENTRY_BUFFER_BYTES as u64).max(1) as usize];
         Ok(ZipEntryReader {
             inner,
             method: meta.method,
@@ -237,7 +303,7 @@ impl ZipEntryReader {
             actual: 0,
             hasher: crc32fast::Hasher::new(),
             budget,
-            buffer: vec![0u8; meta.size.min(ZIP_ENTRY_BUFFER_BYTES as u64).max(1) as usize],
+            buffer,
             buf_pos: 0,
             buf_len: 0,
             verified: false,
@@ -260,21 +326,27 @@ impl ZipEntryReader {
         self.budget.clone()
     }
 
-    fn fill(&mut self) -> std::io::Result<()> {
-        // One byte past the declared size is enough to prove the
-        // decoder overproduces; never decode unbounded output.
-        let want =
-            (self.size.saturating_sub(self.actual) + 1).min(self.buffer.len() as u64) as usize;
-        let n = self.inner.read(&mut self.buffer[..want])?;
-        if n == 0 {
-            self.verify()?;
-            self.buf_pos = 0;
-            self.buf_len = 0;
-            return Ok(());
-        }
+    // Decoder state and the entry buffer are the large allocations
+    // behind a stream; guest stream objects can outlive their reads
+    // in the heap, so release both at EOF and on close instead of
+    // holding one decoder per entry ever opened.
+    pub fn release(&mut self) {
+        let file = match &self.inner {
+            ZipEntryInner::Stored(inner) => inner.file.clone(),
+            ZipEntryInner::Deflate(inner) => inner.get_ref().file.clone(),
+        };
+        self.inner = ZipEntryInner::Stored(EntryFile {
+            file,
+            pos: 0,
+            end: 0,
+        });
+        self.buffer = Vec::new();
+        self.buf_pos = 0;
+        self.buf_len = 0;
+    }
 
+    fn account(&mut self, n: usize) -> std::io::Result<()> {
         self.actual += n as u64;
-        self.hasher.update(&self.buffer[..n]);
         if self.actual > self.size {
             return Err(zip_error(
                 "zip entry expands past its declared size".to_string(),
@@ -288,6 +360,23 @@ impl ZipEntryReader {
                 "zip entry expansion ratio is impossible for deflate data".to_string(),
             ));
         }
+        Ok(())
+    }
+
+    fn fill(&mut self) -> std::io::Result<()> {
+        // One byte past the declared size is enough to prove the
+        // decoder overproduces; never decode unbounded output.
+        let want =
+            (self.size.saturating_sub(self.actual) + 1).min(self.buffer.len() as u64) as usize;
+        let n = self.inner.read(&mut self.buffer[..want])?;
+        if n == 0 {
+            self.verify()?;
+            self.release();
+            return Ok(());
+        }
+
+        self.hasher.update(&self.buffer[..n]);
+        self.account(n)?;
         self.buf_pos = 0;
         self.buf_len = n;
         Ok(())
@@ -318,10 +407,19 @@ impl ZipEntryReader {
             return Ok(0);
         }
         if self.buf_pos >= self.buf_len {
-            self.fill()?;
-            if self.buf_len == 0 {
+            // Decode straight into the caller buffer; the entry
+            // buffer only serves skip and materialising reads.
+            let want = (self.size.saturating_sub(self.actual) + 1).min(out.len() as u64) as usize;
+            let n = self.inner.read(&mut out[..want])?;
+            if n == 0 {
+                self.verify()?;
+                self.release();
                 return Ok(0);
             }
+            self.hasher.update(&out[..n]);
+            self.account(n)?;
+            self.budget.lock().unwrap().charge(n as u64)?;
+            return Ok(n);
         }
         let n = out.len().min(self.buf_len - self.buf_pos);
         self.budget.lock().unwrap().charge(n as u64)?;
@@ -376,6 +474,8 @@ impl ZipEntryReader {
 // actual-bytes budget. The spool is removed on drop.
 pub struct ZipInputState {
     pub spool: std::path::PathBuf,
+    pub file: Option<Arc<std::fs::File>>,
+    pub len: u64,
     pub dir: ZipDir,
     pub index: usize,
     pub current: Option<ZipEntryReader>,
@@ -496,10 +596,13 @@ pub fn parse_zip_dir_file(file: &mut std::fs::File) -> Option<ZipDir> {
 
     let mut dir = ZipDir::default();
     file.seek(SeekFrom::Start(cd_offset)).ok()?;
+    let mut reader = std::io::BufReader::with_capacity(ZIP_ENTRY_BUFFER_BYTES, &mut *file);
     let mut consumed = 0u64;
+    let mut rest = Vec::new();
+    let mut last_dos = (0u16, 0u16, -1i64);
     for _ in 0..total {
         let mut fixed = [0u8; 46];
-        file.read_exact(&mut fixed).ok()?;
+        reader.read_exact(&mut fixed).ok()?;
         if fixed[0..4] != [0x50, 0x4b, 0x01, 0x02] {
             return None;
         }
@@ -508,7 +611,11 @@ pub fn parse_zip_dir_file(file: &mut std::fs::File) -> Option<ZipDir> {
             return None;
         }
         let method = rd16(&fixed, 10);
-        let mod_time_ms = dos_datetime_to_epoch_ms(rd16(&fixed, 14), rd16(&fixed, 12));
+        let dos = (rd16(&fixed, 14), rd16(&fixed, 12));
+        if dos != (last_dos.0, last_dos.1) {
+            last_dos = (dos.0, dos.1, dos_datetime_to_epoch_ms(dos.0, dos.1));
+        }
+        let mod_time_ms = last_dos.2;
         let crc = rd32(&fixed, 16);
         let mut comp_size = rd32(&fixed, 20) as u64;
         let mut size = rd32(&fixed, 24) as u64;
@@ -517,8 +624,8 @@ pub fn parse_zip_dir_file(file: &mut std::fs::File) -> Option<ZipDir> {
         let comment_len = rd16(&fixed, 32) as usize;
         let mut local_offset = rd32(&fixed, 42) as u64;
 
-        let mut rest = vec![0u8; name_len + extra_len + comment_len];
-        file.read_exact(&mut rest).ok()?;
+        rest.resize(name_len + extra_len + comment_len, 0);
+        reader.read_exact(&mut rest).ok()?;
         consumed += 46 + rest.len() as u64;
         if consumed > cd_size {
             return None;
