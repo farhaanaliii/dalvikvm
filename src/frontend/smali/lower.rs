@@ -443,6 +443,7 @@ impl Lower<'_> {
         let mut range = false;
         let mut range_from: Option<u16> = None;
         let mut span = None;
+        let flush_span = |regs: &mut Vec<u16>, span: &mut Option<(u16, u16)>| if let Some((start, end)) = span.take() { regs.extend(start..=end); };
         if !inner.is_empty() {
             for part in inner
                 .split(|c: char| c == ',' || c.is_whitespace())
@@ -450,9 +451,7 @@ impl Lower<'_> {
             {
                 if part == ".." {
                     range = true;
-                    if let Some((start, end)) = span.take() {
-                        regs.extend(start..=end);
-                    }
+                    flush_span(&mut regs, &mut span);
                     range_from = regs.pop();
                     if range_from.is_none() {
                         return Err(format!("bad register list '{joined}'"));
@@ -465,9 +464,7 @@ impl Lower<'_> {
                     if regs.is_empty() && span.is_none() && range_from.is_none() {
                         span = Some((first, last));
                     } else {
-                        if let Some((start, end)) = span.take() {
-                            regs.extend(start..=end);
-                        }
+                        flush_span(&mut regs, &mut span);
                         regs.extend(first..=last);
                     }
                 } else if let Some(first) = range_from.take() {
@@ -475,15 +472,11 @@ impl Lower<'_> {
                     if regs.is_empty() && span.is_none() {
                         span = Some((first, last));
                     } else {
-                        if let Some((start, end)) = span.take() {
-                            regs.extend(start..=end);
-                        }
+                        flush_span(&mut regs, &mut span);
                         regs.extend(first..=last);
                     }
                 } else {
-                    if let Some((start, end)) = span.take() {
-                        regs.extend(start..=end);
-                    }
+                    flush_span(&mut regs, &mut span);
                     regs.push(self.reg(part)?);
                 }
             }
@@ -1048,10 +1041,7 @@ fn lower_method(
         ));
     }
     let annotations = builder.annotations(&method.annotations)?;
-    let annotation_default = match annotation_default {
-        Some(value) => Some(builder.ast_value(value)?),
-        None => None,
-    };
+    let annotation_default = annotation_default.map(|value| builder.ast_value(value)).transpose()?;
     let mut tries = Vec::new();
     for item in &method.tries {
         let mut handlers = Vec::new();
@@ -1178,6 +1168,7 @@ fn lower_method(
             .map(Vec::into_boxed_slice)
             .collect::<Vec<_>>()
             .into_boxed_slice(),
+        parameter_annotations: parameter_annotations.into_iter().map(Vec::into_boxed_slice).collect(),
         annotation_default,
     })
 }
@@ -1213,10 +1204,7 @@ fn lower_class(builder: &mut Builder, class: &AstClass) -> Result<Class, String>
             };
         let flags = access_flags(access)?;
         let reference = builder.field(&format!("{}->{signature}", class.name))?;
-        let initial_value = match &class.field_initial_values[index] {
-            Some(value) => Some(builder.ast_value(value)?),
-            None => None,
-        };
+        let initial_value = class.field_initial_values[index].as_ref().map(|value| builder.ast_value(value)).transpose()?;
         let field = Field {
             reference,
             access_flags: flags,
@@ -1231,24 +1219,11 @@ fn lower_class(builder: &mut Builder, class: &AstClass) -> Result<Class, String>
     }
     let mut direct_methods = Vec::new();
     let mut virtual_methods = Vec::new();
-    let defaults: HashMap<&str, &AstValue> = class
-        .annotations
-        .iter()
+    let defaults: HashMap<&str, &AstValue> = class.annotations.iter()
         .find(|annotation| annotation.ty == "Ldalvik/annotation/AnnotationDefault;")
-        .and_then(|annotation| {
-            annotation
-                .elements
-                .iter()
-                .find(|(name, _)| name == "value")
-        })
+        .and_then(|annotation| annotation.elements.iter().find(|(name, _)| name == "value"))
         .and_then(|(_, value)| match value {
-            AstValue::Annotation(defaults) => Some(
-                defaults
-                    .elements
-                    .iter()
-                    .map(|(name, value)| (name.as_str(), value))
-                    .collect(),
-            ),
+            AstValue::Annotation(defaults) => Some(defaults.elements.iter().map(|(name, value)| (name.as_str(), value)).collect()),
             _ => None,
         })
         .unwrap_or_default();
