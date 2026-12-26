@@ -1353,7 +1353,6 @@ fn lower_class(builder: &mut Builder, class: &AstClass) -> Result<Class, String>
             _ => None,
         })
         .unwrap_or_default();
-    let mut seen_methods = HashSet::new();
     for method in &class.methods {
         let name = &method.signature[..method.signature.find('(').unwrap()];
         let lowered = lower_method(
