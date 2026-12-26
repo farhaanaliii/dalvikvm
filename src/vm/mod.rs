@@ -3103,6 +3103,8 @@ pub struct Vm {
     pub(crate) key_override_by_id: Vec<Option<(bool, bool, u8)>>,
     pub(crate) dex_receiver_cache: std::cell::RefCell<InternalMap<(&'static str, &'static str), bool>>,
     pub(crate) zip_dirs: InternalMap<String, Option<Arc<ZipDir>>>,
+    pub(crate) zip_entry_cache: InternalMap<String, Arc<Vec<u8>>>,
+    pub(crate) zip_entry_cache_bytes: usize,
     pub profiling: bool,
     pub report_unimplemented: bool,
     pub(crate) profiler: VmProfiler,
@@ -4831,25 +4833,44 @@ crate::interp::invoke_instance_method(self, a, METHOD_COMPARE_TO, &[b]).map(|v| 
     // Materialising entry read for callers that need the whole
     // entry in RAM. The cap charges actual bytes as they expand.
     pub fn read_zip_entry(&mut self, path: &str, name: &str) -> Option<Vec<u8>> {
-        if let Some(dir) = self.get_zip_dir(path) {
+        // Small materialised entries are cached under the same byte
+        // cap the whole-archive cache had, so repeated resource
+        // reads do not reopen the archive per entry. Streaming
+        // reads bypass this cache entirely.
+        let cache_key = format!("{path}\0{name}");
+        if let Some(bytes) = self.zip_entry_cache.get(&cache_key) {
+            return Some(bytes.as_ref().clone());
+        }
+
+        let out = if let Some(dir) = self.get_zip_dir(path) {
             let meta = dir.entries.get(name)?.clone();
             if meta.size > MAX_ZIP_ENTRY_BYTES {
                 return None;
             }
             let mut reader = ZipEntryReader::open(path, name, &meta, ZipBudget::new(MAX_ZIP_ENTRY_BYTES)).ok()?;
-            return reader.read_to_end_capped().ok();
-        }
+            reader.read_to_end_capped().ok()?
+        } else {
+            let mut archive = self.open_zip_archive(path)?;
+            let mut entry = archive.by_name(name).ok()?;
+            if entry.size() > MAX_ZIP_ENTRY_BYTES {
+                return None;
+            }
+            use std::io::Read;
+            let mut out = Vec::new();
+            entry.by_ref().take(MAX_ZIP_ENTRY_BYTES + 1).read_to_end(&mut out).ok()?;
+            if out.len() as u64 > MAX_ZIP_ENTRY_BYTES {
+                return None;
+            }
+            out
+        };
 
-        let mut archive = self.open_zip_archive(path)?;
-        let mut entry = archive.by_name(name).ok()?;
-        if entry.size() > MAX_ZIP_ENTRY_BYTES {
-            return None;
-        }
-        use std::io::Read;
-        let mut out = Vec::new();
-        entry.by_ref().take(MAX_ZIP_ENTRY_BYTES + 1).read_to_end(&mut out).ok()?;
-        if out.len() as u64 > MAX_ZIP_ENTRY_BYTES {
-            return None;
+        if out.len() <= 1024 * 1024 {
+            if self.zip_entry_cache.len() >= 1024 || self.zip_entry_cache_bytes + out.len() > MAX_ZIP_CACHE_BYTES {
+                self.zip_entry_cache.clear();
+                self.zip_entry_cache_bytes = 0;
+            }
+            self.zip_entry_cache_bytes += out.len();
+            self.zip_entry_cache.insert(cache_key, Arc::new(out.clone()));
         }
         Some(out)
     }
