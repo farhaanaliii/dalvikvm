@@ -22,6 +22,32 @@ pub struct Try {
     pub line: u32,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PayloadKind {
+    PackedSwitch { first_key: i32, targets: Vec<usize> },
+    SparseSwitch { keys: Vec<i32>, targets: Vec<usize> },
+    FillArray { element_width: u8, data: Vec<u8> },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Payload {
+    pub label: String,
+    pub kind: PayloadKind,
+    pub line: u32,
+}
+
+enum PendingKind {
+    Packed { first_key: i32, targets: Vec<(String, u32)> },
+    Sparse { entries: Vec<(i32, String, u32)> },
+    Array { element_width: u8, data: Vec<u8> },
+}
+
+struct PendingPayload {
+    label: String,
+    kind: PendingKind,
+    line: u32,
+}
+
 struct PendingHandler {
     catch: Option<String>,
     start: String,
@@ -75,6 +101,7 @@ pub struct Method {
     pub labels: Vec<(String, usize)>,
     pub insns: Vec<Insn>,
     pub tries: Vec<Try>,
+    pub payloads: Vec<Payload>,
     pub annotations: Vec<Annotation>,
 }
 
@@ -292,12 +319,97 @@ fn annotation_assign(builder: &mut AnnotationBuilder, name: String, parts: Vec<S
     Ok(None)
 }
 
+fn payload_int(text: &str) -> Option<i128> { annotation_int(text) }
+
+fn payload_start(head: &str, tokens: &[Token], line: u32, method: &Method) -> Result<PendingPayload, ParseError> {
+    let label = method.labels.last().filter(|(_, index)| *index == method.insns.len()).map(|(name, _)| name.clone()).ok_or_else(|| err(line, &format!("payload {head} needs a preceding :label at the payload")))?;
+    if method.payloads.iter().any(|payload| payload.label == label) { return Err(err(line, &format!("duplicate payload label ':{label}'"))); }
+    let parts = texts(&tokens[1..]);
+    let kind = match head {
+        ".packed-switch" => {
+            let [first] = parts.as_slice() else { return Err(err(line, &format!("malformed .packed-switch header, expected .packed-switch <first-key>, got '{}'", parts.join(" ")))); };
+            let first_key = payload_int(first).and_then(|value| i32::try_from(value).ok()).ok_or_else(|| err(line, &format!("malformed .packed-switch first key '{first}'")))?;
+            PendingKind::Packed { first_key, targets: Vec::new() }
+        }
+        ".sparse-switch" => {
+            if !parts.is_empty() { return Err(err(line, &format!("malformed .sparse-switch header, expected no arguments, got '{}'", parts.join(" ")))); }
+            PendingKind::Sparse { entries: Vec::new() }
+        }
+        _ => {
+            let [width] = parts.as_slice() else { return Err(err(line, &format!("malformed .array-data header, expected .array-data <element-width>, got '{}'", parts.join(" ")))); };
+            let element_width = match width.as_str() { "1" => 1, "2" => 2, "4" => 4, "8" => 8, _ => return Err(err(line, &format!("malformed .array-data element width '{width}', expected 1, 2, 4, or 8"))) };
+            PendingKind::Array { element_width, data: Vec::new() }
+        }
+    };
+    Ok(PendingPayload { label, kind, line })
+}
+
+fn payload_entry(payload: &mut PendingPayload, tokens: &[Token], line: u32) -> Result<(), ParseError> {
+    let parts = texts(tokens);
+    match &mut payload.kind {
+        PendingKind::Packed { targets, .. } => {
+            let [target] = parts.as_slice() else { return Err(err(line, &format!("malformed .packed-switch entry, expected one :label, got '{}'", parts.join(" ")))); };
+            targets.push((label_name(target, line, ".packed-switch entry")?, line));
+        }
+        PendingKind::Sparse { entries } => {
+            let [key, arrow, target] = parts.as_slice() else { return Err(err(line, &format!("malformed .sparse-switch entry, expected <key> -> :label, got '{}'", parts.join(" ")))); };
+            if arrow != "->" { return Err(err(line, &format!("malformed .sparse-switch entry, expected <key> -> :label, got '{}'", parts.join(" ")))); }
+            let key = payload_int(key).and_then(|value| i32::try_from(value).ok()).ok_or_else(|| err(line, &format!("malformed .sparse-switch key '{key}'")))?;
+            if let Some((last, _, _)) = entries.last() {
+                if key == *last { return Err(err(line, &format!("duplicate .sparse-switch key {key}"))); }
+                if key < *last { return Err(err(line, &format!(".sparse-switch keys must increase, got {key} after {last}"))); }
+            }
+            entries.push((key, label_name(target, line, ".sparse-switch entry")?, line));
+        }
+        PendingKind::Array { element_width, data } => {
+            let width = *element_width;
+            for part in &parts {
+                let (core, suffix_width) = match part.chars().last() {
+                    Some('t') => (&part[..part.len() - 1], Some(1)),
+                    Some('s') => (&part[..part.len() - 1], Some(2)),
+                    Some('L' | 'l') => (&part[..part.len() - 1], Some(8)),
+                    _ => (part.as_str(), None),
+                };
+                if suffix_width.is_some_and(|suffix| suffix != width) { return Err(err(line, &format!(".array-data element '{part}' width does not match element width {width}"))); }
+                let value = payload_int(core).ok_or_else(|| err(line, &format!("malformed .array-data element '{part}'")))?;
+                let bits = u32::from(width) * 8;
+                if value < -(1i128 << (bits - 1)) || value >= (1i128 << bits) { return Err(err(line, &format!(".array-data element '{part}' does not fit element width {width}"))); }
+                data.extend_from_slice(&(value as u64).to_le_bytes()[..usize::from(width)]);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn payload_finish(payload: PendingPayload, method: &mut Method) -> Result<(), ParseError> {
+    let at = |name: &str, line: u32| method.labels.iter().rev().find(|(label, _)| label == name).map(|(_, index)| *index).filter(|index| *index < method.insns.len()).ok_or_else(|| err(line, &format!("switch target label ':{name}' is not defined in this method")));
+    let kind = match payload.kind {
+        PendingKind::Packed { first_key, targets } => {
+            if targets.is_empty() { return Err(err(payload.line, ".packed-switch needs at least one target")); }
+            if i64::from(first_key) + targets.len() as i64 - 1 > i64::from(i32::MAX) { return Err(err(payload.line, ".packed-switch keys overflow i32")); }
+            PayloadKind::PackedSwitch { first_key, targets: targets.iter().map(|(name, line)| at(name, *line)).collect::<Result<_, _>>()? }
+        }
+        PendingKind::Sparse { entries } => {
+            if entries.is_empty() { return Err(err(payload.line, ".sparse-switch needs at least one entry")); }
+            PayloadKind::SparseSwitch { keys: entries.iter().map(|(key, _, _)| *key).collect(), targets: entries.iter().map(|(_, name, line)| at(name, *line)).collect::<Result<_, _>>()? }
+        }
+        PendingKind::Array { element_width, data } => {
+            if data.is_empty() { return Err(err(payload.line, ".array-data needs at least one element")); }
+            PayloadKind::FillArray { element_width, data }
+        }
+    };
+    method.payloads.push(Payload { label: payload.label, kind, line: payload.line });
+    Ok(())
+}
+
+
 pub fn parse(source: &str) -> Result<Class, ParseError> {
     let lines = lex(source).map_err(|e| err(e.line, &e.message))?;
     let mut class = Class::default();
     let mut method: Option<Method> = None;
     let mut pending: Vec<PendingHandler> = Vec::new();
     let mut annotations: Vec<AnnotationBuilder> = Vec::new();
+    let mut payload: Option<PendingPayload> = None;
     let mut field_open = false;
 
     for tokens in &lines {
@@ -330,6 +442,20 @@ pub fn parse(source: &str) -> Result<Class, ParseError> {
             continue;
         }
 
+        if payload.is_some() {
+            let expected = match payload.as_ref().unwrap().kind { PendingKind::Packed { .. } => "packed-switch", PendingKind::Sparse { .. } => "sparse-switch", PendingKind::Array { .. } => "array-data" };
+            if head == ".end" && tokens.get(1).is_some_and(|t| t.text == expected) {
+                let done = payload.take().unwrap();
+                payload_finish(done, method.as_mut().unwrap())?;
+            } else if head == ".end" {
+                let open = payload.as_ref().unwrap();
+                return Err(err(line, &format!("unterminated payload .{expected} :{} started at line {}", open.label, open.line)));
+            } else {
+                payload_entry(payload.as_mut().unwrap(), tokens, line)?;
+            }
+            continue;
+        }
+
         if let Some(current) = &mut method {
             match head {
                 ".end" if tokens.get(1).is_some_and(|t| t.text == "method") => {
@@ -341,6 +467,7 @@ pub fn parse(source: &str) -> Result<Class, ParseError> {
                     current.labels.push((name, current.insns.len()));
                 }
                 ".catch" | ".catchall" => pending.push(parse_catch(head, tokens, line)?),
+                ".packed-switch" | ".sparse-switch" | ".array-data" => payload = Some(payload_start(head, tokens, line, current)?),
                 ".annotation" => annotations.push(annotation_start(head, tokens, line, Some(AnnotationTarget::Method))?),
                 ".registers" | ".locals" => {
                     let value = tokens
@@ -423,6 +550,7 @@ pub fn parse(source: &str) -> Result<Class, ParseError> {
                     labels: Vec::new(),
                     insns: Vec::new(),
                     tries: Vec::new(),
+                    payloads: Vec::new(),
                     annotations: Vec::new(),
                 });
             }
@@ -430,6 +558,10 @@ pub fn parse(source: &str) -> Result<Class, ParseError> {
         }
     }
 
+    if let Some(open) = &payload {
+        let expected = match open.kind { PendingKind::Packed { .. } => "packed-switch", PendingKind::Sparse { .. } => "sparse-switch", PendingKind::Array { .. } => "array-data" };
+        return Err(err(open.line, &format!("unterminated payload .{expected} :{} started at line {}", open.label, open.line)));
+    }
     if let Some(top) = annotations.last() {
         return Err(err(top.annotation.line, &format!("unterminated annotation {} started at line {}", top.annotation.ty, top.annotation.line)));
     }
@@ -527,6 +659,41 @@ mod tests {
         assert_eq!((unterminated.line, unterminated.message.as_str()), (2, "unterminated annotation LMeta; started at line 2"));
         let visibility = parse(".class Lx;\n.annotation whenever LMeta;\n.end annotation\n").unwrap_err();
         assert!(visibility.message.contains("unknown annotation visibility 'whenever'"), "{}", visibility.message);
+    }
+
+    #[test]
+    fn payloads_parse_packed_sparse_and_array_data() {
+        let class = parse(".class Lx;\n.super Ljava/lang/Object;\n.method public static f(I)I\n.registers 2\npacked-switch p0, :pswitch\nconst/4 v0, 0x0\nreturn v0\n:one\nconst/4 v0, 0x1\nreturn v0\n:two\nconst/4 v0, 0x2\nreturn v0\n:pswitch\n.packed-switch 0x1\n:one\n:two\n.end packed-switch\n.end method\n.method public static g(I)I\n.registers 2\nsparse-switch p0, :sswitch\nconst/4 v0, 0x0\nreturn v0\n:big\nconst/4 v0, 0x1\nreturn v0\n:sswitch\n.sparse-switch\n-0x5 -> :big\n0x64 -> :big\n.end sparse-switch\n.end method\n.method public static h()[I\n.registers 2\nfill-array-data v0, :data\nreturn-object v0\n:data\n.array-data 4\n0x7\n0x8\n.end array-data\n.end method\n").unwrap();
+        assert_eq!(class.methods[0].payloads[0].label, "pswitch");
+        assert_eq!(class.methods[0].payloads[0].kind, PayloadKind::PackedSwitch { first_key: 1, targets: vec![3, 5] });
+        assert_eq!(class.methods[1].payloads[0].kind, PayloadKind::SparseSwitch { keys: vec![-5, 100], targets: vec![3, 3] });
+        assert_eq!(class.methods[2].payloads[0].kind, PayloadKind::FillArray { element_width: 4, data: vec![7, 0, 0, 0, 8, 0, 0, 0] });
+    }
+
+    #[test]
+    fn array_data_widths_encode_little_endian() {
+        for (width, value, data) in [(1, "-0x1t", vec![0xff]), (2, "0x1234s", vec![0x34, 0x12]), (4, "-0x1", vec![0xff, 0xff, 0xff, 0xff]), (8, "0x1L", vec![1, 0, 0, 0, 0, 0, 0, 0])] {
+            let class = parse(&format!(".class Lx;\n.method public static f()V\n.registers 1\nreturn-void\n:data\n.array-data {width}\n{value}\n.end array-data\n.end method\n")).unwrap();
+            assert_eq!(class.methods[0].payloads[0].kind, PayloadKind::FillArray { element_width: width, data });
+        }
+    }
+
+    #[test]
+    fn payload_errors_name_the_problem() {
+        let header = parse(".class Lx;\n.method public static f()V\n.registers 1\nreturn-void\n:data\n.packed-switch one two\n.end packed-switch\n.end method\n").unwrap_err();
+        assert_eq!((header.line, header.message.as_str()), (6, "malformed .packed-switch header, expected .packed-switch <first-key>, got 'one two'"));
+        let duplicate = parse(".class Lx;\n.method public static f()V\n.registers 1\n:case\nreturn-void\n:data\n.sparse-switch\n0x1 -> :case\n0x1 -> :case\n.end sparse-switch\n.end method\n").unwrap_err();
+        assert_eq!(duplicate.message, "duplicate .sparse-switch key 1");
+        let missing = parse(".class Lx;\n.method public static f()V\n.registers 1\nreturn-void\n:data\n.packed-switch 0x0\n:nowhere\n.end packed-switch\n.end method\n").unwrap_err();
+        assert_eq!(missing.message, "switch target label ':nowhere' is not defined in this method");
+        let width = parse(".class Lx;\n.method public static f()V\n.registers 1\nreturn-void\n:data\n.array-data 1\n0x1234s\n.end array-data\n.end method\n").unwrap_err();
+        assert_eq!(width.message, ".array-data element '0x1234s' width does not match element width 1");
+        let range = parse(".class Lx;\n.method public static f()V\n.registers 1\nreturn-void\n:data\n.array-data 1\n0x1234\n.end array-data\n.end method\n").unwrap_err();
+        assert_eq!(range.message, ".array-data element '0x1234' does not fit element width 1");
+        let unterminated = parse(".class Lx;\n.method public static f()V\n.registers 1\nreturn-void\n:data\n.array-data 4\n0x1\n.end method\n").unwrap_err();
+        assert!(unterminated.message.contains("unterminated payload .array-data :data"), "{}", unterminated.message);
+        let empty = parse(".class Lx;\n.method public static f()V\n.registers 1\nreturn-void\n:data\n.sparse-switch\n.end sparse-switch\n.end method\n").unwrap_err();
+        assert_eq!(empty.message, ".sparse-switch needs at least one entry");
     }
 
     #[test]
