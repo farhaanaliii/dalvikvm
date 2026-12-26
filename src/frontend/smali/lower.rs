@@ -954,17 +954,6 @@ fn param_slot<'a>(param: &AstParam, ins: u16, slots: &[(u16, &'a str, Option<usi
     Err(format!("line {}: .param {} is out of range ({ins} parameter words)", param.line, param.register))
 }
 
-fn lower_parameter_annotations(builder: &mut Builder, method: &AstMethod, ins: u16, slots: &[(u16, &str, Option<usize>)], parameters: usize) -> Result<Box<[Box<[Annotation]>]>, String> {
-    let mut aligned: Vec<Box<[Annotation]>> = (0..parameters).map(|_| Box::default()).collect();
-    for param in &method.params {
-        let (_, _, index) = param_slot(param, ins, slots)?;
-        if param.annotations.is_empty() { continue; }
-        let Some(index) = index else { return Err(format!("line {}: parameter annotations on {} name the receiver, which has no parameter slot", param.line, param.register)); };
-        aligned[index] = builder.annotations(&param.annotations).map_err(|e| format!("line {}: {e}", param.line))?;
-    }
-    Ok(aligned.into_boxed_slice())
-}
-
 fn lower_debug(builder: &mut Builder, method: &AstMethod, registers: u16, ins: u16, slots: &[(u16, &str, Option<usize>)], has_code: bool) -> Result<DebugInfo, String> {
     let mut locals = Vec::new();
     for param in &method.params {
@@ -992,6 +981,9 @@ fn lower_debug(builder: &mut Builder, method: &AstMethod, registers: u16, ins: u
         locals: locals.into_boxed_slice(),
         prologue: method.debug_prologue.map(|index| InsnId(index as u32)),
         epilogue: method.debug_epilogue.map(|index| InsnId(index as u32)),
+        parameter_names: Box::new([]),
+        prologue_end: method.debug_prologue.map(|index| InsnId(index as u32)),
+        epilogue_begin: method.debug_epilogue.map(|index| InsnId(index as u32)),
     })
 }
 
@@ -1068,15 +1060,13 @@ fn lower_method(
         word += if matches!(*param, "J" | "D") { 2 } else { 1 };
     }
     let debug = lower_debug(builder, method, registers, ins, &slots, flags & 0x500 == 0)?;
-    let parameter_annotations = lower_parameter_annotations(builder, method, ins, &slots, params.len())?;
-    let mut locals = Vec::new();
     let mut parameter_annotations: Vec<Vec<Annotation>> = vec![Vec::new(); params.len()];
     let mut parameter_names: Vec<Option<StringId>> = vec![None; params.len()];
     for param in &method.params {
         let number: u16 = param.register[1..]
             .parse()
             .map_err(|_| format!("bad .param register '{}'", param.register))?;
-        let Some(slot) = slots.iter().position(|(slot, _)| *slot == number) else {
+        let Some(slot) = slots.iter().position(|(slot, _, _)| *slot == number) else {
             return Err(format!(
                 "line {}: .param {} does not name a parameter register",
                 param.line, param.register
@@ -1103,21 +1093,15 @@ fn lower_method(
         if let Some(index) = index {
             parameter_names[index] = Some(name);
         }
-        locals.push(Local {
-            name: Some(name),
-            ty: Some(builder.ty(slots[slot].1)),
-            signature: None,
-            start: InsnId(0),
-            end: InsnId(method.insns.len() as u32),
-            register: registers - ins + number,
-        });
     }
     let debug = DebugInfo {
-        lines: Box::new([]),
-        locals: locals.into_boxed_slice(),
+        lines: debug.lines,
+        locals: debug.locals,
+        prologue: debug.prologue,
+        epilogue: debug.epilogue,
         parameter_names: parameter_names.into_boxed_slice(),
-        prologue_end: method.debug_prologue.map(|index| InsnId(index as u32)),
-        epilogue_begin: method.debug_epilogue.map(|index| InsnId(index as u32)),
+        prologue_end: debug.prologue_end,
+        epilogue_begin: debug.epilogue_begin,
     };
     let code = if flags & 0x500 != 0 {
         None
@@ -1160,14 +1144,6 @@ fn lower_method(
         access_flags: flags,
         code,
         annotations,
-        parameter_annotations,
-        parameter_annotations: vec![Box::<[Annotation]>::default(); params.len()].into_boxed_slice(),
-        annotation_default: None,
-        parameter_annotations: parameter_annotations
-            .into_iter()
-            .map(Vec::into_boxed_slice)
-            .collect::<Vec<_>>()
-            .into_boxed_slice(),
         parameter_annotations: parameter_annotations.into_iter().map(Vec::into_boxed_slice).collect(),
         annotation_default,
     })
@@ -1228,9 +1204,6 @@ fn lower_class(builder: &mut Builder, class: &AstClass) -> Result<Class, String>
         })
         .unwrap_or_default();
     for method in &class.methods {
-        let lowered = lower_method(builder, &class.name, method)?;
-        let name = &method.signature[..method.signature.find('(').unwrap()];
-        if lowered.access_flags & 0xa != 0 || name.starts_with('<') { direct_methods.push(lowered); } else { virtual_methods.push(lowered); }
         let name = &method.signature[..method.signature.find('(').unwrap()];
         let lowered = lower_method(
             &mut builder,
@@ -1300,7 +1273,7 @@ mod tests {
     #[test]
     fn range_invoke_over_five_registers_lowers() {
         let source = ".class Lx;\n.super Ljava/lang/Object;\n.method public static main()V\n.registers 12\ninvoke-static/range {v2..v10}, Lx;->target(IIIIIIIII)V\nreturn-void\n.end method\n";
-        let program = lower(&parse(source).unwrap()).unwrap();
+        let program = lower(&parse_all(source).unwrap()).unwrap();
         let code = program.classes[0].direct_methods[0].code.as_ref().unwrap();
         assert!(code.insns[0].is_range());
         let list = code.register_lists[code.insns[0].aux as usize];
@@ -1697,7 +1670,7 @@ mod tests {
             labels: HashMap::from([("target".to_string(), 7)]),
             ast_payloads: &[],
             payloads: Vec::new(),
-            register_lists: Vec::new(),
+            register_lists: RegisterLists::default(),
             outs: 0,
         };
         lower.insn(mnemonic, &ops.iter().map(|op| op.to_string()).collect::<Vec<_>>())
@@ -1950,7 +1923,7 @@ mod tests {
         // Decoded value end to end through const-string lowering.
         let program = lower(&parse_all(".class Lx;\n.super Ljava/lang/Object;\n.method public static f()V\n.registers 1\nconst-string v0, \"a\\tb\\u0041\"\nreturn-void\n.end method\n").unwrap()).unwrap();
         assert!(program.strings.iter().any(|s| s.as_ref() == "a\tbA"));
-        let class = parse(".class Lx;\n.super Ljava/lang/Object;\n.method public static f(I)V\n.registers 2\n.param p0\n.annotation runtime LMeta;\n.end annotation\n.end param\nreturn-void\n.end method\n").unwrap();
+        let class = parse_all(".class Lx;\n.super Ljava/lang/Object;\n.method public static f(I)V\n.registers 2\n.param p0\n.annotation runtime LMeta;\n.end annotation\n.end param\nreturn-void\n.end method\n").unwrap();
         let program = lower(&class).unwrap();
         let method = &program.classes[0].direct_methods[0];
         assert_eq!(method.parameter_annotations.len(), 1);
@@ -1959,7 +1932,7 @@ mod tests {
 
     #[test]
     fn smali_metadata_lowers_into_ir_homes() {
-        let class = parse(".class public abstract interface annotation Lx;\n.super Ljava/lang/Object;\n.annotation system Ldalvik/annotation/AnnotationDefault;\n    value = .subannotation Lx;\n        work = 0x7\n    .end subannotation\n.end annotation\n.field public static final X:I = 0x2a\n.method public abstract work()I\n.end method\n.method public static f(I)V\n.registers 2\n.param p0, \"count\"\n.annotation runtime LMark;\n.end annotation\n.end param\n.prologue\nnop\n.epilogue\nreturn-void\n.end method\n").unwrap();
+        let class = parse_all(".class public abstract interface annotation Lx;\n.super Ljava/lang/Object;\n.annotation system Ldalvik/annotation/AnnotationDefault;\n    value = .subannotation Lx;\n        work = 0x7\n    .end subannotation\n.end annotation\n.field public static final X:I = 0x2a\n.method public abstract work()I\n.end method\n.method public static f(I)V\n.registers 2\n.param p0, \"count\"\n.annotation runtime LMark;\n.end annotation\n.end param\n.prologue\nnop\n.epilogue\nreturn-void\n.end method\n").unwrap();
         let program = lower(&class).unwrap();
         let class = &program.classes[0];
         assert!(matches!(

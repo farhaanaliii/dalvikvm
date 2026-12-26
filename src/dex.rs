@@ -499,7 +499,6 @@ pub struct ClassDef {
     pub annotations: Vec<EncodedAnnotation>,
     pub field_annotations: HashMap<String, Vec<EncodedAnnotation>>,
     pub method_annotations: HashMap<u32, Vec<EncodedAnnotation>>,
-    pub parameter_annotations: HashMap<u32, Vec<Vec<EncodedAnnotation>>>,
     /// Method index to one annotation list per parameter.
     pub parameter_annotations: HashMap<u32, Vec<Vec<EncodedAnnotation>>>,
     /// Encoded-array initial values aligned with static fields.

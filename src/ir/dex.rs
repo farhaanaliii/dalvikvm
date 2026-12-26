@@ -422,18 +422,6 @@ fn emit_class(
                         .map(|list| annotations(list, dex, builder))
                         .unwrap_or_default()
                         .into_boxed_slice(),
-                    parameter_annotations: match def.parameter_annotations.get(&method.method_idx) {
-                        Some(list) => list.iter().map(|inner| annotations(inner, dex, builder).into_boxed_slice()).collect(),
-                        None => empty_parameter_annotations(dex.protos[dex.methods[method.method_idx as usize].proto_idx as usize].parameters.len()),
-                    },
-                    parameter_annotations: vec![
-                        Box::<[Annotation]>::default();
-                        dex.protos[dex.methods[method.method_idx as usize].proto_idx as usize]
-                            .parameters
-                            .len()
-                    ]
-                    .into_boxed_slice(),
-                    annotation_default: None,
                     parameter_annotations: parameter_annotations(dex, def, method, builder),
                     annotation_default: annotation_default(dex, def, method, builder),
                 })
