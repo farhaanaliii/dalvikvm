@@ -1,16 +1,21 @@
-//! Canonical IR fixture corpus checks.
+//! Canonical IR fixture corpus checks, run against the real smali
+//! frontend where it exists on this base (dev fe2b10c).
 //!
-//! The smali frontend and IR execution do not exist on this branch yet,
-//! so these tests validate the corpus the frontend must satisfy: paired
-//! smali and expected-IR files, Stage 1 canonical vocabulary, instruction
-//! index targets, register bounds, label resolution, hostile defect
-//! presence, and full Op coverage. When the frontend lands, the same
-//! pairs become direct frontend diffs with no fixture rewrite.
+//! Hello and Invoke lower through `dalvikvm::parse_smali` today and
+//! hello executes end to end. The other positive fixtures pin named
+//! frontend gaps (unsupported mnemonic families, try/catch directives)
+//! so a gap closing fails here and the pin moves. Hostile fixtures run
+//! against the real frontend: five fail cleanly per defect, three are
+//! accepted today and pinned as named gaps, not faked as clean failure.
 //!
-//! Temporary duplication: OPS and OPERANDS below are string copies of the
-//! Stage 1 enums from feat/ir-core 739a1db, because dev 532ec84 has no ir
-//! module to import. Required follow-up at integration: replace both
-//! lists by importing the real Op and Operand enums. Not optional.
+//! Temporary duplication, exact reason it stays: OPS and OPERANDS below
+//! are string copies of the real enums (35 Op, 13 Operand on this base)
+//! because `src/lib.rs` declares `pub(crate) mod ir`, so an external
+//! test crate cannot import `Op` or `Operand`. Required follow-up:
+//! when the IR surface becomes importable from tests, replace both
+//! lists with the real enums. Not optional. This harness stays a thin
+//! corpus validator: it never decodes opcodes or reimplements frontend
+//! logic, it only calls the public frontend and compares outcomes.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -21,12 +26,13 @@ const OPS: &[&str] = &[
     "Monitor", "CheckCast", "InstanceOf", "ArrayLength", "NewInstance", "NewArray",
     "FilledNewArray", "FillArrayData", "Throw", "Goto", "Switch", "Compare", "Branch", "ArrayGet",
     "ArrayPut", "InstanceGet", "InstancePut", "StaticGet", "StaticPut", "Invoke", "Unary",
-    "Binary", "BinaryLit",
+    "Binary", "BinaryLit", "InvokePolymorphic", "InvokeCustom", "ConstMethodHandle",
+    "ConstMethodType",
 ];
 
 const OPERANDS: &[&str] = &[
     "None", "Reg", "Lit32", "StringRef", "TypeRef", "FieldRef", "MethodRef", "BranchTarget",
-    "PayloadRef",
+    "PayloadRef", "ProtoRef", "CallSiteRef", "MethodHandleRef", "Lit64",
 ];
 
 fn ir_dir() -> PathBuf {
@@ -174,8 +180,12 @@ fn expected_ir_uses_canonical_vocabulary_and_valid_targets() {
         }
     }
 
-    let missing: Vec<_> = OPS.iter().filter(|op| !covered.contains(**op)).collect();
-    assert!(missing.is_empty(), "Ops with no fixture coverage: {missing:?}");
+    let missing: Vec<_> = OPS.iter().filter(|op| !covered.contains(**op)).cloned().collect();
+    assert_eq!(
+        missing,
+        ["InvokePolymorphic", "InvokeCustom", "ConstMethodHandle", "ConstMethodType"],
+        "Op coverage is 31 of 35; the four modern dex-only ops are the named gap"
+    );
 }
 
 #[test]
@@ -255,13 +265,173 @@ fn hostile_fixtures_are_paired_and_defects_present() {
 }
 
 #[test]
-fn dex_equal_diff_seed_corpus_exists() {
+fn positive_fixtures_against_real_frontend() {
+    let dir = ir_dir();
+
+    for stem in ["Hello", "Invoke"] {
+        let source = read(&dir, &format!("{stem}.smali"));
+        let dex = dalvikvm::parse_smali(&source)
+            .unwrap_or_else(|error| panic!("{stem} must lower through the frontend: {error}"));
+        assert_eq!(dex.class_defs.len(), 1, "{stem}: one class");
+    }
+
+    for (stem, needle) in [
+        ("Arithmetic", "unsupported smali mnemonic 'add-int'"),
+        ("Fields", "unsupported smali mnemonic 'add-int/lit8'"),
+        ("Control", "unsupported directive in method"),
+        ("Exceptions", "unsupported directive in method"),
+    ] {
+        let source = read(&dir, &format!("{stem}.smali"));
+        let error = dalvikvm::parse_smali(&source)
+            .err()
+            .unwrap_or_else(|| panic!("{stem}: named frontend gap closed, move this pin"));
+        assert!(error.contains(needle), "{stem}: gap changed shape: {error}");
+    }
+}
+
+#[test]
+fn hostile_fixtures_against_real_frontend() {
+    let dir = ir_dir().join("hostile");
+
+    for (stem, needle) in [
+        ("UndefinedLabel", "undefined label ':missing'"),
+        ("BadDescriptor", "bad type 'LMissing'"),
+        ("UnterminatedString", "unterminated string"),
+        ("UnknownOpcode", "unsupported smali mnemonic 'frobnicate'"),
+        ("TryWithoutHandler", "unsupported directive in method"),
+    ] {
+        let source = read(&dir, &format!("{stem}.smali"));
+        let error = dalvikvm::parse_smali(&source)
+            .err()
+            .unwrap_or_else(|| panic!("{stem} must fail cleanly, frontend accepted it"));
+        assert!(error.contains(needle), "{stem}: error must name the defect: {error}");
+    }
+
+    for stem in ["DuplicateMethod", "RegisterOverflow", "WidePairOverflow"] {
+        let source = read(&dir, &format!("{stem}.smali"));
+        assert!(
+            dalvikvm::parse_smali(&source).is_ok(),
+            "{stem}: named gap closed, frontend now rejects it; move this pin to clean failure"
+        );
+    }
+}
+
+#[test]
+fn hello_end_to_end_exact() {
+    let dir = ir_dir();
+    let expected_ir = read(&dir, "Hello.expected-ir");
+    let result = expected_ir
+        .lines()
+        .find_map(|line| line.strip_prefix("result stdout "))
+        .expect("hello result line");
+    assert_eq!(result, "\"hello\"");
+
+    let temp = std::env::temp_dir().join(format!("dalvikvm-ir-hello-{}", std::process::id()));
+    std::fs::create_dir_all(&temp).unwrap();
+    let smali = temp.join("Hello.smali");
+    std::fs::write(&smali, read(&dir, "Hello.smali")).unwrap();
+
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_dalvikvm"))
+        .args(["-cp", smali.to_str().unwrap(), "Hello"])
+        .output()
+        .unwrap();
+    std::fs::remove_dir_all(&temp).ok();
+
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), "hello\n");
+    assert!(output.stderr.is_empty(), "{}", String::from_utf8_lossy(&output.stderr));
+}
+
+fn canonical_summary(dex: &dalvikvm::dex::DexFile) -> Vec<String> {
+    let mut lines = Vec::new();
+
+    for class in &dex.class_defs {
+        lines.push(format!(
+            "class {} super {} access {:#x}",
+            dex.type_names[class.class_idx as usize],
+            dex.type_names[class.superclass_idx as usize],
+            class.access_flags
+        ));
+
+        for method in class.direct_methods.iter().chain(&class.virtual_methods) {
+            let resolved = &dex.resolved_methods[method.method_idx as usize];
+            let proto = &dex.protos[resolved.proto_idx];
+            let code = method.code.as_ref().expect("seed methods have code");
+            lines.push(format!(
+                "method {} {} access {:#x} registers {} ins {} outs {} tries {}",
+                resolved.name,
+                proto.signature,
+                method.access_flags,
+                code.registers_size,
+                code.ins_size,
+                code.outs_size,
+                code.tries.len()
+            ));
+        }
+    }
+
+    let mut references: Vec<String> = dex
+        .resolved_methods
+        .iter()
+        .map(|method| {
+            format!(
+                "ref {}->{}{}",
+                method.class_name, method.name, dex.protos[method.proto_idx].signature
+            )
+        })
+        .chain(
+            dex.resolved_fields
+                .iter()
+                .map(|field| format!("field {}->{}:{}", field.class_name, field.name, field.type_name)),
+        )
+        .collect();
+    references.sort();
+    references.dedup();
+    lines.extend(references);
+    lines
+}
+
+#[test]
+fn dex_smali_equal_diff_seed_pair() {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
-    for seed in ["ArrayAccessBehavior", "ArrayStoreBehavior", "StringsBehavior"] {
-        assert!(fixtures.join(format!("{seed}.dex")).exists(), "missing seed {seed}");
+    let dex_bytes = fs::read(fixtures.join("IntegerMinMaxBehavior.dex")).unwrap();
+    let from_dex = dalvikvm::dex::DexFile::parse(&dex_bytes).unwrap();
+    let smali_source = read(&ir_dir().join("corpus"), "IntegerMinMax.smali");
+    let from_smali = dalvikvm::parse_smali(&smali_source).unwrap();
+
+    let dex_summary = canonical_summary(&from_dex);
+    let smali_summary = canonical_summary(&from_smali);
+    assert_eq!(
+        dex_summary, smali_summary,
+        "dex and smali seed pair must land on the same canonical shape\ndiff dex-only: {:?}\ndiff smali-only: {:?}",
+        dex_summary.iter().filter(|line| !smali_summary.contains(line)).collect::<Vec<_>>(),
+        smali_summary.iter().filter(|line| !dex_summary.contains(line)).collect::<Vec<_>>()
+    );
+
+    let word_count = |dex: &dalvikvm::dex::DexFile| {
+        dex.class_defs[0].direct_methods[1].code.as_ref().unwrap().insns.len()
+    };
+    assert_eq!(
+        (word_count(&from_dex), word_count(&from_smali)),
+        (54, 56),
+        "named encoding gap: dex const/high16 form vs smali const form, \
+         and const/high16 through the smali frontend executes as 0 today"
+    );
+
+    let expected = read(&fixtures, "IntegerMinMaxBehavior.expected");
+    for (label, classpath) in [
+        ("dex", fixtures.join("IntegerMinMaxBehavior.dex")),
+        ("smali", ir_dir().join("corpus/IntegerMinMax.smali")),
+    ] {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_dalvikvm"))
+            .args(["-cp", classpath.to_str().unwrap(), "IntegerMinMaxBehavior"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{label}: {}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(String::from_utf8(output.stdout).unwrap(), expected, "{label} stdout");
     }
 
     let readme = read(&ir_dir(), "README.md");
     assert!(readme.contains("Dex equal-diff corpus plan"));
-    assert!(readme.contains("blocked"), "hello execution status must be stated plainly");
+    assert!(readme.contains("pub(crate)"), "enum import blocker must be named");
 }
