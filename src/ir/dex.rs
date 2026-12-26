@@ -7,7 +7,7 @@
 //! here from the raw stream and the map list.
 
 use super::*;
-use crate::dex::{AnnotationValue as DexValue, BinaryReader, CodeItem, DexFile, EncodedAnnotation};
+use crate::dex::{AnnotationValue as DexValue, BinaryReader, CodeItem, DexFile, EncodedAnnotation, RawEncoded, parse_raw_encoded};
 use std::collections::HashMap;
 
 builder_pools!(strings: Arc<str>, types: StringId);
@@ -160,21 +160,21 @@ fn parse_handles_and_sites(
             if size < 3 {
                 return Err(format!("DEX call site has {size} values, need at least 3"));
             }
-            let bootstrap = match encoded_value(&mut reader, 0)? {
+            let bootstrap = match encoded_value(&mut reader)? {
                 Encoded::Handle(id) => id,
                 _ => return Err("DEX call site bootstrap is not a method handle".to_string()),
             };
-            let name = match encoded_value(&mut reader, 0)? {
+            let name = match encoded_value(&mut reader)? {
                 Encoded::Value(AnnotationValue::String(id)) => id,
                 _ => return Err("DEX call site name is not a string".to_string()),
             };
-            let proto = match encoded_value(&mut reader, 0)? {
+            let proto = match encoded_value(&mut reader)? {
                 Encoded::Proto(id) => id,
                 _ => return Err("DEX call site type is not a method type".to_string()),
             };
             let mut args = Vec::new();
             for _ in 3..size {
-                args.push(match encoded_value(&mut reader, 0)? {
+                args.push(match encoded_value(&mut reader)? {
                     Encoded::Value(value) => value,
                     Encoded::Handle(id) => AnnotationValue::Long(id.0 as i64),
                     Encoded::Proto(id) => AnnotationValue::Long(id.0 as i64),
@@ -197,76 +197,36 @@ enum Encoded {
     Proto(ProtoId),
 }
 
-fn encoded_value(
-    reader: &mut BinaryReader,
-    depth: usize,
-) -> Result<Encoded, String> {
-    if depth > 64 {
-        return Err("DEX encoded value nesting too deep".to_string());
-    }
-    let head = reader.read_u8()?;
-    let kind = head & 0x1f;
-    let size = (head >> 5) as usize + 1;
-    let mut raw = 0u64;
-    if !matches!(kind, 0x1c..=0x1f) {
-        for i in 0..size {
-            raw |= (reader.read_u8()? as u64) << (i * 8);
-        }
-    }
-    let signed = |bits: u32| -> i64 {
-        let shift = 64 - bits;
-        ((raw << shift) as i64) >> shift
-    };
-    let value = match kind {
-        0x00 => AnnotationValue::Byte(raw as i8),
-        0x02 => AnnotationValue::Short(signed(size as u32 * 8) as i16),
-        0x03 => AnnotationValue::Char(raw as u16),
-        0x04 => AnnotationValue::Int(signed(size as u32 * 8) as i32),
-        0x06 => AnnotationValue::Long(signed(size as u32 * 8)),
-        0x10 => AnnotationValue::Float(f32::from_bits((raw << ((4 - size) * 8)) as u32)),
-        0x11 => AnnotationValue::Double(f64::from_bits(raw << ((8 - size) * 8))),
-        0x15 => return Ok(Encoded::Proto(ProtoId(raw as u32))),
-        0x16 => return Ok(Encoded::Handle(MethodHandleId(raw as u32))),
-        0x17 => AnnotationValue::String(StringId(raw as u32)),
-        0x18 => AnnotationValue::Type(TypeId(raw as u32)),
-        0x19 => AnnotationValue::Field(FieldId(raw as u32)),
-        0x1a => AnnotationValue::Enum(FieldId(raw as u32)),
-        0x1c => {
-            let count = reader.read_uleb128()? as usize;
-            let mut values = Vec::with_capacity(count);
-            for _ in 0..count {
-                values.push(match encoded_value(reader, depth + 1)? {
-                    Encoded::Value(value) => value,
-                    Encoded::Handle(id) => AnnotationValue::Long(id.0 as i64),
-                    Encoded::Proto(id) => AnnotationValue::Long(id.0 as i64),
-                });
-            }
-            AnnotationValue::Array(values.into_boxed_slice())
-        }
-        0x1d => {
-            let ty = TypeId(reader.read_uleb128()?);
-            let count = reader.read_uleb128()? as usize;
-            let mut elements = Vec::with_capacity(count);
-            for _ in 0..count {
-                let name = StringId(reader.read_uleb128()?);
-                let value = match encoded_value(reader, depth + 1)? {
-                    Encoded::Value(value) => value,
-                    Encoded::Handle(id) => AnnotationValue::Long(id.0 as i64),
-                    Encoded::Proto(id) => AnnotationValue::Long(id.0 as i64),
-                };
-                elements.push((name, value));
-            }
-            AnnotationValue::Annotation(Box::new(Annotation {
+fn encoded_value(reader: &mut BinaryReader) -> Result<Encoded, String> {
+    fn value(raw: RawEncoded) -> AnnotationValue {
+        match raw {
+            RawEncoded::Byte(v) => AnnotationValue::Byte(v),
+            RawEncoded::Short(v) => AnnotationValue::Short(v),
+            RawEncoded::Char(v) => AnnotationValue::Char(v),
+            RawEncoded::Int(v) => AnnotationValue::Int(v),
+            RawEncoded::Long(v) => AnnotationValue::Long(v),
+            RawEncoded::Float(v) => AnnotationValue::Float(v),
+            RawEncoded::Double(v) => AnnotationValue::Double(v),
+            RawEncoded::Proto(id) | RawEncoded::Handle(id) => AnnotationValue::Long(id as i64),
+            RawEncoded::String(id) => AnnotationValue::String(StringId(id)),
+            RawEncoded::Type(id) => AnnotationValue::Type(TypeId(id)),
+            RawEncoded::Field(id) => AnnotationValue::Field(FieldId(id)),
+            RawEncoded::Enum(id) => AnnotationValue::Enum(FieldId(id)),
+            RawEncoded::Array(values) => AnnotationValue::Array(values.into_iter().map(value).collect()),
+            RawEncoded::Annotation(ty, elements) => AnnotationValue::Annotation(Box::new(Annotation {
                 visibility: 0,
-                ty,
-                elements: elements.into_boxed_slice(),
-            }))
+                ty: TypeId(ty),
+                elements: elements.into_iter().map(|(name, v)| (StringId(name), value(v))).collect(),
+            })),
+            RawEncoded::Null => AnnotationValue::Null,
+            RawEncoded::Boolean(v) => AnnotationValue::Boolean(v),
         }
-        0x1e => AnnotationValue::Null,
-        0x1f => AnnotationValue::Boolean(head >> 5 != 0),
-        _ => return Err(format!("DEX encoded value type {kind:#04x} unknown")),
-    };
-    Ok(Encoded::Value(value))
+    }
+    Ok(match parse_raw_encoded(reader, 0, None)? {
+        RawEncoded::Proto(id) => Encoded::Proto(ProtoId(id)),
+        RawEncoded::Handle(id) => Encoded::Handle(MethodHandleId(id)),
+        raw => Encoded::Value(value(raw)),
+    })
 }
 
 fn annotations(
@@ -398,7 +358,7 @@ fn static_initial_values(
     }
     let mut values = Vec::with_capacity(count);
     for _ in 0..count {
-        values.push(Some(match encoded_value(&mut reader, 0)? {
+        values.push(Some(match encoded_value(&mut reader)? {
             Encoded::Value(value) => value,
             Encoded::Handle(id) => AnnotationValue::Long(id.0 as i64),
             Encoded::Proto(id) => AnnotationValue::Long(id.0 as i64),

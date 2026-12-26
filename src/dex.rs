@@ -1647,6 +1647,161 @@ fn parse_encoded_annotation(
     Ok(EncodedAnnotation { visibility, type_name, elements })
 }
 
+/// Raw encoded value with pool indexes unresolved. This is the one
+/// encoded-value reader: the dex frontend maps indexes to names
+/// with amplification charges, the IR frontend maps them to ids.
+/// Width, depth, and count checks are hostile-input checks and
+/// apply on both paths; charges apply only with a context.
+pub(crate) enum RawEncoded {
+    Byte(i8),
+    Short(i16),
+    Char(u16),
+    Int(i32),
+    Long(i64),
+    Float(f32),
+    Double(f64),
+    Proto(u32),
+    Handle(u32),
+    String(u32),
+    Type(u32),
+    Field(u32),
+    Enum(u32),
+    Array(Vec<RawEncoded>),
+    Annotation(u32, Vec<(u32, RawEncoded)>),
+    Null,
+    Boolean(bool),
+}
+
+pub(crate) struct EncodedCtx<'a> {
+    pub(crate) strings: &'a [String],
+    pub(crate) types: &'a [u32],
+    pub(crate) fields: &'a [FieldId],
+    pub(crate) materialized: &'a AtomicUsize,
+    pub(crate) budget: usize,
+}
+
+impl EncodedCtx<'_> {
+    fn charge(&self, amount: usize, name: &str) -> Result<(), String> {
+        charge_amplification(self.materialized, amount, self.budget, name)
+    }
+
+    fn type_name(&self, type_idx: usize) -> &str {
+        self.types.get(type_idx).and_then(|str_idx| self.strings.get(*str_idx as usize)).map_or("", String::as_str)
+    }
+
+    fn field_names(&self, idx: u32) -> Option<(&str, &str)> {
+        let field = self.fields.get(idx as usize)?;
+        let class = self.type_name(field.class_idx as usize);
+        let name = self.strings.get(field.name_idx as usize).map_or("", String::as_str);
+        Some((class, name))
+    }
+}
+
+pub(crate) fn parse_raw_encoded(reader: &mut BinaryReader, depth: usize, ctx: Option<&EncodedCtx>) -> Result<RawEncoded, String> {
+    if depth > MAX_ANNOTATION_DEPTH {
+        return Err(format!("DEX encoded annotation nesting exceeds depth {}", MAX_ANNOTATION_DEPTH));
+    }
+    let head = reader.read_u8()?;
+    let kind = head & 0x1f;
+    let size = (head >> 5) as usize + 1;
+    let max_size = match kind {
+        0x00 => 1,
+        0x02 | 0x03 => 2,
+        0x04 | 0x10 | 0x15 | 0x16 | 0x17 | 0x18 | 0x19 | 0x1a => 4,
+        0x06 | 0x11 => 8,
+        0x1c..=0x1e => 1,
+        0x1f => 2,
+        _ => return Err(format!("DEX encoded value has unknown type {:#04x}", kind)),
+    };
+    if size > max_size {
+        return Err(format!("DEX encoded value type {:#04x} width {} exceeds maximum {}", kind, size, max_size));
+    }
+    let mut raw = 0u64;
+    if !matches!(kind, 0x1c..=0x1f) {
+        for i in 0..size {
+            raw |= (reader.read_u8()? as u64) << (i * 8);
+        }
+    }
+    let signed = |bits: u32| ((raw << (64 - bits)) as i64) >> (64 - bits);
+    let idx = raw as u32;
+    Ok(match kind {
+        0x00 => RawEncoded::Byte(raw as i8),
+        0x02 => RawEncoded::Short(signed(size as u32 * 8) as i16),
+        0x03 => RawEncoded::Char(raw as u16),
+        0x04 => RawEncoded::Int(signed(size as u32 * 8) as i32),
+        0x06 => RawEncoded::Long(signed(size as u32 * 8)),
+        0x10 => RawEncoded::Float(f32::from_bits((raw << ((4 - size) * 8)) as u32)),
+        0x11 => RawEncoded::Double(f64::from_bits(raw << ((8 - size) * 8))),
+        0x15 => RawEncoded::Proto(idx),
+        0x16 => RawEncoded::Handle(idx),
+        0x17 => {
+            if let Some(ctx) = ctx { ctx.charge(ctx.strings.get(idx as usize).map_or(0, String::len), "annotation values")?; }
+            RawEncoded::String(idx)
+        }
+        0x18 => {
+            if let Some(ctx) = ctx { ctx.charge(ctx.type_name(idx as usize).len(), "annotation values")?; }
+            RawEncoded::Type(idx)
+        }
+        0x19 | 0x1a => {
+            if let Some(ctx) = ctx && let Some((class, name)) = ctx.field_names(idx) {
+                ctx.charge(class.len() + name.len(), "annotation values")?;
+            }
+            if kind == 0x19 { RawEncoded::Field(idx) } else { RawEncoded::Enum(idx) }
+        }
+        0x1c => {
+            let count = reader.read_uleb128()? as usize;
+            check_count(count, reader.remaining(), 1, "encoded array values")?;
+            if let Some(ctx) = ctx { ctx.charge(count * 32, "encoded array values")?; }
+            let mut values = Vec::with_capacity(count);
+            for _ in 0..count {
+                values.push(parse_raw_encoded(reader, depth + 1, ctx)?);
+            }
+            RawEncoded::Array(values)
+        }
+        0x1d => {
+            let type_idx = reader.read_uleb128()?;
+            if let Some(ctx) = ctx { ctx.charge(ctx.type_name(type_idx as usize).len(), "annotations")?; }
+            let count = reader.read_uleb128()? as usize;
+            check_count(count, reader.remaining(), 2, "annotation elements")?;
+            if let Some(ctx) = ctx { ctx.charge(count * 64, "annotation elements")?; }
+            let mut elements = Vec::with_capacity(count);
+            for _ in 0..count {
+                let name_idx = reader.read_uleb128()?;
+                if let Some(ctx) = ctx { ctx.charge(ctx.strings.get(name_idx as usize).map_or(0, String::len), "annotation elements")?; }
+                elements.push((name_idx, parse_raw_encoded(reader, depth + 1, ctx)?));
+            }
+            RawEncoded::Annotation(type_idx, elements)
+        }
+        0x1e => RawEncoded::Null,
+        _ => RawEncoded::Boolean(head >> 5 != 0),
+    })
+}
+
+fn dex_value(raw: RawEncoded, ctx: &EncodedCtx) -> AnnotationValue {
+    match raw {
+        RawEncoded::Byte(v) => AnnotationValue::Byte(v),
+        RawEncoded::Short(v) => AnnotationValue::Short(v),
+        RawEncoded::Char(v) => AnnotationValue::Char(v),
+        RawEncoded::Int(v) => AnnotationValue::Int(v),
+        RawEncoded::Long(v) => AnnotationValue::Long(v),
+        RawEncoded::Float(v) => AnnotationValue::Float(v),
+        RawEncoded::Double(v) => AnnotationValue::Double(v),
+        RawEncoded::Proto(_) | RawEncoded::Handle(_) => AnnotationValue::Null,
+        RawEncoded::String(idx) => AnnotationValue::String(ctx.strings.get(idx as usize).cloned().unwrap_or_default()),
+        RawEncoded::Type(idx) => AnnotationValue::Type(ctx.type_name(idx as usize).to_string()),
+        RawEncoded::Field(idx) => ctx.field_names(idx).map_or(AnnotationValue::Null, |(c, n)| AnnotationValue::Field(c.into(), n.into())),
+        RawEncoded::Enum(idx) => ctx.field_names(idx).map_or(AnnotationValue::Null, |(c, n)| AnnotationValue::Enum(c.into(), n.into())),
+        RawEncoded::Array(values) => AnnotationValue::Array(values.into_iter().map(|v| dex_value(v, ctx)).collect()),
+        RawEncoded::Annotation(type_idx, elements) => AnnotationValue::Annotation(EncodedAnnotation {
+            visibility: 0,
+            type_name: ctx.type_name(type_idx as usize).to_string(),
+            elements: elements.into_iter().map(|(name, v)| (ctx.strings.get(name as usize).cloned().unwrap_or_default(), dex_value(v, ctx))).collect(),
+        }),
+        RawEncoded::Null => AnnotationValue::Null,
+        RawEncoded::Boolean(v) => AnnotationValue::Boolean(v),
+    }
+}
+
 fn parse_encoded_value(
     reader: &mut BinaryReader,
     strings: &[String],
@@ -1656,185 +1811,8 @@ fn parse_encoded_value(
     materialized: &AtomicUsize,
     budget: usize,
 ) -> Result<AnnotationValue, String> {
-    if depth > MAX_ANNOTATION_DEPTH {
-        return Err(format!("DEX encoded annotation nesting exceeds depth {}", MAX_ANNOTATION_DEPTH));
-    }
-
-    let b0 = reader.read_u8()?;
-    let val_type = b0 & 0x1f;
-    let val_arg = (b0 >> 5) as usize;
-    let size = val_arg + 1;
-
-    let max_size = match val_type {
-        0x00 => 1,
-        0x02 | 0x03 => 2,
-        0x04 | 0x10 | 0x15 | 0x16 | 0x17 | 0x18 | 0x19 | 0x1a | 0x1b => 4,
-        0x06 | 0x11 => 8,
-        0x1c..=0x1e => 1,
-        0x1f => 2,
-        _ => return Err(format!("DEX encoded value has unknown type {:#04x}", val_type)),
-    };
-    if size > max_size {
-        return Err(format!("DEX encoded value type {:#04x} width {} exceeds maximum {}", val_type, size, max_size));
-    }
-
-    match val_type {
-        0x00 => {
-            let b = reader.read_u8()? as i8;
-            Ok(AnnotationValue::Byte(b))
-        }
-
-        0x02 => {
-            let mut val: i32 = 0;
-            for i in 0..size {
-                let byte = reader.read_u8()? as i32;
-                val |= byte << (i * 8);
-            }
-            let shift = (4 - size) * 8;
-            val = (val << shift) >> shift;
-            Ok(AnnotationValue::Short(val as i16))
-        }
-
-        0x03 => {
-            let mut val: u32 = 0;
-            for i in 0..size {
-                let byte = reader.read_u8()? as u32;
-                val |= byte << (i * 8);
-            }
-            Ok(AnnotationValue::Char(val as u16))
-        }
-
-        0x04 => {
-            let mut val: i32 = 0;
-            for i in 0..size {
-                let byte = reader.read_u8()? as i32;
-                val |= byte << (i * 8);
-            }
-            let shift = (4 - size) * 8;
-            val = (val << shift) >> shift;
-            Ok(AnnotationValue::Int(val))
-        }
-
-        0x06 => {
-            let mut val: i64 = 0;
-            for i in 0..size {
-                let byte = reader.read_u8()? as i64;
-                val |= byte << (i * 8);
-            }
-            let shift = (8 - size) * 8;
-            val = (val << shift) >> shift;
-            Ok(AnnotationValue::Long(val))
-        }
-
-        0x10 => {
-            let mut bits: u32 = 0;
-            for i in 0..size {
-                let byte = reader.read_u8()? as u32;
-                bits |= byte << ((4 - size + i) * 8);
-            }
-            Ok(AnnotationValue::Float(f32::from_bits(bits)))
-        }
-
-        0x11 => {
-            let mut bits: u64 = 0;
-            for i in 0..size {
-                let byte = reader.read_u8()? as u64;
-                bits |= byte << ((8 - size + i) * 8);
-            }
-            Ok(AnnotationValue::Double(f64::from_bits(bits)))
-        }
-
-        0x17 => {
-            let mut idx: u32 = 0;
-            for i in 0..size {
-                let byte = reader.read_u8()? as u32;
-                idx |= byte << (i * 8);
-            }
-            let s = strings.get(idx as usize).cloned().unwrap_or_default();
-            charge_amplification(materialized, s.len(), budget, "annotation values")?;
-            Ok(AnnotationValue::String(s))
-        }
-
-        0x18 => {
-            let mut idx: u32 = 0;
-            for i in 0..size {
-                let byte = reader.read_u8()? as u32;
-                idx |= byte << (i * 8);
-            }
-
-            let t = if (idx as usize) < types.len() {
-                let str_idx = types[idx as usize] as usize;
-                strings.get(str_idx).cloned().unwrap_or_default()
-            } else {
-                String::new()
-            };
-
-            charge_amplification(materialized, t.len(), budget, "annotation values")?;
-            Ok(AnnotationValue::Type(t))
-        }
-
-        0x19 => {
-            let mut idx: u32 = 0;
-            for i in 0..size {
-                let byte = reader.read_u8()? as u32;
-                idx |= byte << (i * 8);
-            }
-
-            if let Some(f) = fields.get(idx as usize) {
-                let c_idx = types.get(f.class_idx as usize).copied().unwrap_or(0) as usize;
-                let cname = strings.get(c_idx).cloned().unwrap_or_default();
-                let fname = strings.get(f.name_idx as usize).cloned().unwrap_or_default();
-                charge_amplification(materialized, cname.len() + fname.len(), budget, "annotation values")?;
-                Ok(AnnotationValue::Field(cname, fname))
-            } else {
-                Ok(AnnotationValue::Null)
-            }
-        }
-
-        0x1b => {
-            let mut idx: u32 = 0;
-            for i in 0..size {
-                let byte = reader.read_u8()? as u32;
-                idx |= byte << (i * 8);
-            }
-
-            if let Some(f) = fields.get(idx as usize) {
-                let c_idx = types.get(f.class_idx as usize).copied().unwrap_or(0) as usize;
-                let cname = strings.get(c_idx).cloned().unwrap_or_default();
-                let fname = strings.get(f.name_idx as usize).cloned().unwrap_or_default();
-                charge_amplification(materialized, cname.len() + fname.len(), budget, "annotation values")?;
-                Ok(AnnotationValue::Enum(cname, fname))
-            } else {
-                Ok(AnnotationValue::Null)
-            }
-        }
-
-        0x15 | 0x16 | 0x1a => {
-            for _ in 0..size {
-                let _ = reader.read_u8()?;
-            }
-            Ok(AnnotationValue::Null)
-        }
-
-        0x1c => {
-            let count = reader.read_uleb128()? as usize;
-            check_count(count, reader.remaining(), 1, "encoded array values")?;
-            charge_amplification(materialized, count * 32, budget, "encoded array values")?;
-            let mut arr = Vec::with_capacity(count);
-            for _ in 0..count {
-                arr.push(parse_encoded_value(reader, strings, types, fields, depth + 1, materialized, budget)?);
-            }
-            Ok(AnnotationValue::Array(arr))
-        }
-
-        0x1d => Ok(AnnotationValue::Annotation(parse_encoded_annotation(
-            reader, strings, types, fields, depth + 1, 0, materialized, budget,
-        )?)),
-
-        0x1e => Ok(AnnotationValue::Null),
-        0x1f => Ok(AnnotationValue::Boolean(val_arg != 0)),
-        _ => Err(format!("DEX encoded value has unknown type {:#04x}", val_type)),
-    }
+    let ctx = EncodedCtx { strings, types, fields, materialized, budget };
+    Ok(dex_value(parse_raw_encoded(reader, depth, Some(&ctx))?, &ctx))
 }
 
 #[cfg(test)]
@@ -2093,6 +2071,15 @@ mod tests {
         assert_eq!(annotation_item(&[0, 0, 100, 1, 0x04, 1], usize::MAX).unwrap_err(), "DEX annotation elements count 100 exceeds 3 remaining bytes");
         assert_eq!(annotation_item(&[0, 0, 1, 1, 0x1d, 0, 100, 1, 0x04, 1], usize::MAX).unwrap_err(), "DEX annotation elements count 100 exceeds 3 remaining bytes");
         assert_eq!(annotation_item(&[0, 0, 1, 1, 0x04], usize::MAX).unwrap_err(), "Unexpected end of data");
+    }
+
+    #[test]
+    fn raw_encoded_hostile_width_and_kind_are_pinned() {
+        let read = |bytes: &[u8]| parse_raw_encoded(&mut BinaryReader::new(bytes), 0, None);
+        assert!(matches!(read(&[0x1a, 3]).unwrap(), RawEncoded::Enum(3)));
+        assert_eq!(read(&[0x1b, 3]).err().unwrap(), "DEX encoded value has unknown type 0x1b");
+        assert_eq!(read(&[0x20, 1, 2]).err().unwrap(), "DEX encoded value type 0x00 width 2 exceeds maximum 1");
+        assert!(read(&[0x1c, 100, 0x04, 1]).is_err());
     }
 
     #[test]
