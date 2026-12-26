@@ -1578,7 +1578,7 @@ mod tests {
     fn escape_validation_edges_are_pinned() {
         assert!(check_string_token(r#""\b\f\t\n\r\"\'\\A""#, 3).is_ok());
         assert!(check_string_token(r#""\ud800""#, 3).is_err());
-        assert!(check_string_token
+        assert!(check_string_token(r#""\101""#, 3).is_ok());
         assert!(check_string_token(r#""\ud83d\ude00""#, 3).is_ok());
         for (text, message) in [
             (r#""\q""#, r#"malformed string escape in "\q": bad escape in literal "\q""#),
