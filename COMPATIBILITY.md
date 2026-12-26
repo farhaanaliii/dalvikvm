@@ -168,7 +168,7 @@ deep where those programs needed it and thin elsewhere:
 
 Behavior fixtures in `tests/fixtures/` are small Java programs run
 both on dalvikvm and on a real JDK, with output diffed byte for byte.
-There are 90 of them, 457 tests in total across all suites. See
+There are 126 of them, 508 tests in total across all suites. See
 `tests/README.md` for how the tiers work.
 
 That testing catches a lot, but it is not proof of full JDK parity.

@@ -2,6 +2,67 @@
 
 ## [Unreleased]
 
+## [0.1.0-beta.3] - 2026-12-26
+
+Third beta, still a prerelease, not stable. Since beta.2: hostile
+input hardening for dex, zip, and XML, parallel class-def parsing
+with a `--threads` control, real executor pool worker threads and a
+real `Phaser`, clippy clean across all targets, and five
+differential fuzz families (crypto, NIO, streams, concurrent,
+dates) diffed against a real JDK. 508 tests pass, including 126
+behavior fixtures. Frozen supported tools (ECJ 3.27.0, D8/R8
+8.2.47, apksigner 0.9, manifest-merger 32.5.3) produce
+byte-identical artefacts with zero unimplemented hits. Known gaps
+unchanged in kind: no JIT, guest bytecode still runs one thread at
+a time under the GIL, parallel streams run sequentially,
+`CompletableFuture` runs inline, periodic scheduling is
+unimplemented and fails visibly.
+
+- Hostile input hardening: dex materialization budget, zip64
+  bounds, a 512 MB zip entry cap, XML attribute, entity, and
+  ATTLIST expansion charges, DOM append fixes, an ATTLIST meta
+  cache, and a ResourceBundle zip entry cap. 2,788 deterministic
+  mutations that previously produced timeouts and panics now fail
+  cleanly. Residual bounds are named in the code: a few quadratic
+  paths remain on adversarial shapes, legit zip entries over
+  512 MB are refused, and the ResourceBundle disk path is still
+  uncapped.
+
+- Dex files with 512 or more class defs parse class defs on
+  bounded workers over immutable shared bytes, merging in class
+  index order with first error by index. `--threads <n>` (or
+  `DALVIKVM_THREADS=<n>`, arg wins) controls the count: 1 is fully
+  sequential, explicit 1 to 64 is honored exactly, above 64 fails
+  plainly, and the default caps at 4. Below 512 class defs parsing
+  is always sequential, and a refused thread spawn falls back to
+  sequential parsing with identical output.
+
+- Executor pools now run tasks on real guest worker threads
+  instead of inline: shutdown, `shutdownNow`, rejection policies,
+  cancel, exception causes, scheduled delay, ForkJoin and the
+  common pool, worker replacement, and queue identity and capacity
+  semantics. `Phaser` is a real implementation (parties, arrivals,
+  phase, termination, parents, `onAdvance`) instead of a no-op
+  returning 0, which had let a chunked-digest caller read a digest
+  array before its workers wrote it.
+
+- Differential fuzz round 2, five families, each with JDK-diffed
+  behavior fixtures: crypto (`HexFormat`, RSA), NIO (buffers,
+  `FileChannel`, memory mapping, directory streams, path
+  relativize), streams (lazy pipeline, collectors, `Optional`,
+  comparators), concurrent, and dates (`java.time` core plus
+  legacy date fixes).
+
+- Breaking for embedders: `CallbackTarget::Dex` now holds a
+  reference (`Dex(&'static CallbackDexTarget)`) instead of an
+  owned value, shrinking the enum from 216 to 16 bytes. Code
+  constructing or matching that variant needs updating.
+
+- Clippy is clean across all targets with no blanket
+  allow/expect added. Windows CI passes: the file-not-found
+  behavior test now normalizes host OS error wording, which
+  differs between Windows and Linux in both the JDK and this VM.
+
 ## [0.1.0-beta.2] - 2026-12-22
 
 Second beta, still a prerelease, not stable. Since beta.1: XML support

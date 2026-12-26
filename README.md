@@ -10,8 +10,8 @@ A single Rust binary that executes dex bytecode on Windows and Linux, runs dex-p
 [![Rust](https://img.shields.io/badge/rust-1.89%2B-orange.svg)](https://www.rust-lang.org)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-lightgrey.svg)](#)
 [![Spec](https://img.shields.io/badge/spec-DEX%20035%20%7C%20037%20%7C%20038%20%7C%20039-brightgreen.svg)](#)
-[![Tests](https://img.shields.io/badge/tests-457%20passed%20%7C%200%20failed-success.svg)](#)
-[![Version](https://img.shields.io/badge/version-0.1.0--beta.2-blue.svg)](#)
+[![Tests](https://img.shields.io/badge/tests-508%20passed%20%7C%200%20failed-success.svg)](#)
+[![Version](https://img.shields.io/badge/version-0.1.0--beta.3-blue.svg)](#)
 
 </div>
 
@@ -163,18 +163,18 @@ Core `java.util` data structures (`HashMap`, `TreeMap`, `LinkedHashMap`, `HashSe
 
 Prebuilt beta archives are attached to the prerelease on the
 [GitHub releases page](https://github.com/farhaanaliii/dalvikvm/releases):
-`dalvikvm-v0.1.0-beta.2-linux-x64.tar.gz`,
-`dalvikvm-v0.1.0-beta.2-linux-arm64.tar.gz`, and
-`dalvikvm-v0.1.0-beta.2-windows-x64.zip`, each with a matching
+`dalvikvm-v0.1.0-beta.3-linux-x64.tar.gz`,
+`dalvikvm-v0.1.0-beta.3-linux-arm64.tar.gz`, and
+`dalvikvm-v0.1.0-beta.3-windows-x64.zip`, each with a matching
 `.sha256` file. Verify the checksum before running the binary:
 
 ```bash
-sha256sum -c dalvikvm-v0.1.0-beta.2-linux-x64.tar.gz.sha256
-tar -xzf dalvikvm-v0.1.0-beta.2-linux-x64.tar.gz
-./dalvikvm-v0.1.0-beta.2-linux-x64/dalvikvm --version
+sha256sum -c dalvikvm-v0.1.0-beta.3-linux-x64.tar.gz.sha256
+tar -xzf dalvikvm-v0.1.0-beta.3-linux-x64.tar.gz
+./dalvikvm-v0.1.0-beta.3-linux-x64/dalvikvm --version
 ```
 
-On Windows, compare `(Get-FileHash .\dalvikvm-v0.1.0-beta.2-windows-x64.zip).Hash`
+On Windows, compare `(Get-FileHash .\dalvikvm-v0.1.0-beta.3-windows-x64.zip).Hash`
 against the contents of the `.sha256` file, then extract the zip and run
 `dalvikvm.exe --version` from the extracted folder. A beta is a prerelease:
 it is not marked as the latest stable release, and the known gaps below apply.
@@ -277,7 +277,7 @@ Anything else starting with a dash is `Unknown argument: <option>` and exit 1. T
 `--version` prints this project's own rich identity, clang-style. `-version` and `-showversion` print the same banner. The version comes from `Cargo.toml`, the single source the release scripts check:
 
 ```text
-dalvikvm 0.1.0-beta.2 (independent Dalvik VM in Rust)
+dalvikvm 0.1.0-beta.3 (independent Dalvik VM in Rust)
 Target: x86_64-unknown-linux-gnu
 Built: 2026-12-13, rustc 1.98.1 (48a229cea 2026-09-01), release
 Author: Farhan Ali
@@ -320,7 +320,7 @@ The `examples/` directory shows the API end to end:
 
 ## Testing
 
-Behavior fixtures diff dalvikvm output against a real JDK, byte for byte. That is proof for the covered programs, not full JDK parity. The suite has 457 tests, including 90 behavior fixtures, unit and integration tests, and hostile-input security regression suites:
+Behavior fixtures diff dalvikvm output against a real JDK, byte for byte. That is proof for the covered programs, not full JDK parity. The suite has 508 tests, including 126 behavior fixtures, unit and integration tests, and hostile-input security regression suites:
 
 ```bash
 cargo test --release --tests
