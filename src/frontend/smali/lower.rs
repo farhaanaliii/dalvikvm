@@ -5,7 +5,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::parser::{Class as AstClass, Method as AstMethod};
+use super::parser::{
+    Class as AstClass, Method as AstMethod, Payload as AstPayload, PayloadKind as AstPayloadKind,
+};
 use crate::ir::*;
 
 #[derive(Default)]
@@ -352,6 +354,7 @@ struct Lower<'a> {
     registers: u16,
     ins: u16,
     labels: HashMap<String, u32>,
+    ast_payloads: &'a [AstPayload],
     payloads: Vec<Payload>,
     register_lists: Vec<Box<[u16]>>,
     outs: u16,
@@ -419,6 +422,53 @@ impl Lower<'_> {
             .get(name)
             .copied()
             .ok_or_else(|| format!("undefined label ':{name}'"))
+    }
+
+    fn payload_index(&mut self, mnemonic: &str, text: &str) -> Result<u32, String> {
+        let name = text.strip_prefix(':').unwrap_or(text);
+        let ast = self
+            .ast_payloads
+            .iter()
+            .find(|payload| payload.label == name)
+            .ok_or_else(|| format!("{mnemonic} payload ':{name}' is not defined"))?;
+        let targets = |targets: &[usize]| {
+            targets
+                .iter()
+                .map(|target| InsnId(*target as u32))
+                .collect::<Vec<_>>()
+                .into_boxed_slice()
+        };
+        let payload = match (&ast.kind, mnemonic) {
+            (
+                AstPayloadKind::PackedSwitch { first_key, targets: ast_targets },
+                "packed-switch",
+            ) => Payload::PackedSwitch {
+                first_key: *first_key,
+                targets: targets(ast_targets),
+            },
+            (
+                AstPayloadKind::SparseSwitch { keys, targets: ast_targets },
+                "sparse-switch",
+            ) => Payload::SparseSwitch {
+                keys: keys.clone().into_boxed_slice(),
+                targets: targets(ast_targets),
+            },
+            (
+                AstPayloadKind::FillArray { element_width, data },
+                "fill-array-data",
+            ) => Payload::FillArray {
+                element_width: *element_width,
+                data: data.clone().into_boxed_slice(),
+            },
+            _ => {
+                return Err(format!(
+                    "{mnemonic} payload ':{name}' has the wrong payload kind"
+                ));
+            }
+        };
+        let index = self.payloads.len() as u32;
+        self.payloads.push(payload);
+        Ok(index)
     }
 
     fn insn(&mut self, mnemonic: &str, ops: &[String]) -> Result<Insn, String> {
@@ -595,6 +645,21 @@ impl Lower<'_> {
             let dst = u16::from(range || mnemonic.ends_with("/range"));
             let ty = self.builder.ty(ty);
             return Ok(make(Op::FilledNewArray, dst, ty.0, list_index));
+        }
+        if matches!(
+            mnemonic,
+            "packed-switch" | "sparse-switch" | "fill-array-data"
+        ) {
+            if ops.len() != 2 {
+                return Err(bad("register, :payload"));
+            }
+            let op = if mnemonic == "fill-array-data" {
+                Op::FillArrayData
+            } else {
+                Op::Switch
+            };
+            let index = self.payload_index(mnemonic, &ops[1])?;
+            return Ok(make(op, self.reg(&ops[0])?, index, 0));
         }
         let branch = [
             "if-eq", "if-ne", "if-lt", "if-ge", "if-gt", "if-le", "if-eqz", "if-nez", "if-ltz",
@@ -819,6 +884,7 @@ fn lower_method(
                 .iter()
                 .map(|(name, index)| (name.clone(), *index as u32))
                 .collect(),
+            ast_payloads: &method.payloads,
             payloads: Vec::new(),
             register_lists: Vec::new(),
             outs: 0,
@@ -1067,9 +1133,43 @@ mod tests {
     }
 
     #[test]
-    fn switch_and_fill_payloads_fail_by_name() {
-        // Payload directives have no parser AST yet, so the data
-        // a switch or fill-array-data needs never reaches here.
+    fn switch_and_fill_payloads_lower() {
+        let class = parse(".class Lx;\n.super Ljava/lang/Object;\n.method public static f(I)I\n.registers 2\npacked-switch p0, :pswitch\nconst/4 v0, 0x0\nreturn v0\n:one\nconst/4 v0, 0x1\nreturn v0\n:two\nconst/4 v0, 0x2\nreturn v0\n:pswitch\n.packed-switch 0x1\n:one\n:two\n.end packed-switch\n.end method\n.method public static g(I)I\n.registers 2\nsparse-switch p0, :sswitch\nconst/4 v0, 0x0\nreturn v0\n:big\nconst/4 v0, 0x1\nreturn v0\n:sswitch\n.sparse-switch\n-0x5 -> :big\n0x64 -> :big\n.end sparse-switch\n.end method\n.method public static h()[I\n.registers 2\nfill-array-data v0, :data\nreturn-object v0\n:data\n.array-data 4\n0x7\n0x8\n.end array-data\n.end method\n").unwrap();
+        let program = lower(&class).unwrap();
+        let methods = &program.classes[0].direct_methods;
+        let packed = methods[0].code.as_ref().unwrap();
+        assert_eq!(
+            (packed.insns[0].op, packed.insns[0].dst, packed.insns[0].src),
+            (Op::Switch, 1, 0)
+        );
+        assert_eq!(
+            packed.payloads[0],
+            Payload::PackedSwitch {
+                first_key: 1,
+                targets: vec![InsnId(3), InsnId(5)].into_boxed_slice(),
+            }
+        );
+        let sparse = methods[1].code.as_ref().unwrap();
+        assert_eq!(sparse.insns[0].op, Op::Switch);
+        assert_eq!(
+            sparse.payloads[0],
+            Payload::SparseSwitch {
+                keys: vec![-5, 100].into_boxed_slice(),
+                targets: vec![InsnId(3), InsnId(3)].into_boxed_slice(),
+            }
+        );
+        let fill = methods[2].code.as_ref().unwrap();
+        assert_eq!(
+            (fill.insns[0].op, fill.insns[0].dst, fill.insns[0].src),
+            (Op::FillArrayData, 0, 0)
+        );
+        assert_eq!(
+            fill.payloads[0],
+            Payload::FillArray {
+                element_width: 4,
+                data: vec![7, 0, 0, 0, 8, 0, 0, 0].into_boxed_slice(),
+            }
+        );
         for mnemonic in ["packed-switch", "sparse-switch", "fill-array-data"] {
             let class = parse(&format!(".class Lx;\n.super Ljava/lang/Object;\n.method public static main()V\n.registers 1\n{mnemonic} v0, :x\nreturn-void\n.end method\n")).unwrap();
             assert!(lower(&class).unwrap_err().contains(mnemonic));
