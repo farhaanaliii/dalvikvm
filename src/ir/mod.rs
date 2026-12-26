@@ -622,16 +622,14 @@ pub struct Method {
     /// receiver has no entry; an unannotated parameter is an
     /// empty inner box, never a shorter outer box.
     pub parameter_annotations: Box<[Box<[Annotation]>]>,
+    /// Annotation element default, annotation-type methods only.
+    pub annotation_default: Option<AnnotationValue>,
 }
 
 /// The aligned empty form every frontend starts from: one empty
 /// inner box per declared parameter.
 pub fn empty_parameter_annotations(parameters: usize) -> Box<[Box<[Annotation]>]> {
     (0..parameters).map(|_| Box::default()).collect()
-    /// One slot per proto parameter, explicit empty slots.
-    pub parameter_annotations: Box<[Box<[Annotation]>]>,
-    /// Annotation element default, annotation-type methods only.
-    pub annotation_default: Option<AnnotationValue>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
