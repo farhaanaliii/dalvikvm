@@ -363,7 +363,7 @@ fn emit_class(
                     reference: MethodId(method.method_idx),
                     access_flags: method.access_flags,
                     code: match &method.code {
-                        Some(code) => Some(emit_code(dex, code)?),
+                        Some(code) => Some(emit_code(dex, code, builder)?),
                         None => None,
                     },
                     annotations: def
@@ -430,7 +430,7 @@ fn insn(op: Op, dst: u16, src: u32, aux: u32) -> Insn {
     }
 }
 
-fn emit_code(dex: &DexFile, code: &CodeItem) -> Result<Code, String> {
+fn emit_code(dex: &DexFile, code: &CodeItem, builder: &mut Builder) -> Result<Code, String> {
     let stream = &code.insns;
     let mut index_of = HashMap::new();
     let mut pc = 0usize;
@@ -449,14 +449,14 @@ fn emit_code(dex: &DexFile, code: &CodeItem) -> Result<Code, String> {
             stream.len()
         ));
     }
-    let mut builder = CodeBuilder {
+    let mut builder_code = CodeBuilder {
         dex,
         code,
         index_of,
         payloads: Vec::new(),
         register_lists: Vec::new(),
     };
-    let mut insns = Vec::with_capacity(builder.index_of.len());
+    let mut insns = Vec::with_capacity(builder_code.index_of.len());
     let mut pc = 0usize;
     while pc < stream.len() {
         let unit = stream[pc];
@@ -464,7 +464,7 @@ fn emit_code(dex: &DexFile, code: &CodeItem) -> Result<Code, String> {
             pc += payload_len(stream, pc)?;
             continue;
         }
-        insns.push(emit_insn(&mut builder, pc)?);
+        insns.push(emit_insn(&mut builder_code, pc)?);
         pc += insn_len(stream, pc)?;
     }
     let tries = code
@@ -482,31 +482,31 @@ fn emit_code(dex: &DexFile, code: &CodeItem) -> Result<Code, String> {
                 .map(|(ty, addr)| {
                     Ok(Handler {
                         catch: Some(TypeId(*ty)),
-                        target: InsnId(builder.target(*addr as i64)?),
+                        target: InsnId(builder_code.target(*addr as i64)?),
                     })
                 })
                 .collect::<Result<_, String>>()?;
             if let Some(addr) = handler.catch_all_addr {
                 handlers.push(Handler {
                     catch: None,
-                    target: InsnId(builder.target(addr as i64)?),
+                    target: InsnId(builder_code.target(addr as i64)?),
                 });
             }
             Ok(Try {
-                start: InsnId(builder.target(item.start_addr as i64)?),
-                end: InsnId(builder.target(item.start_addr as i64 + item.insn_count as i64)?),
+                start: InsnId(builder_code.target(item.start_addr as i64)?),
+                end: InsnId(builder_code.target(item.start_addr as i64 + item.insn_count as i64)?),
                 handlers: handlers.into_boxed_slice(),
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
-    let debug = emit_debug(&builder);
+    let debug = emit_debug(builder, &builder_code);
     Ok(Code {
         registers: code.registers_size,
         ins: code.ins_size,
         outs: code.outs_size,
         insns: insns.into_boxed_slice(),
-        payloads: builder.payloads.into_boxed_slice(),
-        register_lists: builder.register_lists.into_boxed_slice(),
+        payloads: builder_code.payloads.into_boxed_slice(),
+        register_lists: builder_code.register_lists.into_boxed_slice(),
         tries: tries.into_boxed_slice(),
         debug,
     })
@@ -808,9 +808,9 @@ fn emit_payload(builder: &CodeBuilder, pc: usize, offset: i64) -> Result<Payload
     }
 }
 
-fn emit_debug(builder: &CodeBuilder) -> DebugInfo {
-    let dex = builder.dex;
-    let offset = builder.code.debug_info_off as usize;
+fn emit_debug(builder: &mut Builder, code_builder: &CodeBuilder) -> DebugInfo {
+    let dex = code_builder.dex;
+    let offset = code_builder.code.debug_info_off as usize;
     if offset == 0 || offset >= dex.raw_bytes.len() {
         return DebugInfo::default();
     }
@@ -826,7 +826,7 @@ fn emit_debug(builder: &CodeBuilder) -> DebugInfo {
         let mut locals: Vec<Local> = Vec::new();
         let mut open: HashMap<u16, usize> = HashMap::new();
         let record = |lines: &mut Vec<(InsnId, u32)>, pc: i64, line: u32| {
-            if let Ok(id) = builder.target(pc)
+            if let Ok(id) = code_builder.target(pc)
                 && lines.last() != Some(&(InsnId(id), line))
             {
                 lines.push((InsnId(id), line));
@@ -850,14 +850,25 @@ fn emit_debug(builder: &CodeBuilder) -> DebugInfo {
                     } else {
                         None
                     };
-                    let id = |value: u32| (value != u32::MAX).then_some(StringId(value));
+                    let string = |builder: &mut Builder, value: u32| -> Option<StringId> {
+                        value
+                            .checked_sub(1)
+                            .and_then(|index| dex.strings.get(index as usize))
+                            .map(|value| builder.string(value))
+                    };
+                    let name = string(builder, name);
+                    let ty = ty
+                        .checked_sub(1)
+                        .and_then(|index| dex.type_names.get(index as usize))
+                        .map(|descriptor| builder.ty(descriptor));
+                    let signature = signature.and_then(|value| string(builder, value));
                     open.insert(register, locals.len());
                     locals.push(Local {
-                        name: id(name),
-                        ty: (ty != u32::MAX).then_some(TypeId(ty)),
-                        signature: signature.and_then(id),
-                        start: InsnId(builder.target(pc).unwrap_or(0)),
-                        end: InsnId(builder.index_of.len() as u32),
+                        name,
+                        ty,
+                        signature,
+                        start: InsnId(code_builder.target(pc).unwrap_or(0)),
+                        end: InsnId(code_builder.index_of.len() as u32),
                         register,
                     });
                 }
@@ -865,13 +876,16 @@ fn emit_debug(builder: &CodeBuilder) -> DebugInfo {
                     let register = reader.read_uleb128()? as u16;
                     if op == 0x05 {
                         if let Some(index) = open.remove(&register) {
-                            locals[index].end =
-                                InsnId(builder.target(pc).unwrap_or(builder.index_of.len() as u32));
+                            locals[index].end = InsnId(
+                                code_builder
+                                    .target(pc)
+                                    .unwrap_or(code_builder.index_of.len() as u32),
+                            );
                         }
                     } else if let Some(index) = open.get(&register).copied() {
                         let mut local = locals[index].clone();
-                        local.start = InsnId(builder.target(pc).unwrap_or(0));
-                        local.end = InsnId(builder.index_of.len() as u32);
+                        local.start = InsnId(code_builder.target(pc).unwrap_or(0));
+                        local.end = InsnId(code_builder.index_of.len() as u32);
                         open.insert(register, locals.len());
                         locals.push(local);
                     }
@@ -934,5 +948,93 @@ mod tests {
             classes > 100 && insns > 1000,
             "{classes} classes {insns} insns"
         );
+    }
+
+    #[test]
+    fn debug_local_ids_are_interned_not_pool_indexes() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
+        let mut files: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+            .filter(|path| path.extension().is_some_and(|ext| ext == "dex"))
+            .collect();
+        files.sort();
+        let bytes = std::fs::read(&files[0]).unwrap();
+        let mut dex = DexFile::parse(&bytes).unwrap();
+        let name_pool = dex
+            .strings
+            .iter()
+            .position(|value| value == "main")
+            .unwrap();
+        let ty_pool = dex
+            .type_names
+            .iter()
+            .position(|value| value.starts_with('L'))
+            .unwrap();
+        assert!(name_pool > 0 && ty_pool > 0);
+        let uleb = |mut value: u32| {
+            let mut out = Vec::new();
+            loop {
+                let byte = (value & 0x7f) as u8;
+                value >>= 7;
+                out.push(if value == 0 { byte } else { byte | 0x80 });
+                if value == 0 {
+                    break;
+                }
+            }
+            out
+        };
+        let mut debug = vec![1, 0, 0x04, 0];
+        debug.extend(uleb(name_pool as u32 + 1));
+        debug.extend(uleb(ty_pool as u32 + 1));
+        debug.extend(uleb(name_pool as u32 + 1));
+        debug.push(0);
+        let offset = dex.raw_bytes.len() as u32;
+        std::sync::Arc::make_mut(&mut dex.raw_bytes).extend(debug);
+        let code = dex
+            .class_defs
+            .iter_mut()
+            .flat_map(|class| {
+                class
+                    .direct_methods
+                    .iter_mut()
+                    .chain(&mut class.virtual_methods)
+            })
+            .find_map(|method| method.code.as_mut())
+            .unwrap();
+        std::sync::Arc::make_mut(code).debug_info_off = offset;
+        let local_of = |program: &Program| {
+            program
+                .classes
+                .iter()
+                .flat_map(|class| class.direct_methods.iter().chain(&class.virtual_methods))
+                .filter_map(|method| method.code.as_ref())
+                .flat_map(|code| code.debug.locals.iter())
+                .find(|local| local.name.is_some() && local.ty.is_some())
+                .unwrap()
+                .clone()
+        };
+        let program = emit(&dex).unwrap();
+        let local = local_of(&program);
+        assert_eq!(&*program.strings[local.name.unwrap().index()], "main");
+        assert_eq!(
+            &*program.strings[program.types[local.ty.unwrap().index()].index()],
+            dex.type_names[ty_pool].as_str()
+        );
+        assert_eq!(&*program.strings[local.signature.unwrap().index()], "main");
+        dex.strings.insert(0, dex.strings[0].clone());
+        dex.type_names.insert(0, dex.type_names[0].clone());
+        let program = emit(&dex).unwrap();
+        let local = local_of(&program);
+        assert_eq!(
+            &*program.strings[local.name.unwrap().index()],
+            dex.strings[name_pool].as_str()
+        );
+        assert_eq!(
+            &*program.strings[program.types[local.ty.unwrap().index()].index()],
+            dex.type_names[ty_pool].as_str()
+        );
+        assert_ne!(local.name.unwrap().0, name_pool as u32);
+        assert_ne!(local.ty.unwrap().0, ty_pool as u32);
     }
 }

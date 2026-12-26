@@ -869,6 +869,21 @@ impl Program {
                     local.start.0, local.end.0
                 ));
             }
+            if let Some(name) = local.name {
+                self.check_string(name, "local name")?;
+            }
+            if let Some(ty) = local.ty {
+                self.check_type(ty, "local type")?;
+            }
+            if let Some(signature) = local.signature {
+                self.check_string(signature, "local signature")?;
+            }
+            if local.register >= code.registers {
+                return Err(format!(
+                    "local register {} out of range ({} registers)",
+                    local.register, code.registers
+                ));
+            }
         }
         Ok(())
     }
@@ -1015,5 +1030,52 @@ mod tests {
     fn branch_target_is_insn_index_checked() {
         let err = program(2).validate().unwrap_err();
         assert!(err.contains("branch target 2 out of range"), "{err}");
+    }
+
+    #[test]
+    fn debug_local_ids_and_register_are_checked() {
+        for local in [
+            Local {
+                name: Some(StringId(99)),
+                ty: None,
+                signature: None,
+                start: InsnId(0),
+                end: InsnId(1),
+                register: 0,
+            },
+            Local {
+                name: None,
+                ty: Some(TypeId(99)),
+                signature: None,
+                start: InsnId(0),
+                end: InsnId(1),
+                register: 0,
+            },
+            Local {
+                name: None,
+                ty: None,
+                signature: Some(StringId(99)),
+                start: InsnId(0),
+                end: InsnId(1),
+                register: 0,
+            },
+            Local {
+                name: None,
+                ty: None,
+                signature: None,
+                start: InsnId(0),
+                end: InsnId(1),
+                register: 1,
+            },
+        ] {
+            let mut program = program(1);
+            program.classes[0].direct_methods[0]
+                .code
+                .as_mut()
+                .unwrap()
+                .debug
+                .locals = vec![local].into_boxed_slice();
+            assert!(program.validate().is_err());
+        }
     }
 }
