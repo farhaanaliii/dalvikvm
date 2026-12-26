@@ -2294,13 +2294,28 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                 return Some(Err(unsupported_stream_error(c)));
             }
 
-            if zip_stream_remaining(ctx.vm, this_id).is_some() {
-                let mut bytes: Vec<i8> = Vec::new();
+            if let Some(stream) = zip_stream_in_chain(ctx.vm, this_id) {
+                // Reserve from the declared remaining, capped so a
+                // hostile declared size cannot force a huge
+                // allocation before any byte is actually read;
+                // growth past the cap is by actual chunks.
+                let remaining = match &stream {
+                    ZipStreamRef::Entry(reader) => reader.lock().unwrap().remaining(),
+                    ZipStreamRef::Input(state) => state.lock().unwrap().current.as_ref().map(|reader| reader.remaining()).unwrap_or(0),
+                };
+                let mut bytes: Vec<i8> = Vec::with_capacity(remaining.min(1024 * 1024) as usize);
                 let mut chunk = [0u8; 8192];
                 loop {
-                    let n = match read_zip_stream_chunk(ctx.vm, this_id, &mut chunk).unwrap() {
+                    let n = match &stream {
+                        ZipStreamRef::Entry(reader) => reader.lock().unwrap().read(&mut chunk),
+                        ZipStreamRef::Input(state) => match state.lock().unwrap().current.as_mut() {
+                            Some(reader) => reader.read(&mut chunk),
+                            None => Ok(0),
+                        },
+                    };
+                    let n = match n {
                         Ok(n) => n,
-                        Err(e) => return Some(Err(e)),
+                        Err(e) => return Some(Err(format!("java.util.zip.ZipException: {}", e))),
                     };
                     if n == 0 {
                         break;
