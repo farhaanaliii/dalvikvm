@@ -235,7 +235,7 @@ pub(super) fn parse_double(core: &str) -> Option<f64> {
     match core { "Infinity" | "+Infinity" => Some(f64::INFINITY), "-Infinity" => Some(f64::NEG_INFINITY), "NaN" => Some(f64::NAN), _ => core.parse().ok() }
 }
 
-fn annotation_int(text: &str) -> Option<i128> {
+pub(super) fn annotation_int(text: &str) -> Option<i128> {
     let (sign, digits) = match text.strip_prefix('-') { Some(rest) => (-1i128, rest), None => (1, text.strip_prefix('+').unwrap_or(text)) };
     let value = match digits.strip_prefix("0x") { Some(hex) => i128::from_str_radix(hex, 16).ok()?, None => digits.parse::<i128>().ok()? };
     Some(sign * value)
@@ -476,15 +476,13 @@ fn annotation_assign(builder: &mut AnnotationBuilder, name: String, parts: Vec<S
     Ok(None)
 }
 
-fn payload_int(text: &str) -> Option<i128> { annotation_int(text) }
-
 fn payload_start(head: &str, tokens: &[Token], line: u32, method: &Method) -> Result<PendingPayload, ParseError> {
     let label = method.labels.last().filter(|(_, index)| *index == method.insns.len()).map(|(name, _)| name.clone()).ok_or_else(|| err(line, &format!("payload {head} needs a preceding :label at the payload")))?;
     let parts = texts(&tokens[1..]);
     let kind = match head {
         ".packed-switch" => {
             let [first] = parts.as_slice() else { return Err(err(line, &format!("malformed .packed-switch header, expected .packed-switch <first-key>, got '{}'", parts.join(" ")))); };
-            let first_key = payload_int(first).and_then(|value| i32::try_from(value).ok()).ok_or_else(|| err(line, &format!("malformed .packed-switch first key '{first}'")))?;
+            let first_key = annotation_int(first).and_then(|value| i32::try_from(value).ok()).ok_or_else(|| err(line, &format!("malformed .packed-switch first key '{first}'")))?;
             PendingKind::Packed { first_key, targets: Vec::new() }
         }
         ".sparse-switch" => {
@@ -510,7 +508,7 @@ fn payload_entry(payload: &mut PendingPayload, tokens: &[Token], line: u32) -> R
         PendingKind::Sparse { entries } => {
             let [key, arrow, target] = parts.as_slice() else { return Err(err(line, &format!("malformed .sparse-switch entry, expected <key> -> :label, got '{}'", parts.join(" ")))); };
             if arrow != "->" { return Err(err(line, &format!("malformed .sparse-switch entry, expected <key> -> :label, got '{}'", parts.join(" ")))); }
-            let key = payload_int(key).and_then(|value| i32::try_from(value).ok()).ok_or_else(|| err(line, &format!("malformed .sparse-switch key '{key}'")))?;
+            let key = annotation_int(key).and_then(|value| i32::try_from(value).ok()).ok_or_else(|| err(line, &format!("malformed .sparse-switch key '{key}'")))?;
             if let Some((last, _, _)) = entries.last() {
                 if key == *last { return Err(err(line, &format!("duplicate .sparse-switch key {key}"))); }
                 if key < *last { return Err(err(line, &format!(".sparse-switch keys must increase, got {key} after {last}"))); }
@@ -527,7 +525,7 @@ fn payload_entry(payload: &mut PendingPayload, tokens: &[Token], line: u32) -> R
                     _ => (part.as_str(), None),
                 };
                 if suffix_width.is_some_and(|suffix| suffix != width) { return Err(err(line, &format!(".array-data element '{part}' width does not match element width {width}"))); }
-                let value = payload_int(core).ok_or_else(|| err(line, &format!("malformed .array-data element '{part}'")))?;
+                let value = annotation_int(core).ok_or_else(|| err(line, &format!("malformed .array-data element '{part}'")))?;
                 let bits = u32::from(width) * 8;
                 if value < -(1i128 << (bits - 1)) || value >= (1i128 << bits) { return Err(err(line, &format!(".array-data element '{part}' does not fit element width {width}"))); }
                 data.extend_from_slice(&(value as u64).to_le_bytes()[..usize::from(width)]);

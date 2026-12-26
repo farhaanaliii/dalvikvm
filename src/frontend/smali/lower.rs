@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::parser::{
-    char_literal, parse_double, parse_float, unescape, Annotation as AstAnnotation, AnnotationValue as AstValue, Class as AstClass,
+    annotation_int, char_literal, parse_double, parse_float, unescape, Annotation as AstAnnotation, AnnotationValue as AstValue, Class as AstClass,
     Local as AstLocal, Method as AstMethod, Param as AstParam, Payload as AstPayload,
     PayloadKind as AstPayloadKind,
 };
@@ -1034,17 +1034,7 @@ fn const_literal(text: &str, wide: bool, mnemonic: &str) -> Result<i64, String> 
 
 fn parse_int(text: &str) -> Result<i64, String> {
     let text = text.trim_end_matches(['L', 'l']);
-    let (sign, digits) = match text.strip_prefix('-') {
-        Some(rest) => (-1i64, rest),
-        None => (1, text.strip_prefix('+').unwrap_or(text)),
-    };
-    let value = if let Some(hex) = digits.strip_prefix("0x") {
-        i64::from_str_radix(hex, 16)
-    } else {
-        digits.parse()
-    }
-    .map_err(|_| format!("bad integer '{text}'"))?;
-    Ok(sign * value)
+    annotation_int(text).and_then(|value| i64::try_from(value).ok()).ok_or_else(|| format!("bad integer '{text}'"))
 }
 
 fn debug_string(builder: &mut Builder, text: Option<&str>, line: u32) -> Result<Option<StringId>, String> {
@@ -1700,13 +1690,11 @@ mod tests {
 
     #[test]
     fn integer_literal_grammar_is_pinned() {
-        for (text, want) in [("0", 0), ("010", 10), ("+5", 5), ("+-5", -5), ("-+5", -5), ("--5", 5), ("++5", 5), ("-0x10", -16), ("0x7fffffffffffffff", i64::MAX), ("9223372036854775807", i64::MAX), ("5LL", 5), ("5l", 5), ("-5L", -5)] {
+        for (text, want) in [("0", 0), ("010", 10), ("+5", 5), ("+-5", -5), ("-+5", -5), ("--5", 5), ("++5", 5), ("-0x10", -16), ("0x7fffffffffffffff", i64::MAX), ("9223372036854775807", i64::MAX), ("-9223372036854775808", i64::MIN), ("-0x8000000000000000", i64::MIN), ("5LL", 5), ("5l", 5), ("-5L", -5)] {
             assert_eq!(parse_int(text).unwrap(), want, "{text}");
         }
 
-        // Named gap: i64::MIN is rejected today in both forms. It
-        // flips only on a direct decision to accept it.
-        for text in ["0X10", "0b10", "0o10", "1_000", "-", "+", "0x", "9223372036854775808", "-9223372036854775808", "-0x8000000000000000", "170141183460469231731687303715884105728"] {
+        for text in ["0X10", "0b10", "0o10", "1_000", "-", "+", "0x", "9223372036854775808", "170141183460469231731687303715884105728"] {
             assert_eq!(parse_int(text).unwrap_err(), format!("bad integer '{text}'"), "{text}");
         }
 
