@@ -58,6 +58,17 @@ pub(crate) mod smali;
 pub fn parse_smali(source: &str) -> Result<dex::DexFile, String> {
     dex::DexFile::from_program(&smali::parse_to_ir(source)?)
 }
+
+/// Amplification budget for smali classes, same shape as dex:
+/// 32x loaded bytes plus 16 MiB.
+pub fn smali_amplification_budget(loaded_bytes: u64) -> u64 { smali::parser::amplification_budget(loaded_bytes) }
+
+/// Like [`parse_smali`], but class charges accumulate in
+/// `charged` across every unit the caller loads, so splitting
+/// classes across files cannot dodge the budget.
+pub fn parse_smali_charged(source: &str, charged: &mut u64, budget: u64) -> Result<dex::DexFile, String> {
+    dex::DexFile::from_program(&smali::parse_to_ir_charged(source, charged, budget)?)
+}
 #[doc(hidden)]
 pub mod hash;
 #[doc(hidden)]

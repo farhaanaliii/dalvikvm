@@ -273,6 +273,7 @@ const MAX_TOTAL_LOAD_BYTES: u64 = 512 * 1024 * 1024;
 struct LoadBudget {
     entries: usize,
     bytes: u64,
+    smali_charged: u64,
 }
 
 impl LoadBudget {
@@ -337,8 +338,12 @@ fn read_capped_file(path: &Path, label: &str, kind: &str) -> Result<Vec<u8>, Str
     read_capped(file, label, kind)
 }
 
-fn push_smali(result: &mut Vec<Arc<DexFile>>, source: &str, label: &str, verbose: bool) -> Result<(), String> {
-    let dex = dalvikvm::parse_smali(source).map_err(|e| format!("'{}': {}", label, e))?;
+fn push_smali(result: &mut Vec<Arc<DexFile>>, source: &str, label: &str, verbose: bool, budget: &mut LoadBudget) -> Result<(), String> {
+    // One shared charge across bootclasspath and classpath:
+    // the budget grows with total loaded bytes, the charge
+    // never resets per file, directory, or archive entry.
+    let limit = dalvikvm::smali_amplification_budget(budget.bytes);
+    let dex = dalvikvm::parse_smali_charged(source, &mut budget.smali_charged, limit).map_err(|e| format!("'{}': {}", label, e))?;
     if verbose {
         eprintln!("[Loaded smali: {}]", label);
     }
@@ -384,7 +389,7 @@ fn load_dex_from_path(path_str: &str, verbose: bool, threads: usize, budget: &mu
             let data = read_capped_file(path, path_str, "Smali file")?;
             budget.reconcile(path_str, size, data.len() as u64)?;
             let source = String::from_utf8(data).map_err(|_| format!("'{}': smali source is not valid UTF-8", path_str))?;
-            push_smali(&mut result, &source, path_str, verbose)?;
+            push_smali(&mut result, &source, path_str, verbose, budget)?;
             return Ok(result);
         }
 
@@ -443,7 +448,7 @@ fn load_dex_from_path(path_str: &str, verbose: bool, threads: usize, budget: &mu
                 budget.reconcile(&label, entry_size, data.len() as u64)?;
                 if smali {
                     let source = String::from_utf8(data).map_err(|_| format!("'{}': smali source is not valid UTF-8", label))?;
-                    push_smali(&mut result, &source, &label, verbose)?;
+                    push_smali(&mut result, &source, &label, verbose, budget)?;
                 } else {
                     push_dex(&mut result, &data, &label, verbose, threads)?;
                 }
@@ -490,7 +495,7 @@ fn load_dex_from_path(path_str: &str, verbose: bool, threads: usize, budget: &mu
             budget.reconcile(&label, size, data.len() as u64)?;
             if smali {
                 let source = String::from_utf8(data).map_err(|_| format!("'{}': smali source is not valid UTF-8", label))?;
-                push_smali(&mut result, &source, &label, verbose)?;
+                push_smali(&mut result, &source, &label, verbose, budget)?;
             } else {
                 push_dex(&mut result, &data, &label, verbose, threads)?;
             }

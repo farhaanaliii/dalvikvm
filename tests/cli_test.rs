@@ -557,3 +557,33 @@ fn cli_multi_class_smali_file_directory_archive() {
 
     std::fs::remove_dir_all(&base).ok();
 }
+
+#[test]
+fn cli_smali_amplification_guard_names_file_and_split_cannot_dodge() {
+    let base = std::env::temp_dir().join(format!("dalvikvm-cli-amplification-{}", std::process::id()));
+    std::fs::remove_dir_all(&base).ok();
+    std::fs::create_dir_all(&base).expect("amplification dir");
+    let tiny = |start: usize, count: usize| (start..start + count).map(|i| format!(".class LC{i};\n")).collect::<String>();
+
+    // 50k tiny classes in one file exceed 32x loaded bytes
+    // plus 16 MiB at the measured per-class charge.
+    let file = base.join("tiny.smali");
+    std::fs::write(&file, tiny(0, 50_000)).expect("write tiny file");
+    let out = run(&["-cp", file.to_str().expect("tiny path"), "Main"]);
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains(&format!("'{}': smali line", file.display())), "{}", stderr(&out));
+    assert!(stderr(&out).contains("smali classes materialized size exceeds amplification budget"), "{}", stderr(&out));
+
+    // Split into two directory files, each under alone, the
+    // shared charge still fails on the second sorted file.
+    let dir = base.join("split");
+    std::fs::create_dir_all(&dir).expect("split dir");
+    std::fs::write(dir.join("a-first.smali"), tiny(0, 30_000)).expect("write first split");
+    std::fs::write(dir.join("b-second.smali"), tiny(30_000, 30_000)).expect("write second split");
+    let out = run(&["-cp", dir.to_str().expect("split path"), "Main"]);
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("b-second.smali"), "{}", stderr(&out));
+    assert!(stderr(&out).contains("smali classes materialized size exceeds amplification budget"), "{}", stderr(&out));
+
+    std::fs::remove_dir_all(&base).ok();
+}

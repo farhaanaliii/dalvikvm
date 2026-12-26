@@ -636,7 +636,21 @@ fn parse_local(tokens: &[Token], line: u32, method: &Method) -> Result<Local, Pa
     Ok(Local { name, ty, signature, start: method.insns.len(), end: method.insns.len(), register: debug_register(register, line, ".local")?, line })
 }
 
+// Measured materialized cost of one tiny class is about
+// 0.87 KiB of RSS; charge that estimate per .class against the
+// same amplification shape the dex frontend uses, 32x loaded
+// bytes plus 16 MiB, so a tiny-class file cannot expand without
+// a named bound. This is a policy estimate, not a count cap.
+pub const CLASS_MATERIALIZED_BYTES: u64 = 896;
+
+pub fn amplification_budget(loaded_bytes: u64) -> u64 { loaded_bytes.saturating_mul(32).saturating_add(16 * 1024 * 1024) }
+
 pub fn parse_all(source: &str) -> Result<Vec<Class>, ParseError> {
+    let mut charged = 0;
+    parse_all_charged(source, &mut charged, amplification_budget(source.len() as u64))
+}
+
+pub fn parse_all_charged(source: &str, charged: &mut u64, budget: u64) -> Result<Vec<Class>, ParseError> {
     let lines = lex(source).map_err(|e| err(e.line, &e.message))?;
     let mut classes: Vec<Class> = Vec::new();
     let mut seen: HashSet<&str> = HashSet::new();
@@ -824,6 +838,8 @@ pub fn parse_all(source: &str) -> Result<Vec<Class>, ParseError> {
                 let (name, access) = parts.split_last().ok_or_else(|| err(line, ".class needs a type"))?;
                 check_descriptor(".class", name, line, true)?;
                 check_access(".class", access, line)?;
+                *charged = charged.saturating_add(CLASS_MATERIALIZED_BYTES);
+                if *charged > budget { return Err(err(line, &format!("smali classes materialized size exceeds amplification budget {budget}"))); }
                 if !seen.insert(tokens.last().unwrap().text.as_str()) { return Err(err(line, &format!("duplicate .class {name} in this file"))); }
                 if !class.name.is_empty() {
                     if let Some((param_line, _)) = param_open { return Err(err(line, &format!("unterminated .param started at line {param_line}"))); }
@@ -1402,6 +1418,26 @@ mod tests {
         let param = parse_all(".class La;\n.method public f(I)V\n.param p0, \"value\"\n.registers 2\nreturn-void\n.end method\n.class Lb;\n.method public g(I)V\n.param p0\n.annotation runtime LMeta;\n.end annotation\n.end param\n.registers 2\nreturn-void\n.end method\n").unwrap();
         assert_eq!((param[0].methods[0].params.len(), param[0].methods[0].params[0].annotations.len()), (1, 0));
         assert_eq!((param[1].methods[0].params.len(), param[1].methods[0].params[0].annotations.len()), (1, 1));
+    }
+
+    #[test]
+    fn class_amplification_budget_boundary_and_split_cumulative() {
+        // Exact math: the measured 100k tiny-class source was
+        // 1,588,890 bytes, so its budget admits 75,470 classes
+        // at the 896 byte charge and refuses the next one.
+        assert_eq!(amplification_budget(1_588_890), 67_621_696);
+        assert_eq!(67_621_696 / CLASS_MATERIALIZED_BYTES, 75_470);
+        // Boundary cheaply: exactly two charges pass, third fails by name.
+        let mut charged = 0;
+        let budget = 2 * CLASS_MATERIALIZED_BYTES;
+        assert_eq!(parse_all_charged(".class La;\n.class Lb;\n", &mut charged, budget).unwrap().len(), 2);
+        assert_eq!(charged, budget);
+        // Split across units cannot dodge: the same charge
+        // carries into the next parse and fails there.
+        let error = parse_all_charged(".class Lc;\n", &mut charged, budget).unwrap_err();
+        assert_eq!((error.line, error.message.as_str()), (1, "smali classes materialized size exceeds amplification budget 1792"));
+        // Legit classes sit far under the default budget.
+        assert_eq!(parse_all(".class public La;\n.super Ljava/lang/Object;\n.field public count:I\n.method public static f()V\n.registers 1\nreturn-void\n.end method\n").unwrap().len(), 1);
     }
 
     #[test]
