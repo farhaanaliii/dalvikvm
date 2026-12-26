@@ -254,7 +254,7 @@ fn cli_smali_hello_executes_and_wrong_inputs_fail_by_name() {
     }
 
     let help = run(&["--help"]);
-    assert!(stdout(&help).contains("A .smali file on -cp runs"), "{}", stdout(&help));
+    assert!(stdout(&help).contains("A .smali file on -cp, in a classpath directory, or inside an"), "{}", stdout(&help));
     assert_eq!(stdout(&help).matches("-Xno-dex2oat").count(), 1, "{}", stdout(&help));
     assert!(!stdout(&help).contains("-Xnodex2oat"), "{}", stdout(&help));
 
@@ -420,6 +420,83 @@ fn cli_load_caps_are_central_before_slurp() {
     assert!(!out.status.success());
     assert!(stderr(&out).contains(&format!("Classpath entry '{}!/b.dex' exceeds the 536870912 byte loaded dex/smali total limit across bootclasspath and classpath", archive.display())), "{}", stderr(&out));
     assert!(stdout(&out).is_empty());
+
+    std::fs::remove_dir_all(&base).ok();
+}
+
+fn write_archive(path: &std::path::Path, entries: &[(&str, &[u8])]) {
+    use std::io::Write;
+
+    let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, data) in entries {
+        writer.start_file(*name, zip::write::SimpleFileOptions::default()).expect("start archive entry");
+        writer.write_all(data).expect("write archive entry");
+    }
+
+    let bytes = writer.finish().expect("finish archive").into_inner();
+    std::fs::write(path, bytes).expect("write archive");
+}
+
+#[test]
+fn cli_archive_loads_smali_and_dex_sorted() {
+    let base = std::env::temp_dir().join(format!("dalvikvm-cli-archive-{}", std::process::id()));
+    std::fs::remove_dir_all(&base).ok();
+    std::fs::create_dir_all(&base).expect("archive dir");
+    let hello = |text: &str| include_str!("fixtures/ir/Hello.smali").replace("\"hello\"", &format!("\"{}\"", text));
+    let dex = std::fs::read(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ArrayInstanceofBehavior.dex")).expect("read dex fixture");
+
+    // Mixed archive: uppercase extensions load, nested paths load,
+    // other entries and nested archives are ignored, sorted entry
+    // order is deterministic, duplicate class first sorted wins.
+    let mixed = base.join("mixed.jar");
+    write_archive(&mixed, &[
+        ("z-second.smali", hello("second").as_bytes()),
+        ("notes.txt", b"not smali"),
+        ("nested.jar", b"PK\x03\x04not a real archive"),
+        ("a-first.smali", hello("first").as_bytes()),
+        ("sub/Hello.SMALI", hello("nested").as_bytes()),
+        ("CLASSES2.DEX", &dex),
+    ]);
+    for _ in 0..3 {
+        let out = run(&["-verbose:class", "-cp", mixed.to_str().expect("mixed path"), "Hello"]);
+        assert!(out.status.success(), "{}", stderr(&out));
+        assert_eq!(stdout(&out), "first\n");
+        let err = stderr(&out);
+        let dex_at = err.find("mixed.jar!/CLASSES2.DEX").expect("dex entry loaded");
+        let first_at = err.find("mixed.jar!/a-first.smali").expect("first smali loaded");
+        let nested_at = err.find("mixed.jar!/sub/Hello.SMALI").expect("nested smali loaded");
+        let second_at = err.find("mixed.jar!/z-second.smali").expect("second smali loaded");
+        assert!(dex_at < first_at && first_at < nested_at && nested_at < second_at, "{}", err);
+    }
+
+    // A smali-only apk runs, and malformed smali names archive and entry.
+    let apk = base.join("hello.apk");
+    write_archive(&apk, &[("Hello.smali", hello("hello").as_bytes())]);
+    let out = run(&["-cp", apk.to_str().expect("apk path"), "Hello"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stdout(&out), "hello\n");
+
+    let bad = base.join("bad.zip");
+    write_archive(&bad, &[("sub/Bad.smali", b".class public LBad;\n.bogus\n")]);
+    let out = run(&["-cp", bad.to_str().expect("bad path"), "Bad"]);
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains(&format!("'{}!/sub/Bad.smali': smali line 2: unsupported directive .bogus outside method", bad.display())), "{}", stderr(&out));
+    assert!(stdout(&out).is_empty());
+
+    // Empty and no-loadable archives fail with the same wording.
+    let empty = base.join("empty.zip");
+    write_sparse_archive(&empty, &[]);
+    let notes = base.join("notes.jar");
+    write_archive(&notes, &[("notes.txt", b"hello")]);
+    for archive in [&empty, &notes] {
+        let out = run(&["-cp", archive.to_str().expect("archive path"), "Hello"]);
+        assert!(!out.status.success(), "{}", archive.display());
+        assert!(stderr(&out).contains(&format!("No .dex or .smali files found inside archive '{}'", archive.display())), "{}", stderr(&out));
+        assert!(stdout(&out).is_empty());
+    }
+
+    let help = run(&["--help"]);
+    assert!(stdout(&help).contains("archive\n  -classpath <path>       containing .dex or .smali entries"), "{}", stdout(&help));
 
     std::fs::remove_dir_all(&base).ok();
 }

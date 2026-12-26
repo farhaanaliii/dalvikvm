@@ -35,13 +35,17 @@ unchanged. There is no -jar option; put the dex file on -cp instead.
 An .apk, or a .jar packaged with classes.dex inside (how D8/ECJ ship
 in some Android toolchains), also works on -cp: the dex inside runs.
 A normal Java .jar of JVM .class files does not run.
-A .smali file on -cp runs through the smali frontend (minimal
-slice: unsupported directives and mnemonics fail by name). The
-class argument itself is still a class name, not a file.
+A .smali file on -cp, in a classpath directory, or inside an
+archive runs through the smali frontend (minimal slice: unsupported
+directives and mnemonics fail by name). Archive .dex and .smali
+entries load in sorted entry-name order; the extension match is
+case-insensitive. The class argument itself is still a class name,
+not a file.
 
 Options that do something here:
-  -cp <path>              classpath: .dex file, archive containing dex
-  -classpath <path>       (.apk, or .jar with classes.dex), or directory
+  -cp <path>              classpath: .dex or .smali file, archive
+  -classpath <path>       containing .dex or .smali entries (.apk, or
+                          .jar with classes.dex), or directory
                           of .dex and .smali files (top level only,
                           loaded in sorted file-name order). Entries
                           are separated by ':' (';' on Windows).
@@ -143,7 +147,7 @@ fn check_input_kinds(class_name: &str, entries: &[&str]) {
 
     for entry in entries {
         if has_ext(entry, "class") || has_ext(entry, "java") {
-            cli_error(&format!("Unsupported classpath entry '{}': expected a .dex file, an archive containing dex (.apk, or .jar with classes.dex), or a directory of .dex and .smali files.", entry));
+            cli_error(&format!("Unsupported classpath entry '{}': expected a .dex or .smali file, an archive containing .dex or .smali entries (.apk, or .jar with classes.dex), or a directory of .dex and .smali files.", entry));
         }
     }
 }
@@ -344,13 +348,24 @@ fn push_smali(result: &mut Vec<Arc<DexFile>>, source: &str, label: &str, verbose
 }
 
 fn push_dex(result: &mut Vec<Arc<DexFile>>, data: &[u8], label: &str, verbose: bool, threads: usize) -> Result<(), String> {
-    let dex = DexFile::parse_with_threads(data, threads)?;
+    let dex = DexFile::parse_with_threads(data, threads).map_err(|e| format!("'{}': {}", label, e))?;
     if verbose {
         eprintln!("[Loaded {}]", label);
     }
 
     result.push(Arc::new(dex));
     Ok(())
+}
+
+fn archive_entry_smali(name: &str) -> Option<bool> {
+    let bytes = name.as_bytes();
+    if bytes.len() >= 6 && bytes[bytes.len() - 6..].eq_ignore_ascii_case(b".smali") {
+        Some(true)
+    } else if bytes.len() >= 4 && bytes[bytes.len() - 4..].eq_ignore_ascii_case(b".dex") {
+        Some(false)
+    } else {
+        None
+    }
 }
 
 fn load_dex_from_path(path_str: &str, verbose: bool, threads: usize, budget: &mut LoadBudget) -> Result<Vec<Arc<DexFile>>, String> {
@@ -385,42 +400,53 @@ fn load_dex_from_path(path_str: &str, verbose: bool, threads: usize, budget: &mu
             magic_len += read;
         }
 
-        if magic_len == magic.len() && &magic == b"PK\x03\x04" {
+        if magic_len == magic.len() && (&magic == b"PK\x03\x04" || &magic == b"PK\x05\x06") {
             let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("Invalid zip archive '{}': {}", path_str, e))?;
             if archive.len() > MAX_ARCHIVE_ENTRIES {
                 return Err(format!("Archive '{}' has {} entries, over the {} entry limit", path_str, archive.len(), MAX_ARCHIVE_ENTRIES));
             }
 
-            let mut dex_names = Vec::new();
+            // Any entry path may carry a class: the extension match
+            // is case-insensitive like single files and directories,
+            // sorted entry-name order is deterministic, and a
+            // duplicate class resolves to the first sorted entry.
+            // Nested archives and other entries are ignored.
+            let mut names = Vec::new();
             for i in 0..archive.len() {
                 let zip_file = archive.by_index(i).map_err(|e| format!("Zip entry error in '{}': {}", path_str, e))?;
                 let name = zip_file.name().map_err(|e| format!("Zip entry error in '{}': {}", path_str, e))?.into_owned();
-                if name.ends_with(".dex") {
-                    dex_names.push(name);
+                if archive_entry_smali(&name).is_some() {
+                    names.push(name);
                 }
             }
 
-            dex_names.sort();
-            dex_names.dedup();
+            names.sort();
+            names.dedup();
 
-            if dex_names.is_empty() {
-                return Err(format!("No .dex files found inside archive '{}'", path_str));
+            if names.is_empty() {
+                return Err(format!("No .dex or .smali files found inside archive '{}'", path_str));
             }
 
-            let mut entries = Vec::with_capacity(dex_names.len());
-            for name in dex_names {
+            let mut entries = Vec::with_capacity(names.len());
+            for name in names {
+                let smali = archive_entry_smali(&name).expect("selected archive entry kind");
                 let label = format!("{}!/{}", path.display(), name);
                 let entry_size = archive.by_name(&name).map_err(|e| format!("Zip entry error in '{}': {}", path_str, e))?.size();
-                check_load_size("Dex entry", &label, entry_size)?;
+                check_load_size(if smali { "Smali entry" } else { "Dex entry" }, &label, entry_size)?;
                 budget.charge(&label, entry_size)?;
-                entries.push((name, label, entry_size));
+                entries.push((name, label, smali, entry_size));
             }
 
-            for (name, label, entry_size) in entries {
+            for (name, label, smali, entry_size) in entries {
                 let zip_file = archive.by_name(&name).map_err(|e| format!("Zip entry error in '{}': {}", path_str, e))?;
-                let data = read_capped(zip_file, &label, "Dex entry")?;
+                let data = read_capped(zip_file, &label, if smali { "Smali entry" } else { "Dex entry" })?;
                 budget.reconcile(&label, entry_size, data.len() as u64)?;
-                push_dex(&mut result, &data, &label, verbose, threads)?;
+                if smali {
+                    let source = String::from_utf8(data).map_err(|_| format!("'{}': smali source is not valid UTF-8", label))?;
+                    push_smali(&mut result, &source, &label, verbose)?;
+                } else {
+                    push_dex(&mut result, &data, &label, verbose, threads)?;
+                }
             }
         } else {
             check_load_size("Dex file", path_str, size)?;
