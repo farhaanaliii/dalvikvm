@@ -647,7 +647,6 @@ impl Program {
         check_unique(self.fields.iter().copied(), "field")?;
         check_unique(self.methods.iter().copied(), "method")?;
         check_unique(self.method_handles.iter().copied(), "method handle")?;
-        check_unique(self.classes.iter().map(|class| class.ty), "class")?;
         let mut call_sites: HashMap<_, Vec<&[AnnotationValue]>> = HashMap::new();
         for site in &self.call_sites {
             let seen = call_sites
@@ -710,6 +709,18 @@ impl Program {
             }
             for arg in &site.args {
                 self.validate_value(arg)?;
+            }
+        }
+        let mut class_types: Vec<TypeId> = Vec::with_capacity(self.classes.len());
+        for class in &self.classes {
+            self.check_type(class.ty, "class")?;
+            class_types.push(class.ty);
+        }
+        class_types.sort_unstable();
+        for pair in class_types.windows(2) {
+            if pair[0] == pair[1] {
+                let name = &self.strings[self.types[pair[0].index()].index()];
+                return Err(format!("duplicate class definition for {name}"));
             }
         }
         for class in &self.classes {
@@ -1322,6 +1333,22 @@ mod tests {
             aux: 0,
         };
         assert_eq!(insn.const_i64(&[Payload::WideConst(-42)]), Some(-42));
+    }
+
+    #[test]
+    fn duplicate_class_type_is_rejected_by_name() {
+        let mut duplicate = program(1);
+        let class = duplicate.classes[0].clone();
+        duplicate.classes = vec![duplicate.classes[0].clone(), class].into_boxed_slice();
+        assert_eq!(duplicate.validate().unwrap_err(), "duplicate class definition for Ljava/lang/Object;");
+        let mut distinct = program(1);
+        distinct.strings = vec![Arc::from("Ljava/lang/Object;"), Arc::from("main"), Arc::from("Lb;")].into_boxed_slice();
+        distinct.types = vec![StringId(0), StringId(2)].into_boxed_slice();
+        let mut second = distinct.classes[0].clone();
+        second.ty = TypeId(1);
+        second.direct_methods = Box::new([]);
+        distinct.classes = vec![distinct.classes[0].clone(), second].into_boxed_slice();
+        distinct.validate().unwrap();
     }
 
     #[test]
