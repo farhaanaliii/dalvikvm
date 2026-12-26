@@ -35,11 +35,14 @@ loaded units, 256 MiB each, 512 MiB total) are policy limits,
 not format limits; README Command-Line Interface is the central
 statement. Smali is a minimal frontend slice: unsupported
 directives and mnemonics fail by name, several classes
-per file is a local extension, and parsed tries,
-annotations, debug info, payloads,
-and field initial values do not reach execution or reflection
-yet. A `.smali` class argument and `.class` or `.java`
-classpath entries fail by name with usage.
+per file is a local extension. Try/catch ranges, class,
+field, and method annotations, parameter names, and
+referenced payloads lower into the IR; debug info is
+partial, and parameter annotations, static field initial
+values, and method handle and method type annotation
+values fail by name as having no IR home yet. A `.smali`
+class argument and `.class` or `.java` classpath entries
+fail by name with usage.
 
 ## Supported tools
 

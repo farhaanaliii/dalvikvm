@@ -13,9 +13,13 @@
   classes keep the first definition, and central loading caps
   (100,000 archive entries, 1,024 loaded units, 256 MiB each,
   512 MiB total across bootclasspath and classpath) fail
-  over-cap inputs by name before they are read whole. Parsed
-  tries, annotations, debug info, payloads, and field initial
-  values do not reach execution or reflection yet. One
+  over-cap inputs by name before they are read whole.
+  Try/catch ranges, class, field, and method annotations,
+  parameter names, and referenced payloads lower into the
+  IR; debug info is partial, and parameter annotations,
+  static field initial values, and method handle and method
+  type annotation values fail by name as having no IR home
+  yet. One
   `.smali` file may define several classes in sequence, a
   local extension; a duplicate class inside one file fails
   by name, duplicates across separate units keep the first
