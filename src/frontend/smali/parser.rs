@@ -83,13 +83,21 @@ pub struct Annotation {
     pub line: u32,
 }
 
-enum AnnotationTarget { Class, Field, Method }
+enum AnnotationTarget { Class, Field, Method, Param }
 
 struct AnnotationBuilder {
     annotation: Annotation,
     target: Option<AnnotationTarget>,
     array: Option<(String, Vec<AnnotationValue>)>,
     pending: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Param {
+    pub register: String,
+    pub name: Option<String>,
+    pub annotations: Vec<Annotation>,
+    pub line: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -102,6 +110,7 @@ pub struct Method {
     pub insns: Vec<Insn>,
     pub tries: Vec<Try>,
     pub payloads: Vec<Payload>,
+    pub params: Vec<Param>,
     pub annotations: Vec<Annotation>,
 }
 
@@ -403,6 +412,21 @@ fn payload_finish(payload: PendingPayload, method: &mut Method) -> Result<(), Pa
 }
 
 
+
+fn parse_param(tokens: &[Token], line: u32, method: &Method) -> Result<Param, ParseError> {
+    if !method.insns.is_empty() { return Err(err(line, ".param must come before the first instruction")); }
+    let parts = texts(&tokens[1..]);
+    let (register, name) = match parts.as_slice() {
+        [register] => (register, None),
+        [register, name] if name.starts_with('"') && name.ends_with('"') && name.len() >= 2 => (register, Some(name.clone())),
+        _ => return Err(err(line, &format!("malformed .param, expected .param p<N> or .param p<N>, \"name\", got '{}'", parts.join(" ")))),
+    };
+    let number = register.strip_prefix('p').and_then(|rest| rest.parse::<u16>().ok());
+    if number.is_none() { return Err(err(line, &format!("malformed .param register '{register}', expected p<N>"))); }
+    if method.params.iter().any(|param| param.register == *register) { return Err(err(line, &format!("duplicate .param register '{register}'"))); }
+    Ok(Param { register: register.clone(), name, annotations: Vec::new(), line })
+}
+
 pub fn parse(source: &str) -> Result<Class, ParseError> {
     let lines = lex(source).map_err(|e| err(e.line, &e.message))?;
     let mut class = Class::default();
@@ -410,6 +434,7 @@ pub fn parse(source: &str) -> Result<Class, ParseError> {
     let mut pending: Vec<PendingHandler> = Vec::new();
     let mut annotations: Vec<AnnotationBuilder> = Vec::new();
     let mut payload: Option<PendingPayload> = None;
+    let mut param_open: Option<(u32, bool)> = None;
     let mut field_open = false;
 
     for tokens in &lines {
@@ -429,6 +454,7 @@ pub fn parse(source: &str) -> Result<Class, ParseError> {
                         AnnotationTarget::Class => class.annotations.push(done.annotation),
                         AnnotationTarget::Field => class.field_annotations.last_mut().unwrap().push(done.annotation),
                         AnnotationTarget::Method => method.as_mut().unwrap().annotations.push(done.annotation),
+                        AnnotationTarget::Param => method.as_mut().unwrap().params.last_mut().unwrap().annotations.push(done.annotation),
                     },
                 }
             } else if head == ".annotation" {
@@ -457,6 +483,22 @@ pub fn parse(source: &str) -> Result<Class, ParseError> {
         }
 
         if let Some(current) = &mut method {
+            if let Some((param_line, had_annotation)) = param_open {
+                let closes = head == ".end" && tokens.get(1).is_some_and(|t| t.text == "param");
+                if closes {
+                    param_open = None;
+                    continue;
+                }
+                if head == ".annotation" {
+                    param_open = Some((param_line, true));
+                } else if had_annotation {
+                    return Err(err(line, &format!("unterminated .param started at line {param_line}, expected .end param")));
+                } else {
+                    param_open = None;
+                }
+            } else if head == ".end" && tokens.get(1).is_some_and(|t| t.text == "param") {
+                return Err(err(line, ".end param without a preceding .param"));
+            }
             match head {
                 ".end" if tokens.get(1).is_some_and(|t| t.text == "method") => {
                     resolve_tries(current, std::mem::take(&mut pending))?;
@@ -468,7 +510,12 @@ pub fn parse(source: &str) -> Result<Class, ParseError> {
                 }
                 ".catch" | ".catchall" => pending.push(parse_catch(head, tokens, line)?),
                 ".packed-switch" | ".sparse-switch" | ".array-data" => payload = Some(payload_start(head, tokens, line, current)?),
-                ".annotation" => annotations.push(annotation_start(head, tokens, line, Some(AnnotationTarget::Method))?),
+                ".param" => {
+                    let param = parse_param(tokens, line, current)?;
+                    param_open = Some((line, false));
+                    current.params.push(param);
+                }
+                ".annotation" => annotations.push(annotation_start(head, tokens, line, Some(if param_open.is_some() { AnnotationTarget::Param } else { AnnotationTarget::Method }))?),
                 ".registers" | ".locals" => {
                     let value = tokens
                         .get(1)
@@ -551,6 +598,7 @@ pub fn parse(source: &str) -> Result<Class, ParseError> {
                     insns: Vec::new(),
                     tries: Vec::new(),
                     payloads: Vec::new(),
+                    params: Vec::new(),
                     annotations: Vec::new(),
                 });
             }
@@ -694,6 +742,32 @@ mod tests {
         assert!(unterminated.message.contains("unterminated payload .array-data :data"), "{}", unterminated.message);
         let empty = parse(".class Lx;\n.method public static f()V\n.registers 1\nreturn-void\n:data\n.sparse-switch\n.end sparse-switch\n.end method\n").unwrap_err();
         assert_eq!(empty.message, ".sparse-switch needs at least one entry");
+    }
+
+    #[test]
+    fn param_annotations_use_the_annotation_shape() {
+        let class = parse(".class Lx;\n.super Ljava/lang/Object;\n.method public static f(ILjava/lang/String;)V\n.registers 3\n.param p0, \"count\"\n.annotation runtime LMeta;\nvalue = 1\n.end annotation\n.annotation build LOther;\n.end annotation\n.end param\n.param p1\nreturn-void\n.end method\n").unwrap();
+        let params = &class.methods[0].params;
+        assert_eq!(params.len(), 2);
+        assert_eq!((params[0].register.as_str(), params[0].name.as_deref()), ("p0", Some("\"count\"")));
+        assert_eq!(params[0].annotations.len(), 2);
+        assert_eq!(params[0].annotations[0].elements, [("value".into(), AnnotationValue::Int(1))]);
+        assert_eq!((params[1].register.as_str(), params[1].name.as_deref(), params[1].annotations.len()), ("p1", None, 0));
+        assert!(class.methods[0].annotations.is_empty());
+    }
+
+    #[test]
+    fn param_errors_name_the_problem() {
+        let malformed = parse(".class Lx;\n.method public static f(I)V\n.registers 2\n.param v0\nreturn-void\n.end method\n").unwrap_err();
+        assert_eq!((malformed.line, malformed.message.as_str()), (4, "malformed .param register 'v0', expected p<N>"));
+        let duplicate = parse(".class Lx;\n.method public static f(I)V\n.registers 2\n.param p0\n.param p0\nreturn-void\n.end method\n").unwrap_err();
+        assert_eq!(duplicate.message, "duplicate .param register 'p0'");
+        let unterminated = parse(".class Lx;\n.method public static f(I)V\n.registers 2\n.param p0\n.annotation runtime LMeta;\n.end annotation\nreturn-void\n.end method\n").unwrap_err();
+        assert_eq!(unterminated.message, "unterminated .param started at line 4, expected .end param");
+        let stray_end = parse(".class Lx;\n.method public static f(I)V\n.registers 2\n.end param\nreturn-void\n.end method\n").unwrap_err();
+        assert_eq!(stray_end.message, ".end param without a preceding .param");
+        let late = parse(".class Lx;\n.method public static f(I)V\n.registers 2\nnop\n.param p0\nreturn-void\n.end method\n").unwrap_err();
+        assert_eq!(late.message, ".param must come before the first instruction");
     }
 
     #[test]
