@@ -102,7 +102,7 @@ verification, JNI or method tracing, GC tuning) print a
 one-line notice and the program still runs:
   -Xint, -Xzygote, -ea, -da, -esa, -dsa, -Xrs, -Xnoquithandler,
   -Xcheckdexsum, -Xno-dex-file-fallback, -Xrelocate, -Xnorelocate,
-  -Xdex2oat, -Xnodex2oat, -Xno-dex2oat, -Ximage-dex2oat,
+  -Xdex2oat, -Xno-dex2oat, -Ximage-dex2oat,
   -Xnoimage-dex2oat, -Xno-image-dex2oat, -Xmethod-trace, and
   anything starting with -XX:, -Xgc:, -Xcheck:,
   -Xverify:, -Xdexopt:, -Xjniopts:, -Xusejit:, -Xjit, -Xcompiler:,

@@ -259,6 +259,8 @@ fn cli_smali_and_wrong_extension_inputs_fail_by_name() {
 
     let help = run(&["--help"]);
     assert!(stdout(&help).contains("Smali (.smali) input is planned, not implemented"), "{}", stdout(&help));
+    assert_eq!(stdout(&help).matches("-Xno-dex2oat").count(), 1, "{}", stdout(&help));
+    assert!(!stdout(&help).contains("-Xnodex2oat"), "{}", stdout(&help));
 
     std::fs::remove_dir_all(&dir).ok();
 }
