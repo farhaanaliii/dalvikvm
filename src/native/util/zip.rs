@@ -19,6 +19,16 @@ fn insert_entry_time(fields: &mut crate::hash::InternalMap<String, u32>, mod_tim
     insert_entry_long(fields, crate::vm::FIELD_TIME_LOW, crate::vm::FIELD_TIME_HIGH, mod_time_ms as u64);
 }
 
+// Entry names almost never contain a backslash, so the cleaned
+// name borrows instead of allocating a copy per lookup.
+fn clean_entry_name(name: &str) -> std::borrow::Cow<'_, str> {
+    if name.contains('\\') {
+        std::borrow::Cow::Owned(name.replace('\\', "/"))
+    } else {
+        std::borrow::Cow::Borrowed(name)
+    }
+}
+
 fn zip_closed(ctx: &NativeCall, id: u32) -> bool {
     match ctx.vm.heap.get(id) {
         Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_CLOSED).copied().unwrap_or(0) != 0,
@@ -613,7 +623,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
 
             let name_id = ctx.arg(1);
             let name = ctx.vm.heap.get_string(name_id).unwrap_or("").to_string();
-            let clean_name = name.replace('\\', "/");
+            let clean_name = clean_entry_name(&name);
             let path_str = get_file_path(ctx.vm, this_id).unwrap_or_default();
             let dir_meta = ctx.vm.get_zip_dir(&path_str).and_then(|dir| dir.get(&clean_name).cloned());
             let mut found = dir_meta.as_ref().map(|meta| (clean_name.ends_with('/'), meta.size(), meta.mod_time_ms()));
@@ -677,7 +687,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 String::new()
             };
 
-            let clean_name = entry_name.replace('\\', "/");
+            let clean_name = clean_entry_name(&entry_name);
             let path_str = get_file_path(ctx.vm, this_id)
                 .or_else(|| get_file_path(ctx.vm, entry_id))
                 .unwrap_or_default();

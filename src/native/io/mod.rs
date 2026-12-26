@@ -178,6 +178,24 @@ fn zip_stream_ref(vm: &Vm, id: u32) -> Option<ZipStreamRef> {
 // wrapper holding buffered or pushed-back bytes must drain those
 // first, so the walk stops there and the buffered paths serve them.
 fn zip_stream_in_chain(vm: &Vm, id: u32) -> Option<ZipStreamRef> {
+    // Common shape first: one wrapper directly over the entry
+    // stream with nothing buffered. The full walk below keeps
+    // the buffered and pushed-back semantics for every other
+    // chain, so this only skips field lookups, never checks.
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(id)
+        && fields.get("zipStream").is_none()
+        && fields.get("zipInput").is_none()
+        && let Some(&next) = fields.get(crate::vm::FIELD_IN)
+        && next != 0
+        && next != id
+        && let Some(reader) = zip_stream_ref(vm, next)
+    {
+        let pos = fields.get(crate::vm::FIELD_POS).copied().unwrap_or(0);
+        let count = fields.get(crate::vm::FIELD_COUNT).copied().unwrap_or(0);
+        if pos >= count && fields.get("pb_buf").is_none() {
+            return Some(reader);
+        }
+    }
     let mut cur = id;
     for _ in 0..64 {
         if let Some(reader) = zip_stream_ref(vm, cur) {
