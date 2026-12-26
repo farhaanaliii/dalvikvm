@@ -293,7 +293,6 @@ impl ZipEntryReader {
             )))
         };
 
-        let buffer = vec![0u8; meta.size.min(ZIP_ENTRY_BUFFER_BYTES as u64).max(1) as usize];
         Ok(ZipEntryReader {
             inner,
             method: meta.method,
@@ -303,7 +302,10 @@ impl ZipEntryReader {
             actual: 0,
             hasher: crc32fast::Hasher::new(),
             budget,
-            buffer,
+            // Bulk reads decode into the caller buffer, so the
+            // entry buffer is allocated only by fill on the skip
+            // and materialising paths, not per opened entry.
+            buffer: Vec::new(),
             buf_pos: 0,
             buf_len: 0,
             verified: false,
@@ -320,7 +322,7 @@ impl ZipEntryReader {
         self.size.saturating_sub(self.actual) + (self.buf_len - self.buf_pos) as u64
     }
     pub fn buffer_capacity(&self) -> usize {
-        self.buffer.len()
+        self.size.min(ZIP_ENTRY_BUFFER_BYTES as u64).max(1) as usize
     }
     pub fn budget(&self) -> SharedZipBudget {
         self.budget.clone()
@@ -364,6 +366,9 @@ impl ZipEntryReader {
     }
 
     fn fill(&mut self) -> std::io::Result<()> {
+        if self.buffer.is_empty() {
+            self.buffer.resize(self.buffer_capacity(), 0);
+        }
         // One byte past the declared size is enough to prove the
         // decoder overproduces; never decode unbounded output.
         let want =
