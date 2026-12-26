@@ -5,6 +5,7 @@
 *.apk
 
 !tests/fixtures/*.dex
+!tests/fixtures/ir/*.dex
 !tests/fixtures/*.jar
 !apksigner.dex
 

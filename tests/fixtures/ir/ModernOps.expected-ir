@@ -1,0 +1,20 @@
+# ConstMethodHandle, ConstMethodType, InvokePolymorphic, InvokeCustom.
+# The smali frontend supports none of these mnemonics yet; the harness
+# pins the exact unsupported-mnemonic error per op as a named gap.
+class LModernOps; super Ljava/lang/Object; access public
+field value:I access public static
+method direct handle()Ljava/lang/invoke/MethodHandle; access public static registers 1 ins 0 outs 0
+  0 ConstMethodHandle MethodHandleRef dst 0 src static-get@LModernOps;->value:I
+  1 Return Reg dst 0 src 0
+method direct type()Ljava/lang/invoke/MethodType; access public static registers 1 ins 0 outs 0
+  0 ConstMethodType ProtoRef dst 0 src (I)Ljava/lang/String;
+  1 Return Reg dst 0 src 0
+method direct poly(Ljava/lang/invoke/MethodHandle;Ljava/lang/Object;)Ljava/lang/Object; access public static registers 3 ins 2 outs 2
+  0 InvokePolymorphic MethodRef dst 0 src Ljava/lang/invoke/MethodHandle;->invoke(Ljava/lang/Object;)Ljava/lang/Object; aux proto=(Ljava/lang/Object;)Ljava/lang/Object; regs 1,2
+  1 MoveResult Reg dst 0 src 0
+  2 Return Reg dst 0 src 0
+method direct custom()Ljava/lang/String; access public static registers 1 ins 0 outs 1
+  0 InvokeCustom CallSiteRef dst 0 src makeConcatWithConstants regs -
+  1 MoveResult Reg dst 0 src 0
+  2 Return Reg dst 0 src 0
+result modern ops lower to these shapes once the frontend supports them
