@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::parser::{
-    annotation_int, char_literal, descriptor_end, parse_double, parse_float, unescape, Annotation as AstAnnotation, AnnotationValue as AstValue, Class as AstClass,
+    ACCESS_FLAGS, annotation_int, char_literal, descriptor_end, parse_double, parse_float, unescape, Annotation as AstAnnotation, AnnotationValue as AstValue, Class as AstClass,
     Local as AstLocal, Method as AstMethod, Param as AstParam, Payload as AstPayload,
     PayloadKind as AstPayloadKind,
 };
@@ -311,48 +311,14 @@ fn access_flags(words: &[String]) -> Result<u32, String> {
     let mut flags = 0u32;
     let mut restriction = false;
     for word in words {
-        // Hidden-API restriction values live above the access bits,
-        // shifted 19, matching the dex encoded field/method flags.
-        let hidden = match word.as_str() {
-            "whitelist" => Some((0, false)),
-            "greylist" => Some((1, false)),
-            "blacklist" => Some((2, false)),
-            "greylist-max-o" => Some((3, false)),
-            "greylist-max-p" => Some((4, false)),
-            "greylist-max-q" => Some((5, false)),
-            "greylist-max-r" => Some((6, false)),
-            "core-platform-api" => Some((8, true)),
-            "test-api" => Some((16, true)),
-            _ => None,
+        let Some((_, bits, _, hidden)) = ACCESS_FLAGS.iter().find(|(name, _, _, _)| name == word) else {
+            return Err(format!("unknown access flag '{word}'"));
         };
-        if let Some((value, domain)) = hidden {
-            if !domain {
-                if restriction { return Err(format!("multiple hidden-api restriction flags, '{word}' conflicts with an earlier restriction")); }
-                restriction = true;
-            }
-            flags |= value << 19;
-            continue;
+        if *hidden {
+            if restriction { return Err(format!("multiple hidden-api restriction flags, '{word}' conflicts with an earlier restriction")); }
+            restriction = true;
         }
-        flags |= match word.as_str() {
-            "public" => 0x1,
-            "private" => 0x2,
-            "protected" => 0x4,
-            "static" => 0x8,
-            "final" => 0x10,
-            "synchronized" => 0x20,
-            "volatile" | "bridge" => 0x40,
-            "transient" | "varargs" => 0x80,
-            "native" => 0x100,
-            "interface" => 0x200,
-            "abstract" => 0x400,
-            "strictfp" => 0x800,
-            "synthetic" => 0x1000,
-            "annotation" => 0x2000,
-            "enum" => 0x4000,
-            "constructor" => 0x10000,
-            "declared-synchronized" => 0x20000,
-            other => return Err(format!("unknown access flag '{other}'")),
-        };
+        flags |= bits;
     }
     Ok(flags)
 }

@@ -604,16 +604,27 @@ fn check_operand_descriptors(mnemonic: &str, operands: &[String], line: u32) -> 
     Ok(())
 }
 
+/// One access-flag table: name, flag bits, contexts
+/// (1 class, 2 field, 4 method), hidden-api restriction.
+/// Hidden values live above access bits, shifted 19.
+pub(super) const ACCESS_FLAGS: &[(&str, u32, u8, bool)] = &[
+    ("public", 0x1, 7, false), ("private", 0x2, 7, false), ("protected", 0x4, 7, false), ("static", 0x8, 7, false),
+    ("final", 0x10, 7, false), ("synchronized", 0x20, 4, false), ("volatile", 0x40, 2, false), ("bridge", 0x40, 4, false),
+    ("transient", 0x80, 2, false), ("varargs", 0x80, 4, false), ("native", 0x100, 4, false), ("interface", 0x200, 1, false),
+    ("abstract", 0x400, 5, false), ("strictfp", 0x800, 4, false), ("synthetic", 0x1000, 7, false), ("annotation", 0x2000, 1, false),
+    ("enum", 0x4000, 3, false), ("constructor", 0x10000, 4, false), ("declared-synchronized", 0x20000, 4, false),
+    ("whitelist", 0, 6, true), ("greylist", 1 << 19, 6, true), ("blacklist", 2 << 19, 6, true),
+    ("greylist-max-o", 3 << 19, 6, true), ("greylist-max-p", 4 << 19, 6, true), ("greylist-max-q", 5 << 19, 6, true),
+    ("greylist-max-r", 6 << 19, 6, true), ("core-platform-api", 8 << 19, 6, false), ("test-api", 16 << 19, 6, false),
+];
+
 fn check_access(head: &str, access: &[String], line: u32) -> Result<(), ParseError> {
-    let allowed: &[&str] = match head {
-        ".class" => &["public", "private", "protected", "static", "final", "interface", "abstract", "synthetic", "annotation", "enum"],
-        ".field" => &["public", "private", "protected", "static", "final", "volatile", "transient", "synthetic", "enum", "whitelist", "greylist", "blacklist", "greylist-max-o", "greylist-max-p", "greylist-max-q", "greylist-max-r", "core-platform-api", "test-api"],
-        _ => &["public", "private", "protected", "static", "final", "synchronized", "bridge", "varargs", "native", "abstract", "strictfp", "synthetic", "constructor", "declared-synchronized", "whitelist", "greylist", "blacklist", "greylist-max-o", "greylist-max-p", "greylist-max-q", "greylist-max-r", "core-platform-api", "test-api"],
-    };
-    let known = ["public", "private", "protected", "static", "final", "synchronized", "volatile", "bridge", "transient", "varargs", "native", "interface", "abstract", "strictfp", "synthetic", "annotation", "enum", "constructor", "declared-synchronized", "whitelist", "greylist", "blacklist", "greylist-max-o", "greylist-max-p", "greylist-max-q", "greylist-max-r", "core-platform-api", "test-api"];
+    let context = match head { ".class" => 1, ".field" => 2, _ => 4 };
     for (at, word) in access.iter().enumerate() {
-        if !known.contains(&word.as_str()) { return Err(err(line, &format!("unknown access flag '{word}' on {head}"))); }
-        if !allowed.contains(&word.as_str()) { return Err(err(line, &format!("access flag '{word}' is not valid on {head}"))); }
+        let Some((_, _, contexts, _)) = ACCESS_FLAGS.iter().find(|(name, _, _, _)| name == word) else {
+            return Err(err(line, &format!("unknown access flag '{word}' on {head}")));
+        };
+        if contexts & context == 0 { return Err(err(line, &format!("access flag '{word}' is not valid on {head}"))); }
         if access[..at].contains(word) { return Err(err(line, &format!("duplicate access flag '{word}' on {head}"))); }
     }
     let has = |word: &str| access.iter().any(|item| item == word);
