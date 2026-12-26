@@ -237,10 +237,11 @@ fn smali_labels_resolve_and_registers_fit() {
             }
 
             for word in line.split(|c: char| !c.is_ascii_alphanumeric()) {
-                if word.len() > 1 && (word.starts_with('v') || word.starts_with('p')) {
-                    if let Ok(reg) = word[1..].parse::<u32>() {
-                        assert!(reg < registers, "{stem}: register {word} >= .registers {registers}");
-                    }
+                if word.len() > 1
+                    && (word.starts_with('v') || word.starts_with('p'))
+                    && let Ok(reg) = word[1..].parse::<u32>()
+                {
+                    assert!(reg < registers, "{stem}: register {word} >= .registers {registers}");
                 }
             }
         }
@@ -490,7 +491,7 @@ fn modern_ops_frontend_gaps() {
         let needle = if mnemonic == "invoke-custom" {
             "bad call site".to_string()
         } else {
-            format!("has no runtime encoding yet")
+            "has no runtime encoding yet".to_string()
         };
         assert!(error.contains(&needle), "{mnemonic}: gap changed shape: {error}");
     }
@@ -701,19 +702,18 @@ fn dex_counterparts_equal_diff_or_named_gap() {
             assert_eq!(output.stdout, b"", "{name}.{ext} stdout must be byte-identical");
             assert_eq!(output.status.code(), Some(1), "{name}.{ext} exit code");
             let stderr = String::from_utf8_lossy(&output.stderr);
-            if ext == "dex" || smali_gap.is_none() {
-                assert_eq!(
+            match (ext, smali_gap) {
+                ("smali", Some(gap)) => assert!(
+                    stderr.contains(gap),
+                    "{name}.{ext} stderr must name the gap: {stderr}"
+                ),
+                _ => assert_eq!(
                     stderr,
                     format!(
                         "dalvikvm: Class '{name}' does not contain public static void main(String[] args)\n"
                     ),
                     "{name}.{ext} stderr"
-                );
-            } else {
-                assert!(
-                    stderr.contains(smali_gap.unwrap()),
-                    "{name}.{ext} stderr must name the gap: {stderr}"
-                );
+                ),
             }
         }
     }
