@@ -242,7 +242,9 @@ fn cli_smali_and_wrong_extension_inputs_fail_by_name() {
 
     for (args, needle) in [
         (vec!["-cp", &smali, "Main"], "Smali input is planned, not implemented"),
-        (vec!["-cp", "missing.smali", "Main"], "Classpath entry not found: 'missing.smali'"),
+        (vec!["-cp", "missing.smali", "Main"], "Smali input is planned, not implemented in this build: 'missing.smali' (also not found). Assemble it to dex externally and run the dex."),
+        (vec!["-Xbootclasspath:missing.smali", "-cp", &dex, "Main"], "Smali input is planned, not implemented in this build: 'missing.smali' (also not found). Assemble it to dex externally and run the dex."),
+        (vec!["-Xbootclasspath:Main.class", "-cp", "missing.smali", "Main"], "Unsupported classpath entry 'Main.class'"),
         (vec!["-cp", &mixed, "Main"], "Mixed smali and dex classpath entries are not supported"),
         (vec!["Main.smali"], "is a smali source file, not a class name"),
         (vec!["-cp", "Main.class", "Main"], "Unsupported classpath entry 'Main.class'"),

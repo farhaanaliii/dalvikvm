@@ -138,18 +138,17 @@ fn check_input_kinds(class_name: &str, entries: &[&str]) {
         cli_error(&format!("'{}' is a smali source file, not a class name. Smali input is planned, not implemented in this build; assemble it to dex externally and run the dex.", class_name));
     }
 
-    let smali: Vec<&&str> = entries.iter().filter(|entry| has_ext(entry, "smali")).collect();
-    if let Some(first) = smali.first() {
-        if !Path::new(first).exists() {
-            cli_error(&format!("Classpath entry not found: '{}'", first));
-        } else if smali.len() < entries.len() {
-            cli_error(&format!("Mixed smali and dex classpath entries are not supported: '{}' is smali. Run one input kind at a time; smali input is planned, not implemented in this build.", first));
-        } else {
-            cli_error(&format!("Smali input is planned, not implemented in this build: '{}'. Assemble it to dex externally and run the dex.", first));
-        }
-    }
-
+    let mixed = entries.iter().any(|entry| has_ext(entry, "smali")) && entries.iter().any(|entry| !has_ext(entry, "smali") && !has_ext(entry, "class") && !has_ext(entry, "java"));
     for entry in entries {
+        if has_ext(entry, "smali") {
+            if !Path::new(entry).exists() {
+                cli_error(&format!("Smali input is planned, not implemented in this build: '{}' (also not found). Assemble it to dex externally and run the dex.", entry));
+            }
+            if mixed {
+                cli_error(&format!("Mixed smali and dex classpath entries are not supported: '{}' is smali. Run one input kind at a time; smali input is planned, not implemented in this build.", entry));
+            }
+            cli_error(&format!("Smali input is planned, not implemented in this build: '{}'. Assemble it to dex externally and run the dex.", entry));
+        }
         if has_ext(entry, "class") || has_ext(entry, "java") {
             cli_error(&format!("Unsupported classpath entry '{}': expected a .dex file, an archive containing dex (.apk, or .jar with classes.dex), or a directory of .dex files.", entry));
         }

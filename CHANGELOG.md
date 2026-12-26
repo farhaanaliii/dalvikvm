@@ -3,8 +3,9 @@
 ## [Unreleased]
 
 - CLI input detection: `.smali` class arguments and classpath
-  entries, mixed smali and dex entries, missing `.smali` files,
-  and `.class` or `.java` classpath entries now fail by name with
+  entries, mixed smali and dex entries, missing `.smali` files
+  (named as planned smali input, also not found), and `.class`
+  or `.java` classpath entries now fail by name with
   usage instead of falling through to the dex parser or a class
   lookup. Smali execution is planned as a second frontend into
   the same canonical IR as dex; it is not implemented yet, and
