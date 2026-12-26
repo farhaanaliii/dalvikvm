@@ -634,12 +634,6 @@ fn parse_local(tokens: &[Token], line: u32, method: &Method) -> Result<Local, Pa
     Ok(Local { name, ty, signature, start: method.insns.len(), end: method.insns.len(), register: debug_register(register, line, ".local")?, line })
 }
 
-pub fn parse(source: &str) -> Result<Class, ParseError> {
-    let mut classes = parse_all(source)?;
-    if classes.len() != 1 { return Err(err(1, "multiple .class in this file")); }
-    Ok(classes.pop().unwrap())
-}
-
 pub fn parse_all(source: &str) -> Result<Vec<Class>, ParseError> {
     let lines = lex(source).map_err(|e| err(e.line, &e.message))?;
     let mut classes: Vec<Class> = Vec::new();
@@ -929,11 +923,13 @@ pub fn parse_all(source: &str) -> Result<Vec<Class>, ParseError> {
 mod tests {
     use super::*;
 
+    fn parse_one(source: &str) -> Result<Class, ParseError> { let mut classes = parse_all(source)?; assert_eq!(classes.len(), 1); Ok(classes.pop().unwrap()) }
+
     const HELLO: &str = ".class public LHello;\n.super Ljava/lang/Object;\n.method public static main([Ljava/lang/String;)V\n    .registers 2\n    const-string v0, \"hi\"\n    :done\n    return-void\n.end method\n";
 
     #[test]
     fn hello_slice() {
-        let class = parse(HELLO).unwrap();
+        let class = parse_one(HELLO).unwrap();
         assert_eq!(class.name, "LHello;");
         assert_eq!(class.methods[0].registers, Some(2));
         assert_eq!(class.methods[0].labels, vec![("done".into(), 1)]);
@@ -942,7 +938,7 @@ mod tests {
 
     #[test]
     fn try_catch_and_catchall_group_by_range() {
-        let class = parse(".class Lx;\n.super Ljava/lang/Object;\n.method public static f()V\n.registers 1\n.try_start :try\nnop\n.try_end :end\nreturn-void\n:handler\nmove-exception v0\nreturn-void\n:all\nmove-exception v0\nreturn-void\n.catch Ljava/lang/Exception; {:try .. :end} :handler\n.catchall {:try .. :end} :all\n.end method\n").unwrap();
+        let class = parse_one(".class Lx;\n.super Ljava/lang/Object;\n.method public static f()V\n.registers 1\n.try_start :try\nnop\n.try_end :end\nreturn-void\n:handler\nmove-exception v0\nreturn-void\n:all\nmove-exception v0\nreturn-void\n.catch Ljava/lang/Exception; {:try .. :end} :handler\n.catchall {:try .. :end} :all\n.end method\n").unwrap();
         let tries = &class.methods[0].tries;
         assert_eq!(tries.len(), 1);
         assert_eq!((tries[0].start, tries[0].end), (0, 1));
@@ -954,24 +950,24 @@ mod tests {
 
     #[test]
     fn nested_try_ranges_keep_written_order() {
-        let class = parse(".class Lx;\n.super Ljava/lang/Object;\n.method public static f()V\n.registers 1\n:outer\n:inner\nnop\n:inner_end\nnop\n:outer_end\nreturn-void\n:handler\nmove-exception v0\nreturn-void\n.catchall {:outer .. :outer_end} :handler\n.catch Ljava/lang/Error; {:inner .. :inner_end} :handler\n.end method\n").unwrap();
+        let class = parse_one(".class Lx;\n.super Ljava/lang/Object;\n.method public static f()V\n.registers 1\n:outer\n:inner\nnop\n:inner_end\nnop\n:outer_end\nreturn-void\n:handler\nmove-exception v0\nreturn-void\n.catchall {:outer .. :outer_end} :handler\n.catch Ljava/lang/Error; {:inner .. :inner_end} :handler\n.end method\n").unwrap();
         let tries = &class.methods[0].tries;
         assert_eq!(tries.iter().map(|t| (t.start, t.end)).collect::<Vec<_>>(), [(0, 2), (0, 1)]);
     }
 
     #[test]
     fn try_errors_name_the_problem() {
-        let missing = parse(".class Lx;\n.super Ljava/lang/Object;\n.method public static f()V\n.registers 1\n:try_start\nnop\n:try_end\n.catch Ljava/lang/Exception; {:try_start .. :try_end} :nowhere\nreturn-void\n.end method\n").unwrap_err();
+        let missing = parse_one(".class Lx;\n.super Ljava/lang/Object;\n.method public static f()V\n.registers 1\n:try_start\nnop\n:try_end\n.catch Ljava/lang/Exception; {:try_start .. :try_end} :nowhere\nreturn-void\n.end method\n").unwrap_err();
         assert_eq!((missing.line, missing.message.as_str()), (8, "catch label ':nowhere' is not defined in this method"));
-        let reversed = parse(".class Lx;\n.super Ljava/lang/Object;\n.method public static f()V\n.registers 1\n:end\nnop\n:start\nreturn-void\n:handler\nmove-exception v0\nreturn-void\n.catchall {:start .. :end} :handler\n.end method\n").unwrap_err();
+        let reversed = parse_one(".class Lx;\n.super Ljava/lang/Object;\n.method public static f()V\n.registers 1\n:end\nnop\n:start\nreturn-void\n:handler\nmove-exception v0\nreturn-void\n.catchall {:start .. :end} :handler\n.end method\n").unwrap_err();
         assert!(reversed.message.contains("malformed try range :start .. :end resolves to 1..0"), "{}", reversed.message);
-        let malformed = parse(".class Lx;\n.super Ljava/lang/Object;\n.method public static f()V\n.registers 1\nnop\n.catchall :handler\n.end method\n").unwrap_err();
+        let malformed = parse_one(".class Lx;\n.super Ljava/lang/Object;\n.method public static f()V\n.registers 1\nnop\n.catchall :handler\n.end method\n").unwrap_err();
         assert!(malformed.message.contains("malformed .catchall"), "{}", malformed.message);
     }
 
     #[test]
     fn annotation_values_cover_every_ir_kind() {
-        let class = parse(".class Lx;\n.super Ljava/lang/Object;\n.annotation runtime LMeta;\n    b = 0x1t\n    s = -2s\n    c = 'a'\n    i = 0x10\n    l = 3L\n    f = 1.5f\n    d = 2.5\n    text = \"hi\"\n    ty = Ljava/lang/String;\n    field = Lx;->count:I\n    kind = .enum LKind;->FAST:LKind;\n    list = {\n        1\n        \"two\"\n    }\n    nested = .subannotation LInner;\n        flag = true\n        empty = null\n    .end subannotation\n.end annotation\n").unwrap();
+        let class = parse_one(".class Lx;\n.super Ljava/lang/Object;\n.annotation runtime LMeta;\n    b = 0x1t\n    s = -2s\n    c = 'a'\n    i = 0x10\n    l = 3L\n    f = 1.5f\n    d = 2.5\n    text = \"hi\"\n    ty = Ljava/lang/String;\n    field = Lx;->count:I\n    kind = .enum LKind;->FAST:LKind;\n    list = {\n        1\n        \"two\"\n    }\n    nested = .subannotation LInner;\n        flag = true\n        empty = null\n    .end subannotation\n.end annotation\n").unwrap();
         let annotation = &class.annotations[0];
         assert_eq!(annotation.visibility.as_deref(), Some("runtime"));
         assert_eq!(annotation.elements[0], ("b".into(), AnnotationValue::Byte(1)));
@@ -992,12 +988,12 @@ mod tests {
 
     #[test]
     fn string_and_char_escapes_are_validated_by_name() {
-        let class = parse(".class Lx;\n.annotation runtime LMeta;\n    text = \"x\\n\\u0041\"\n    bell = '\\b'\n    form = '\\f'\n.end annotation\n").unwrap();
+        let class = parse_one(".class Lx;\n.annotation runtime LMeta;\n    text = \"x\\n\\u0041\"\n    bell = '\\b'\n    form = '\\f'\n.end annotation\n").unwrap();
         assert_eq!(class.annotations[0].elements[0].1, AnnotationValue::String("\"x\\n\\u0041\"".into()));
         assert_eq!(class.annotations[0].elements[1].1, AnnotationValue::Char(8));
         assert_eq!(class.annotations[0].elements[2].1, AnnotationValue::Char(12));
         for (element, message) in [("text = \"x\\q\"", "malformed string escape '\\q'"), ("text = \"x\\u00zz\"", "malformed string escape '\\u00zz'"), ("c = '\\q'", "malformed char literal '\\q'"), ("c = 'ab'", "malformed char literal 'ab'"), ("c = ''", "malformed char literal ''"), ("h = invoke-static@Lx;->m()V", "method handle annotation value 'invoke-static@Lx;->m()V' has no IR home yet"), ("t = (I)V", "method type annotation value '(I)V' has no IR home yet")] {
-            let error = parse(&format!(".class Lx;\n.annotation runtime LMeta;\n    {element}\n.end annotation\n")).unwrap_err();
+            let error = parse_one(&format!(".class Lx;\n.annotation runtime LMeta;\n    {element}\n.end annotation\n")).unwrap_err();
             assert_eq!(error.line, 3);
             assert!(error.message.contains(message), "{}", error.message);
         }
@@ -1005,14 +1001,14 @@ mod tests {
 
     #[test]
     fn string_operand_escapes_use_central_validation() {
-        let class = parse(".class Lx;\n.source \"x\\n.java\"\n.method public f(I)V\n.registers 2\n.param p0, \"a\\u0041\"\nconst-string v0, \"hi\\t\\u0042\"\nconst-string/jumbo v1, \"bye\\n\"\n.local v0, \"count\\n\":I, \"sig\\t\"\nreturn-void\n.end local v0\n.end method\n").unwrap();
+        let class = parse_one(".class Lx;\n.source \"x\\n.java\"\n.method public f(I)V\n.registers 2\n.param p0, \"a\\u0041\"\nconst-string v0, \"hi\\t\\u0042\"\nconst-string/jumbo v1, \"bye\\n\"\n.local v0, \"count\\n\":I, \"sig\\t\"\nreturn-void\n.end local v0\n.end method\n").unwrap();
         assert_eq!(class.source_file.as_deref(), Some("\"x\\n.java\""));
         assert_eq!(class.methods[0].params[0].name.as_deref(), Some("\"a\\u0041\""));
         assert_eq!(class.methods[0].insns[0].operands[1], "\"hi\\t\\u0042\"");
         assert_eq!(class.methods[0].insns[1].operands[1], "\"bye\\n\"");
         assert_eq!(class.methods[0].debug_locals[0].name.as_deref(), Some("\"count\\n\""));
         for (source, line) in [(".class Lx;\n.source \"x\\q.java\"\n", 2), (".class Lx;\n.method public f()V\n.registers 1\nconst-string v0, \"x\\u00zz\"\nreturn-void\n.end method\n", 4), (".class Lx;\n.method public f(I)V\n.registers 2\n.param p0, \"a\\q\"\nreturn-void\n.end method\n", 4), (".class Lx;\n.method public f()V\n.registers 1\nconst-string v0, \"x\"\n.local v0, \"n\\q\":I\nreturn-void\n.end local v0\n.end method\n", 5)] {
-            let error = parse(source).unwrap_err();
+            let error = parse_one(source).unwrap_err();
             assert_eq!(error.line, line);
             assert!(error.message.contains("malformed string escape"), "{}", error.message);
         }
@@ -1020,18 +1016,18 @@ mod tests {
 
     #[test]
     fn float_and_double_forms_keep_exact_bits_and_name_overflow() {
-        let class = parse(".class Lx;\n.annotation runtime LMeta;\n    a = -0.0f\n    b = NaNf\n    c = Infinityf\n    d = -0.0\n    e = NaN\n    f = Infinity\n    g = 1e3f\n    h = 1e3\n.end annotation\n").unwrap();
+        let class = parse_one(".class Lx;\n.annotation runtime LMeta;\n    a = -0.0f\n    b = NaNf\n    c = Infinityf\n    d = -0.0\n    e = NaN\n    f = Infinity\n    g = 1e3f\n    h = 1e3\n.end annotation\n").unwrap();
         let values: Vec<&AnnotationValue> = class.annotations[0].elements.iter().map(|(_, value)| value).collect();
         assert_eq!(values, [&AnnotationValue::Float((-0.0f32).to_bits()), &AnnotationValue::Float(f32::NAN.to_bits()), &AnnotationValue::Float(f32::INFINITY.to_bits()), &AnnotationValue::Double((-0.0f64).to_bits()), &AnnotationValue::Double(f64::NAN.to_bits()), &AnnotationValue::Double(f64::INFINITY.to_bits()), &AnnotationValue::Float(1000.0f32.to_bits()), &AnnotationValue::Double(1000.0f64.to_bits())]);
         for (element, message) in [("a = 1e100f", "annotation float value '1e100f' is out of range"), ("a = -1e100f", "annotation float value '-1e100f' is out of range"), ("a = 1e1000", "annotation double value '1e1000' is out of range")] {
-            let error = parse(&format!(".class Lx;\n.annotation runtime LMeta;\n    {element}\n.end annotation\n")).unwrap_err();
+            let error = parse_one(&format!(".class Lx;\n.annotation runtime LMeta;\n    {element}\n.end annotation\n")).unwrap_err();
             assert_eq!((error.line, error.message.as_str()), (3, message));
         }
     }
 
     #[test]
     fn subannotations_nest_inside_annotation_arrays() {
-        let class = parse(".class Lx;\n.annotation runtime LMeta;\n    empty = { }\n    list = { 1 .subannotation LInner;\n        flag = true\n        inner = { .subannotation LDeep;\n            x = 2\n        .end subannotation }\n    .end subannotation 3 }\n    direct = .subannotation LInner;\n        items = { }\n    .end subannotation\n.end annotation\n").unwrap();
+        let class = parse_one(".class Lx;\n.annotation runtime LMeta;\n    empty = { }\n    list = { 1 .subannotation LInner;\n        flag = true\n        inner = { .subannotation LDeep;\n            x = 2\n        .end subannotation }\n    .end subannotation 3 }\n    direct = .subannotation LInner;\n        items = { }\n    .end subannotation\n.end annotation\n").unwrap();
         let elements = &class.annotations[0].elements;
         assert_eq!(elements[0].1, AnnotationValue::Array(Vec::new()));
         let AnnotationValue::Array(list) = &elements[1].1 else { panic!("list missing") };
@@ -1046,14 +1042,14 @@ mod tests {
         let AnnotationValue::Annotation(direct) = &elements[2].1 else { panic!("direct missing") };
         assert_eq!(direct.elements, [("items".into(), AnnotationValue::Array(Vec::new()))]);
         for (source, message) in [(".class Lx;\n.annotation runtime LMeta;\n    list = { .subannotation LInner; }\n.end annotation\n", "expected .end subannotation before }"), (".class Lx;\n.annotation runtime LMeta;\n    list = {\n        .subannotation LInner;\n    }\n.end annotation\n", "unterminated annotation LInner;"), (".class Lx;\n.annotation runtime LMeta;\n    }\n.end annotation\n", "stray annotation array closer"), (".class Lx;\n.annotation runtime LMeta;\n    list = {\n        1\n.end annotation\n", "unterminated annotation array value"), (".class Lx;\n.annotation runtime LMeta;\n    list = { { .subannotation LInner; } }\n.end annotation\n", "malformed .subannotation in inline annotation array")] {
-            let error = parse(source).unwrap_err();
+            let error = parse_one(source).unwrap_err();
             assert!(error.message.contains(message), "{}", error.message);
         }
     }
 
     #[test]
     fn annotations_attach_to_field_and_method() {
-        let class = parse(".class Lx;\n.super Ljava/lang/Object;\n.field public count:I\n.annotation build LMeta;\n.end annotation\n.end field\n.method public static f()V\n.registers 1\n.annotation system LMeta;\n.end annotation\nreturn-void\n.end method\n").unwrap();
+        let class = parse_one(".class Lx;\n.super Ljava/lang/Object;\n.field public count:I\n.annotation build LMeta;\n.end annotation\n.end field\n.method public static f()V\n.registers 1\n.annotation system LMeta;\n.end annotation\nreturn-void\n.end method\n").unwrap();
         assert_eq!(class.field_annotations[0][0].visibility.as_deref(), Some("build"));
         assert_eq!(class.methods[0].annotations[0].visibility.as_deref(), Some("system"));
         assert!(class.annotations.is_empty());
@@ -1061,17 +1057,17 @@ mod tests {
 
     #[test]
     fn annotation_errors_name_the_problem() {
-        let unknown = parse(".class Lx;\n.annotation runtime LMeta;\n    value = mystery\n.end annotation\n").unwrap_err();
+        let unknown = parse_one(".class Lx;\n.annotation runtime LMeta;\n    value = mystery\n.end annotation\n").unwrap_err();
         assert_eq!((unknown.line, unknown.message.as_str()), (3, "unknown annotation value 'mystery'"));
-        let unterminated = parse(".class Lx;\n.annotation runtime LMeta;\n    value = 1\n").unwrap_err();
+        let unterminated = parse_one(".class Lx;\n.annotation runtime LMeta;\n    value = 1\n").unwrap_err();
         assert_eq!((unterminated.line, unterminated.message.as_str()), (2, "unterminated annotation LMeta; started at line 2"));
-        let visibility = parse(".class Lx;\n.annotation whenever LMeta;\n.end annotation\n").unwrap_err();
+        let visibility = parse_one(".class Lx;\n.annotation whenever LMeta;\n.end annotation\n").unwrap_err();
         assert!(visibility.message.contains("unknown annotation visibility 'whenever'"), "{}", visibility.message);
     }
 
     #[test]
     fn payloads_parse_packed_sparse_and_array_data() {
-        let class = parse(".class Lx;\n.super Ljava/lang/Object;\n.method public static f(I)I\n.registers 2\npacked-switch p0, :pswitch\nconst/4 v0, 0x0\nreturn v0\n:one\nconst/4 v0, 0x1\nreturn v0\n:two\nconst/4 v0, 0x2\nreturn v0\n:pswitch\n.packed-switch 0x1\n:one\n:two\n.end packed-switch\n.end method\n.method public static g(I)I\n.registers 2\nsparse-switch p0, :sswitch\nconst/4 v0, 0x0\nreturn v0\n:big\nconst/4 v0, 0x1\nreturn v0\n:sswitch\n.sparse-switch\n-0x5 -> :big\n0x64 -> :big\n.end sparse-switch\n.end method\n.method public static h()[I\n.registers 2\nfill-array-data v0, :data\nreturn-object v0\n:data\n.array-data 4\n0x7\n0x8\n.end array-data\n.end method\n").unwrap();
+        let class = parse_one(".class Lx;\n.super Ljava/lang/Object;\n.method public static f(I)I\n.registers 2\npacked-switch p0, :pswitch\nconst/4 v0, 0x0\nreturn v0\n:one\nconst/4 v0, 0x1\nreturn v0\n:two\nconst/4 v0, 0x2\nreturn v0\n:pswitch\n.packed-switch 0x1\n:one\n:two\n.end packed-switch\n.end method\n.method public static g(I)I\n.registers 2\nsparse-switch p0, :sswitch\nconst/4 v0, 0x0\nreturn v0\n:big\nconst/4 v0, 0x1\nreturn v0\n:sswitch\n.sparse-switch\n-0x5 -> :big\n0x64 -> :big\n.end sparse-switch\n.end method\n.method public static h()[I\n.registers 2\nfill-array-data v0, :data\nreturn-object v0\n:data\n.array-data 4\n0x7\n0x8\n.end array-data\n.end method\n").unwrap();
         assert_eq!(class.methods[0].payloads[0].label, "pswitch");
         assert_eq!(class.methods[0].payloads[0].kind, PayloadKind::PackedSwitch { first_key: 1, targets: vec![3, 5] });
         assert_eq!(class.methods[1].payloads[0].kind, PayloadKind::SparseSwitch { keys: vec![-5, 100], targets: vec![3, 3] });
@@ -1081,32 +1077,32 @@ mod tests {
     #[test]
     fn array_data_widths_encode_little_endian() {
         for (width, value, data) in [(1, "-0x1t", vec![0xff]), (2, "0x1234s", vec![0x34, 0x12]), (4, "-0x1", vec![0xff, 0xff, 0xff, 0xff]), (8, "0x1L", vec![1, 0, 0, 0, 0, 0, 0, 0])] {
-            let class = parse(&format!(".class Lx;\n.method public static f()V\n.registers 1\nreturn-void\n:data\n.array-data {width}\n{value}\n.end array-data\n.end method\n")).unwrap();
+            let class = parse_one(&format!(".class Lx;\n.method public static f()V\n.registers 1\nreturn-void\n:data\n.array-data {width}\n{value}\n.end array-data\n.end method\n")).unwrap();
             assert_eq!(class.methods[0].payloads[0].kind, PayloadKind::FillArray { element_width: width, data });
         }
     }
 
     #[test]
     fn payload_errors_name_the_problem() {
-        let header = parse(".class Lx;\n.method public static f()V\n.registers 1\nreturn-void\n:data\n.packed-switch one two\n.end packed-switch\n.end method\n").unwrap_err();
+        let header = parse_one(".class Lx;\n.method public static f()V\n.registers 1\nreturn-void\n:data\n.packed-switch one two\n.end packed-switch\n.end method\n").unwrap_err();
         assert_eq!((header.line, header.message.as_str()), (6, "malformed .packed-switch header, expected .packed-switch <first-key>, got 'one two'"));
-        let duplicate = parse(".class Lx;\n.method public static f()V\n.registers 1\n:case\nreturn-void\n:data\n.sparse-switch\n0x1 -> :case\n0x1 -> :case\n.end sparse-switch\n.end method\n").unwrap_err();
+        let duplicate = parse_one(".class Lx;\n.method public static f()V\n.registers 1\n:case\nreturn-void\n:data\n.sparse-switch\n0x1 -> :case\n0x1 -> :case\n.end sparse-switch\n.end method\n").unwrap_err();
         assert_eq!(duplicate.message, "duplicate .sparse-switch key 1");
-        let missing = parse(".class Lx;\n.method public static f()V\n.registers 1\nreturn-void\n:data\n.packed-switch 0x0\n:nowhere\n.end packed-switch\n.end method\n").unwrap_err();
+        let missing = parse_one(".class Lx;\n.method public static f()V\n.registers 1\nreturn-void\n:data\n.packed-switch 0x0\n:nowhere\n.end packed-switch\n.end method\n").unwrap_err();
         assert_eq!(missing.message, "switch target label ':nowhere' is not defined in this method");
-        let width = parse(".class Lx;\n.method public static f()V\n.registers 1\nreturn-void\n:data\n.array-data 1\n0x1234s\n.end array-data\n.end method\n").unwrap_err();
+        let width = parse_one(".class Lx;\n.method public static f()V\n.registers 1\nreturn-void\n:data\n.array-data 1\n0x1234s\n.end array-data\n.end method\n").unwrap_err();
         assert_eq!(width.message, ".array-data element '0x1234s' width does not match element width 1");
-        let range = parse(".class Lx;\n.method public static f()V\n.registers 1\nreturn-void\n:data\n.array-data 1\n0x1234\n.end array-data\n.end method\n").unwrap_err();
+        let range = parse_one(".class Lx;\n.method public static f()V\n.registers 1\nreturn-void\n:data\n.array-data 1\n0x1234\n.end array-data\n.end method\n").unwrap_err();
         assert_eq!(range.message, ".array-data element '0x1234' does not fit element width 1");
-        let unterminated = parse(".class Lx;\n.method public static f()V\n.registers 1\nreturn-void\n:data\n.array-data 4\n0x1\n.end method\n").unwrap_err();
+        let unterminated = parse_one(".class Lx;\n.method public static f()V\n.registers 1\nreturn-void\n:data\n.array-data 4\n0x1\n.end method\n").unwrap_err();
         assert!(unterminated.message.contains("unterminated payload .array-data :data"), "{}", unterminated.message);
-        let empty = parse(".class Lx;\n.method public static f()V\n.registers 1\nreturn-void\n:data\n.sparse-switch\n.end sparse-switch\n.end method\n").unwrap_err();
+        let empty = parse_one(".class Lx;\n.method public static f()V\n.registers 1\nreturn-void\n:data\n.sparse-switch\n.end sparse-switch\n.end method\n").unwrap_err();
         assert_eq!(empty.message, ".sparse-switch needs at least one entry");
     }
 
     #[test]
     fn param_annotations_use_the_annotation_shape() {
-        let class = parse(".class Lx;\n.super Ljava/lang/Object;\n.method public static f(ILjava/lang/String;)V\n.registers 3\n.param p0, \"count\"\n.annotation runtime LMeta;\nvalue = 1\n.end annotation\n.annotation build LOther;\n.end annotation\n.end param\n.param p1\nreturn-void\n.end method\n").unwrap();
+        let class = parse_one(".class Lx;\n.super Ljava/lang/Object;\n.method public static f(ILjava/lang/String;)V\n.registers 3\n.param p0, \"count\"\n.annotation runtime LMeta;\nvalue = 1\n.end annotation\n.annotation build LOther;\n.end annotation\n.end param\n.param p1\nreturn-void\n.end method\n").unwrap();
         let params = &class.methods[0].params;
         assert_eq!(params.len(), 2);
         assert_eq!((params[0].register.as_str(), params[0].name.as_deref()), ("p0", Some("\"count\"")));
@@ -1118,21 +1114,21 @@ mod tests {
 
     #[test]
     fn param_errors_name_the_problem() {
-        let malformed = parse(".class Lx;\n.method public static f(I)V\n.registers 2\n.param v0\nreturn-void\n.end method\n").unwrap_err();
+        let malformed = parse_one(".class Lx;\n.method public static f(I)V\n.registers 2\n.param v0\nreturn-void\n.end method\n").unwrap_err();
         assert_eq!((malformed.line, malformed.message.as_str()), (4, "malformed .param register 'v0', expected p<N>"));
-        let duplicate = parse(".class Lx;\n.method public static f(I)V\n.registers 2\n.param p0\n.param p0\nreturn-void\n.end method\n").unwrap_err();
+        let duplicate = parse_one(".class Lx;\n.method public static f(I)V\n.registers 2\n.param p0\n.param p0\nreturn-void\n.end method\n").unwrap_err();
         assert_eq!(duplicate.message, "duplicate .param register 'p0'");
-        let unterminated = parse(".class Lx;\n.method public static f(I)V\n.registers 2\n.param p0\n.annotation runtime LMeta;\n.end annotation\nreturn-void\n.end method\n").unwrap_err();
+        let unterminated = parse_one(".class Lx;\n.method public static f(I)V\n.registers 2\n.param p0\n.annotation runtime LMeta;\n.end annotation\nreturn-void\n.end method\n").unwrap_err();
         assert_eq!(unterminated.message, "unterminated .param started at line 4, expected .end param");
-        let stray_end = parse(".class Lx;\n.method public static f(I)V\n.registers 2\n.end param\nreturn-void\n.end method\n").unwrap_err();
+        let stray_end = parse_one(".class Lx;\n.method public static f(I)V\n.registers 2\n.end param\nreturn-void\n.end method\n").unwrap_err();
         assert_eq!(stray_end.message, ".end param without a preceding .param");
-        let late = parse(".class Lx;\n.method public static f(I)V\n.registers 2\nnop\n.param p0\nreturn-void\n.end method\n").unwrap_err();
+        let late = parse_one(".class Lx;\n.method public static f(I)V\n.registers 2\nnop\n.param p0\nreturn-void\n.end method\n").unwrap_err();
         assert_eq!(late.message, ".param must come before the first instruction");
     }
 
     #[test]
     fn debug_lines_and_locals_mirror_ir_debug_info() {
-        let class = parse(".class Lx;\n.method public static f()V\n.registers 2\n.line 10\n.local v0, \"count\":I\nconst/4 v0, 0x1\n.line 11\n.end local v0\nnop\n.restart local v0\nreturn-void\n.end method\n").unwrap();
+        let class = parse_one(".class Lx;\n.method public static f()V\n.registers 2\n.line 10\n.local v0, \"count\":I\nconst/4 v0, 0x1\n.line 11\n.end local v0\nnop\n.restart local v0\nreturn-void\n.end method\n").unwrap();
         let method = &class.methods[0];
         assert_eq!(method.debug_lines, [(0, 10), (1, 11)]);
         assert_eq!(method.debug_locals.len(), 2);
@@ -1142,19 +1138,19 @@ mod tests {
 
     #[test]
     fn debug_errors_name_the_problem() {
-        let line = parse(".class Lx;\n.method public static f()V\n.registers 1\n.line zero\nreturn-void\n.end method\n").unwrap_err();
+        let line = parse_one(".class Lx;\n.method public static f()V\n.registers 1\n.line zero\nreturn-void\n.end method\n").unwrap_err();
         assert_eq!((line.line, line.message.as_str()), (4, "malformed .line, expected .line <positive number>, got 'zero'"));
-        let duplicate = parse(".class Lx;\n.method public static f()V\n.registers 1\n.local v0\n.local v0\nreturn-void\n.end method\n").unwrap_err();
+        let duplicate = parse_one(".class Lx;\n.method public static f()V\n.registers 1\n.local v0\n.local v0\nreturn-void\n.end method\n").unwrap_err();
         assert_eq!(duplicate.message, "duplicate active .local register 'v0'");
-        let stray = parse(".class Lx;\n.method public static f()V\n.registers 1\nnop\n.end local v0\nreturn-void\n.end method\n").unwrap_err();
+        let stray = parse_one(".class Lx;\n.method public static f()V\n.registers 1\nnop\n.end local v0\nreturn-void\n.end method\n").unwrap_err();
         assert_eq!(stray.message, ".end local v0 has no active .local");
-        let malformed = parse(".class Lx;\n.method public static f()V\n.registers 1\n.local x0\nreturn-void\n.end method\n").unwrap_err();
+        let malformed = parse_one(".class Lx;\n.method public static f()V\n.registers 1\n.local x0\nreturn-void\n.end method\n").unwrap_err();
         assert_eq!(malformed.message, "malformed .local register 'x0', expected v<N> or p<N>");
     }
 
     #[test]
     fn field_initial_values_and_debug_markers_parse() {
-        let class = parse(".class Lx;\n.field public static final X:I = 0x2a\n.field public static final NAME:Ljava/lang/String; = \"hi\"\n.field public count:I\n.method public static f()V\n.registers 1\n.prologue\nnop\n.epilogue\nreturn-void\n.end method\n").unwrap();
+        let class = parse_one(".class Lx;\n.field public static final X:I = 0x2a\n.field public static final NAME:Ljava/lang/String; = \"hi\"\n.field public count:I\n.method public static f()V\n.registers 1\n.prologue\nnop\n.epilogue\nreturn-void\n.end method\n").unwrap();
         assert_eq!(class.field_initial_values, [Some(AnnotationValue::Int(42)), Some(AnnotationValue::String("\"hi\"".into())), None]);
         assert_eq!(class.fields[0].last().map(String::as_str), Some("0x2a"));
         assert_eq!((class.methods[0].debug_prologue, class.methods[0].debug_epilogue), (Some(0), Some(1)));
@@ -1162,15 +1158,15 @@ mod tests {
 
     #[test]
     fn field_initial_and_marker_errors_name_the_problem() {
-        let instance = parse(".class Lx;\n.field public X:I = 0x1\n").unwrap_err();
+        let instance = parse_one(".class Lx;\n.field public X:I = 0x1\n").unwrap_err();
         assert_eq!((instance.line, instance.message.as_str()), (2, "malformed .field initial value, only a static field can have an initial value"));
-        let unknown = parse(".class Lx;\n.field public static X:I = mystery\n").unwrap_err();
+        let unknown = parse_one(".class Lx;\n.field public static X:I = mystery\n").unwrap_err();
         assert_eq!(unknown.message, "unknown .field initial value 'mystery'");
-        let duplicate = parse(".class Lx;\n.method public static f()V\n.registers 1\n.prologue\n.prologue\nreturn-void\n.end method\n").unwrap_err();
+        let duplicate = parse_one(".class Lx;\n.method public static f()V\n.registers 1\n.prologue\n.prologue\nreturn-void\n.end method\n").unwrap_err();
         assert_eq!(duplicate.message, "duplicate .prologue in this method");
-        let malformed = parse(".class Lx;\n.method public static f()V\n.registers 1\n.epilogue now\nreturn-void\n.end method\n").unwrap_err();
+        let malformed = parse_one(".class Lx;\n.method public static f()V\n.registers 1\n.epilogue now\nreturn-void\n.end method\n").unwrap_err();
         assert_eq!(malformed.message, "malformed .epilogue, expected .epilogue with no arguments, got 'now'");
-        let unsupported = parse(".class Lx;\n.method public static f()V\n.registers 1\n.bogus\nreturn-void\n.end method\n").unwrap_err();
+        let unsupported = parse_one(".class Lx;\n.method public static f()V\n.registers 1\n.bogus\nreturn-void\n.end method\n").unwrap_err();
         assert_eq!(unsupported.message, "unsupported directive .bogus in method");
     }
 
@@ -1221,17 +1217,17 @@ mod tests {
         assert_eq!(array(1, "256").unwrap_err().message, ".array-data element '256' does not fit element width 1");
         assert_eq!(array(1, "-129").unwrap_err().message, ".array-data element '-129' does not fit element width 1");
     fn duplicate_fields_name_the_signature() {
-        let valid = parse(".class Lx;\n.field public count:I\n.field private count:J\n.field public name:Ljava/lang/String;\n").unwrap();
+        let valid = parse_one(".class Lx;\n.field public count:I\n.field private count:J\n.field public name:Ljava/lang/String;\n").unwrap();
         assert_eq!(valid.fields.len(), 3);
-        let duplicate = parse(".class Lx;\n.field public count:I\n.field private static count:I\n").unwrap_err();
+        let duplicate = parse_one(".class Lx;\n.field public count:I\n.field private static count:I\n").unwrap_err();
         assert_eq!((duplicate.line, duplicate.message.as_str()), (3, "duplicate .field count:I in this class"));
-        let initial = parse(".class Lx;\n.field public static count:I = 0x1\n.field public count:I\n").unwrap_err();
+        let initial = parse_one(".class Lx;\n.field public static count:I = 0x1\n.field public count:I\n").unwrap_err();
         assert_eq!(initial.message, "duplicate .field count:I in this class");
     }
 
     #[test]
     fn descriptors_are_validated_by_context() {
-        let valid = parse(".class public Lpkg/Outer$Inner;\n.super Ljava/lang/Object;\n.implements Lpkg/Run;\n.field public values:[[I\n.field public name:Ljava/lang/String;\n.method public static f(ZBCSIJFD[ILjava/lang/String;)[Ljava/lang/String;\n.registers 12\naconst-null v0\nreturn-object v0\n.end method\n.method public constructor <init>()V\n.registers 1\nreturn-void\n.end method\n").unwrap();
+        let valid = parse_one(".class public Lpkg/Outer$Inner;\n.super Ljava/lang/Object;\n.implements Lpkg/Run;\n.field public values:[[I\n.field public name:Ljava/lang/String;\n.method public static f(ZBCSIJFD[ILjava/lang/String;)[Ljava/lang/String;\n.registers 12\naconst-null v0\nreturn-object v0\n.end method\n.method public constructor <init>()V\n.registers 1\nreturn-void\n.end method\n").unwrap();
         assert_eq!((valid.fields.len(), valid.methods.len()), (2, 2));
         for (source, message) in [
             (".class Lx\n", "malformed .class descriptor 'Lx', expected a class descriptor like Lpackage/Name;"),
@@ -1245,13 +1241,13 @@ mod tests {
             (".class Lx;\n.method public f(I)Q\n.registers 2\nreturn-void\n.end method\n", "malformed .method descriptor 'f(I)Q', expected name(<parameter types>)<return type>"),
             (".class Lx;\n.method public f(I\n.registers 2\nreturn-void\n.end method\n", "malformed .method descriptor 'f(I', expected name(<parameter types>)<return type>"),
         ] {
-            assert_eq!(parse(source).unwrap_err().message, message, "{source}");
+            assert_eq!(parse_one(source).unwrap_err().message, message, "{source}");
         }
     }
 
     #[test]
     fn access_flags_are_validated_by_context() {
-        let valid = parse(".class public interface abstract annotation LMeta;\n.super Ljava/lang/Object;\n.field public static final enum FAST:LKind;\n.field private volatile count:I\n.method public abstract f()V\n.end method\n.method public varargs bridge g([I)V\n.registers 2\nreturn-void\n.end method\n.method public constructor <init>()V\n.registers 1\nreturn-void\n.end method\n.method public synchronized declared-synchronized h()V\n.registers 1\nreturn-void\n.end method\n").unwrap();
+        let valid = parse_one(".class public interface abstract annotation LMeta;\n.super Ljava/lang/Object;\n.field public static final enum FAST:LKind;\n.field private volatile count:I\n.method public abstract f()V\n.end method\n.method public varargs bridge g([I)V\n.registers 2\nreturn-void\n.end method\n.method public constructor <init>()V\n.registers 1\nreturn-void\n.end method\n.method public synchronized declared-synchronized h()V\n.registers 1\nreturn-void\n.end method\n").unwrap();
         assert_eq!((valid.fields.len(), valid.methods.len()), (2, 4));
         for (source, message) in [
             (".class public bogus Lx;\n", "unknown access flag 'bogus' on .class"),
@@ -1267,52 +1263,52 @@ mod tests {
             (".class Lx;\n.method public constructor f()V\n.registers 1\nreturn-void\n.end method\n", "access flag 'constructor' is not valid on .method f()V"),
             (".class Lx;\n.method public transient f()V\n.registers 1\nreturn-void\n.end method\n", "access flag 'transient' is not valid on .method"),
         ] {
-            assert_eq!(parse(source).unwrap_err().message, message, "{source}");
+            assert_eq!(parse_one(source).unwrap_err().message, message, "{source}");
         }
     }
 
     #[test]
     fn stray_end_directives_name_the_missing_open() {
-        let field = parse(".class Lx;\n.end field\n").unwrap_err();
+        let field = parse_one(".class Lx;\n.end field\n").unwrap_err();
         assert_eq!((field.line, field.message.as_str()), (2, ".end field without a preceding .field"));
-        let closed_field = parse(".class Lx;\n.field public count:I\n.method public f()V\n.registers 1\n.end field\nreturn-void\n.end method\n").unwrap_err();
+        let closed_field = parse_one(".class Lx;\n.field public count:I\n.method public f()V\n.registers 1\n.end field\nreturn-void\n.end method\n").unwrap_err();
         assert_eq!(closed_field.message, ".end field without a preceding .field");
-        let annotation = parse(".class Lx;\n.method public static f()V\n.registers 1\n.end annotation\nreturn-void\n.end method\n").unwrap_err();
+        let annotation = parse_one(".class Lx;\n.method public static f()V\n.registers 1\n.end annotation\nreturn-void\n.end method\n").unwrap_err();
         assert_eq!(annotation.message, ".end annotation without a preceding .annotation");
-        let payload = parse(".class Lx;\n.end packed-switch\n").unwrap_err();
+        let payload = parse_one(".class Lx;\n.end packed-switch\n").unwrap_err();
         assert_eq!(payload.message, ".end packed-switch without a preceding .packed-switch");
-        let malformed = parse(".class Lx;\n.end\n").unwrap_err();
+        let malformed = parse_one(".class Lx;\n.end\n").unwrap_err();
         assert_eq!(malformed.message, "malformed .end, expected .end <kind>");
-        assert!(parse(".class Lx;\n.field public count:I\n.end field\n").is_ok());
+        assert!(parse_one(".class Lx;\n.field public count:I\n.end field\n").is_ok());
     }
 
     #[test]
     fn register_count_directives_do_not_overwrite_each_other() {
-        let registers = parse(".class Lx;\n.method public static f(I)V\n.registers 2\nreturn-void\n.end method\n").unwrap();
+        let registers = parse_one(".class Lx;\n.method public static f(I)V\n.registers 2\nreturn-void\n.end method\n").unwrap();
         assert_eq!((registers.methods[0].registers, registers.methods[0].locals), (Some(2), None));
-        let locals = parse(".class Lx;\n.method public static f(I)V\n.locals 1\nreturn-void\n.end method\n").unwrap();
+        let locals = parse_one(".class Lx;\n.method public static f(I)V\n.locals 1\nreturn-void\n.end method\n").unwrap();
         assert_eq!((locals.methods[0].registers, locals.methods[0].locals), (None, Some(1)));
-        let duplicate = parse(".class Lx;\n.method public static f()V\n.registers 1\n.registers 2\nreturn-void\n.end method\n").unwrap_err();
+        let duplicate = parse_one(".class Lx;\n.method public static f()V\n.registers 1\n.registers 2\nreturn-void\n.end method\n").unwrap_err();
         assert_eq!((duplicate.line, duplicate.message.as_str()), (4, "duplicate .registers in this method"));
-        let both = parse(".class Lx;\n.method public static f(I)V\n.registers 2\n.locals 1\nreturn-void\n.end method\n").unwrap_err();
+        let both = parse_one(".class Lx;\n.method public static f(I)V\n.registers 2\n.locals 1\nreturn-void\n.end method\n").unwrap_err();
         assert_eq!(both.message, ".locals conflicts with .registers in this method, use only one register count directive");
-        let reverse = parse(".class Lx;\n.method public static f(I)V\n.locals 1\n.registers 2\nreturn-void\n.end method\n").unwrap_err();
+        let reverse = parse_one(".class Lx;\n.method public static f(I)V\n.locals 1\n.registers 2\nreturn-void\n.end method\n").unwrap_err();
         assert_eq!(reverse.message, ".registers conflicts with .locals in this method, use only one register count directive");
-        let malformed = parse(".class Lx;\n.method public static f()V\n.locals one two\nreturn-void\n.end method\n").unwrap_err();
+        let malformed = parse_one(".class Lx;\n.method public static f()V\n.locals one two\nreturn-void\n.end method\n").unwrap_err();
         assert_eq!(malformed.message, "malformed .locals, expected .locals <count>, got 'one two'");
     }
 
     #[test]
     fn duplicate_labels_fail_at_the_second_definition() {
-        let duplicate = parse(".class Lx;\n.method public static f()V\n.registers 1\n:done\nnop\n:done\nreturn-void\n.end method\n").unwrap_err();
+        let duplicate = parse_one(".class Lx;\n.method public static f()V\n.registers 1\n:done\nnop\n:done\nreturn-void\n.end method\n").unwrap_err();
         assert_eq!((duplicate.line, duplicate.message.as_str()), (6, "duplicate label ':done' in this method"));
-        let alias = parse(".class Lx;\n.method public static f()V\n.registers 1\n:try\nnop\n.try_end :try\nreturn-void\n.end method\n").unwrap_err();
+        let alias = parse_one(".class Lx;\n.method public static f()V\n.registers 1\n:try\nnop\n.try_end :try\nreturn-void\n.end method\n").unwrap_err();
         assert_eq!(alias.message, "duplicate label ':try' in this method");
-        let payload = parse(".class Lx;\n.method public static f()V\n.registers 1\nreturn-void\n:data\nnop\n:data\n.array-data 1\n0x1\n.end array-data\n.end method\n").unwrap_err();
+        let payload = parse_one(".class Lx;\n.method public static f()V\n.registers 1\nreturn-void\n:data\nnop\n:data\n.array-data 1\n0x1\n.end array-data\n.end method\n").unwrap_err();
         assert_eq!(payload.message, "duplicate label ':data' in this method");
-        let malformed = parse(".class Lx;\n.method public static f()V\n.registers 1\n:done extra\nreturn-void\n.end method\n").unwrap_err();
+        let malformed = parse_one(".class Lx;\n.method public static f()V\n.registers 1\n:done extra\nreturn-void\n.end method\n").unwrap_err();
         assert_eq!(malformed.message, "malformed label, expected :label with no arguments, got ':done extra'");
-        let valid = parse(".class Lx;\n.method public static f(I)V\n.registers 2\n.try_start :try\npacked-switch p0, :data\n.try_end :end\nreturn-void\n:handler\nmove-exception v0\nreturn-void\n:case\nreturn-void\n:data\n.packed-switch 0x0\n:case\n.end packed-switch\n.catchall {:try .. :end} :handler\n.end method\n").unwrap();
+        let valid = parse_one(".class Lx;\n.method public static f(I)V\n.registers 2\n.try_start :try\npacked-switch p0, :data\n.try_end :end\nreturn-void\n:handler\nmove-exception v0\nreturn-void\n:case\nreturn-void\n:data\n.packed-switch 0x0\n:case\n.end packed-switch\n.catchall {:try .. :end} :handler\n.end method\n").unwrap();
         assert_eq!(valid.methods[0].labels, [("try".into(), 0), ("end".into(), 1), ("handler".into(), 2), ("case".into(), 4), ("data".into(), 5)]);
         assert_eq!(valid.methods[0].tries[0].handlers[0].target, 2);
         assert_eq!(valid.methods[0].payloads[0].kind, PayloadKind::PackedSwitch { first_key: 0, targets: vec![4] });
@@ -1320,26 +1316,25 @@ mod tests {
 
     #[test]
     fn class_directives_do_not_overwrite_each_other() {
-        let valid = parse(".class public final Lx;\n.super Ljava/lang/Object;\n.source \"x.java\"\n.implements La;\n.implements Lb;\n.method public f()V\n.registers 1\nreturn-void\n.end method\n.method public f(I)V\n.registers 2\nreturn-void\n.end method\n").unwrap();
+        let valid = parse_one(".class public final Lx;\n.super Ljava/lang/Object;\n.source \"x.java\"\n.implements La;\n.implements Lb;\n.method public f()V\n.registers 1\nreturn-void\n.end method\n.method public f(I)V\n.registers 2\nreturn-void\n.end method\n").unwrap();
         assert_eq!(valid.interfaces, ["La;", "Lb;"]);
         assert_eq!(valid.methods.len(), 2);
-        let class = parse(".class Lx;\n.class Ly;\n").unwrap_err();
-        assert_eq!(class.message, "multiple .class in this file");
-        let superclass = parse(".class Lx;\n.super La;\n.super Lb;\n").unwrap_err();
+        assert_eq!(parse_all(".class Lx;\n.class Ly;\n").unwrap().len(), 2);
+        let superclass = parse_one(".class Lx;\n.super La;\n.super Lb;\n").unwrap_err();
         assert_eq!(superclass.message, "duplicate .super in this file");
-        let source = parse(".class Lx;\n.source \"a\"\n.source \"b\"\n").unwrap_err();
+        let source = parse_one(".class Lx;\n.source \"a\"\n.source \"b\"\n").unwrap_err();
         assert_eq!(source.message, "duplicate .source in this file");
-        let extra = parse(".class Lx;\n.super La; Lb;\n").unwrap_err();
+        let extra = parse_one(".class Lx;\n.super La; Lb;\n").unwrap_err();
         assert_eq!(extra.message, "malformed .super, expected .super <type>, got 'La; Lb;'");
-        let implements = parse(".class Lx;\n.implements La;\n.implements La;\n").unwrap_err();
+        let implements = parse_one(".class Lx;\n.implements La;\n.implements La;\n").unwrap_err();
         assert_eq!(implements.message, "duplicate .implements La; in this file");
-        let method = parse(".class Lx;\n.method public f()V\n.registers 1\nreturn-void\n.end method\n.method private f()V\n.registers 1\nreturn-void\n.end method\n").unwrap_err();
+        let method = parse_one(".class Lx;\n.method public f()V\n.registers 1\nreturn-void\n.end method\n.method private f()V\n.registers 1\nreturn-void\n.end method\n").unwrap_err();
         assert_eq!(method.message, "duplicate .method f()V in this class");
     }
 
     #[test]
     fn operand_descriptors_are_validated_centrally() {
-        let valid = parse(".class Lx;\n.super Ljava/lang/Object;\n.annotation runtime LMeta;\nty = [Ljava/lang/String;\nfield = Lx;->count:I\nkind = .enum LKind;->FAST:LKind;\n.end annotation\n.method public static f()V\n.registers 2\n.local v0, \"items\":[Ljava/lang/String;\nconst-class v0, [I\ncheck-cast v0, Ljava/lang/String;\nsget v0, Lx;->count:I\ninvoke-static {v0}, Lx;->make([I)Ljava/lang/String;\n.end local v0\nnop\nreturn-void\n:handler\nmove-exception v0\nreturn-void\n.catch Ljava/lang/Exception; {:try .. :end} :handler\n:try\nnop\n:end\nnop\n.end method\n").unwrap();
+        let valid = parse_one(".class Lx;\n.super Ljava/lang/Object;\n.annotation runtime LMeta;\nty = [Ljava/lang/String;\nfield = Lx;->count:I\nkind = .enum LKind;->FAST:LKind;\n.end annotation\n.method public static f()V\n.registers 2\n.local v0, \"items\":[Ljava/lang/String;\nconst-class v0, [I\ncheck-cast v0, Ljava/lang/String;\nsget v0, Lx;->count:I\ninvoke-static {v0}, Lx;->make([I)Ljava/lang/String;\n.end local v0\nnop\nreturn-void\n:handler\nmove-exception v0\nreturn-void\n.catch Ljava/lang/Exception; {:try .. :end} :handler\n:try\nnop\n:end\nnop\n.end method\n").unwrap();
         assert_eq!(valid.methods[0].insns.len(), 10);
         for (source, message) in [
             (".class Lx;\n.method public static f()V\n.registers 1\nnop\n:handler\nmove-exception v0\nreturn-void\n.catch Lbad {:try .. :end} :handler\n:try\nnop\n:end\nnop\n.end method\n", "malformed .catch descriptor 'Lbad', expected a class descriptor like Lpackage/Name;"),
@@ -1352,13 +1347,13 @@ mod tests {
             (".class Lx;\n.method public static f()V\n.registers 1\nsget v0, Lx;->count:Q\nreturn-void\n.end method\n", "malformed sget reference 'Lx;->count:Q', expected Lowner;->name:type or Lowner;->name(<parameter types>)<return type>"),
             (".class Lx;\n.method public static f()V\n.registers 1\ninvoke-static {}, Lx;->make(Q)V\nreturn-void\n.end method\n", "malformed invoke-static descriptor 'make(Q)V', expected name(<parameter types>)<return type>"),
         ] {
-            assert_eq!(parse(source).unwrap_err().message, message, "{source}");
+            assert_eq!(parse_one(source).unwrap_err().message, message, "{source}");
         }
     }
 
     #[test]
     fn directive_ordering_is_exact() {
-        let valid = parse(".class Lx;\n.source \"x.java\"\n.super Ljava/lang/Object;\n.implements La;\n.annotation runtime LMeta;\n.end annotation\n.field public count:I\n.annotation build LMeta;\n.end annotation\n.end field\n.method public f(I)V\n.param p0\n.registers 2\nreturn-void\n.end method\n").unwrap();
+        let valid = parse_one(".class Lx;\n.source \"x.java\"\n.super Ljava/lang/Object;\n.implements La;\n.annotation runtime LMeta;\n.end annotation\n.field public count:I\n.annotation build LMeta;\n.end annotation\n.end field\n.method public f(I)V\n.param p0\n.registers 2\nreturn-void\n.end method\n").unwrap();
         assert_eq!((valid.fields.len(), valid.methods.len(), valid.annotations.len()), (1, 1, 1));
         for (source, message) in [
             (".super Ljava/lang/Object;\n.class Lx;\n", ".class must come before .super"),
@@ -1369,7 +1364,7 @@ mod tests {
             (".class Lx;\n.method public f()V\nnop\n.registers 1\nreturn-void\n.end method\n", ".registers must come before the first instruction"),
             (".class Lx;\n.method public f(I)V\nnop\n.locals 1\nreturn-void\n.end method\n", ".locals must come before the first instruction"),
         ] {
-            assert_eq!(parse(source).unwrap_err().message, message, "{source}");
+            assert_eq!(parse_one(source).unwrap_err().message, message, "{source}");
         }
     }
 
@@ -1408,6 +1403,6 @@ mod tests {
 
     #[test]
     fn unknown_directive_fails_visibly() {
-        assert!(parse(".class LHello;\n.param p0\n").is_err());
+        assert!(parse_one(".class LHello;\n.param p0\n").is_err());
     }
 }
