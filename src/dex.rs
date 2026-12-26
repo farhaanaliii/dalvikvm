@@ -1743,7 +1743,7 @@ pub(crate) fn parse_raw_encoded(reader: &mut BinaryReader, depth: usize, ctx: Op
             if let Some(ctx) = ctx { ctx.charge(ctx.type_name(idx as usize).len(), "annotation values")?; }
             RawEncoded::Type(idx)
         }
-        0x19 | 0x1a | 0x1b => {
+        0x19..=0x1b => {
             if let Some(ctx) = ctx && let Some((class, name)) = ctx.field_names(idx) {
                 ctx.charge(class.len() + name.len(), "annotation values")?;
             }
