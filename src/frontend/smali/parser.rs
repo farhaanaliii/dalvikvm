@@ -101,6 +101,17 @@ pub struct Param {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Local {
+    pub name: Option<String>,
+    pub ty: Option<String>,
+    pub signature: Option<String>,
+    pub start: usize,
+    pub end: usize,
+    pub register: String,
+    pub line: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Method {
     pub access: Vec<String>,
     pub signature: String,
@@ -111,6 +122,8 @@ pub struct Method {
     pub tries: Vec<Try>,
     pub payloads: Vec<Payload>,
     pub params: Vec<Param>,
+    pub debug_lines: Vec<(usize, u32)>,
+    pub debug_locals: Vec<Local>,
     pub annotations: Vec<Annotation>,
 }
 
@@ -427,6 +440,34 @@ fn parse_param(tokens: &[Token], line: u32, method: &Method) -> Result<Param, Pa
     Ok(Param { register: register.clone(), name, annotations: Vec::new(), line })
 }
 
+
+fn debug_register(text: &str, line: u32, head: &str) -> Result<String, ParseError> {
+    let valid = text.len() > 1 && matches!(text.as_bytes()[0], b'v' | b'p') && text[1..].parse::<u16>().is_ok();
+    if valid { Ok(text.to_string()) } else { Err(err(line, &format!("malformed {head} register '{text}', expected v<N> or p<N>"))) }
+}
+
+fn parse_local(tokens: &[Token], line: u32, method: &Method) -> Result<Local, ParseError> {
+    let parts = texts(&tokens[1..]);
+    let (register, name, ty, signature) = match parts.as_slice() {
+        [register] => (register, None, None, None),
+        [register, named] => {
+            let (name, ty) = named.rsplit_once(':').ok_or_else(|| err(line, &format!("malformed .local, expected .local v<N>, \"name\":<type>, got '{}'", parts.join(" "))))?;
+            (register, Some(name.to_string()), Some(ty.to_string()), None)
+        }
+        [register, name, ty] if ty.starts_with(':') => (register, Some(name.clone()), Some(ty[1..].to_string()), None),
+        [register, named, signature] => {
+            let (name, ty) = named.rsplit_once(':').ok_or_else(|| err(line, &format!("malformed .local, expected .local v<N>, \"name\":<type>, \"signature\", got '{}'", parts.join(" "))))?;
+            (register, Some(name.to_string()), Some(ty.to_string()), Some(signature.clone()))
+        }
+        [register, name, ty, signature] if ty.starts_with(':') => (register, Some(name.clone()), Some(ty[1..].to_string()), Some(signature.clone())),
+        _ => return Err(err(line, &format!("malformed .local, expected .local v<N>, \"name\":<type>, got '{}'", parts.join(" ")))),
+    };
+    if name.as_ref().is_some_and(|name| !(name.starts_with('"') && name.ends_with('"') && name.len() >= 2)) { return Err(err(line, &format!("malformed .local name '{}', expected a quoted string", name.unwrap()))); }
+    if ty.as_ref().is_some_and(|ty| ty.is_empty()) { return Err(err(line, "malformed .local type, expected a type descriptor after ':'")); }
+    if signature.as_ref().is_some_and(|signature| !(signature.starts_with('"') && signature.ends_with('"') && signature.len() >= 2)) { return Err(err(line, &format!("malformed .local signature '{}', expected a quoted string", signature.unwrap()))); }
+    Ok(Local { name, ty, signature, start: method.insns.len(), end: method.insns.len(), register: debug_register(register, line, ".local")?, line })
+}
+
 pub fn parse(source: &str) -> Result<Class, ParseError> {
     let lines = lex(source).map_err(|e| err(e.line, &e.message))?;
     let mut class = Class::default();
@@ -435,6 +476,7 @@ pub fn parse(source: &str) -> Result<Class, ParseError> {
     let mut annotations: Vec<AnnotationBuilder> = Vec::new();
     let mut payload: Option<PendingPayload> = None;
     let mut param_open: Option<(u32, bool)> = None;
+    let mut active_locals: Vec<usize> = Vec::new();
     let mut field_open = false;
 
     for tokens in &lines {
@@ -501,6 +543,10 @@ pub fn parse(source: &str) -> Result<Class, ParseError> {
             }
             match head {
                 ".end" if tokens.get(1).is_some_and(|t| t.text == "method") => {
+                    for index in active_locals.drain(..) {
+                        current.debug_locals[index].end = current.insns.len();
+                        if current.debug_locals[index].start >= current.debug_locals[index].end { return Err(err(current.debug_locals[index].line, &format!(".local {} has an empty range", current.debug_locals[index].register))); }
+                    }
                     resolve_tries(current, std::mem::take(&mut pending))?;
                     class.methods.push(method.take().unwrap());
                 }
@@ -510,6 +556,33 @@ pub fn parse(source: &str) -> Result<Class, ParseError> {
                 }
                 ".catch" | ".catchall" => pending.push(parse_catch(head, tokens, line)?),
                 ".packed-switch" | ".sparse-switch" | ".array-data" => payload = Some(payload_start(head, tokens, line, current)?),
+                ".line" => {
+                    let value = tokens.get(1).filter(|_| tokens.len() == 2).and_then(|t| t.text.parse::<u32>().ok()).filter(|value| *value > 0).ok_or_else(|| err(line, &format!("malformed .line, expected .line <positive number>, got '{}'", texts(&tokens[1..]).join(" "))))?;
+                    if current.debug_lines.last().is_some_and(|(index, _)| *index == current.insns.len()) { return Err(err(line, &format!("duplicate .line for instruction {}", current.insns.len()))); }
+                    current.debug_lines.push((current.insns.len(), value));
+                }
+                ".local" => {
+                    let local = parse_local(tokens, line, current)?;
+                    if active_locals.iter().any(|index| current.debug_locals[*index].register == local.register) { return Err(err(line, &format!("duplicate active .local register '{}'", local.register))); }
+                    active_locals.push(current.debug_locals.len());
+                    current.debug_locals.push(local);
+                }
+                ".restart" if tokens.get(1).is_some_and(|t| t.text == "local") => {
+                    let register = debug_register(tokens.get(2).map_or("", |t| t.text.as_str()), line, ".restart local")?;
+                    if tokens.len() != 3 { return Err(err(line, "malformed .restart local, expected .restart local v<N>")); }
+                    if active_locals.iter().any(|index| current.debug_locals[*index].register == register) { return Err(err(line, &format!("duplicate active .local register '{register}'"))); }
+                    let previous = current.debug_locals.iter().rev().find(|local| local.register == register).cloned().ok_or_else(|| err(line, &format!(".restart local {register} has no previous .local")))?;
+                    active_locals.push(current.debug_locals.len());
+                    current.debug_locals.push(Local { start: current.insns.len(), end: current.insns.len(), line, ..previous });
+                }
+                ".end" if tokens.get(1).is_some_and(|t| t.text == "local") => {
+                    let register = debug_register(tokens.get(2).map_or("", |t| t.text.as_str()), line, ".end local")?;
+                    if tokens.len() != 3 { return Err(err(line, "malformed .end local, expected .end local v<N>")); }
+                    let at = active_locals.iter().position(|index| current.debug_locals[*index].register == register).ok_or_else(|| err(line, &format!(".end local {register} has no active .local")))?;
+                    let index = active_locals.remove(at);
+                    current.debug_locals[index].end = current.insns.len();
+                    if current.debug_locals[index].start >= current.debug_locals[index].end { return Err(err(line, &format!(".local {register} has an empty range"))); }
+                }
                 ".param" => {
                     let param = parse_param(tokens, line, current)?;
                     param_open = Some((line, false));
@@ -599,6 +672,8 @@ pub fn parse(source: &str) -> Result<Class, ParseError> {
                     tries: Vec::new(),
                     payloads: Vec::new(),
                     params: Vec::new(),
+                    debug_lines: Vec::new(),
+                    debug_locals: Vec::new(),
                     annotations: Vec::new(),
                 });
             }
@@ -768,6 +843,28 @@ mod tests {
         assert_eq!(stray_end.message, ".end param without a preceding .param");
         let late = parse(".class Lx;\n.method public static f(I)V\n.registers 2\nnop\n.param p0\nreturn-void\n.end method\n").unwrap_err();
         assert_eq!(late.message, ".param must come before the first instruction");
+    }
+
+    #[test]
+    fn debug_lines_and_locals_mirror_ir_debug_info() {
+        let class = parse(".class Lx;\n.method public static f()V\n.registers 2\n.line 10\n.local v0, \"count\":I\nconst/4 v0, 0x1\n.line 11\n.end local v0\nnop\n.restart local v0\nreturn-void\n.end method\n").unwrap();
+        let method = &class.methods[0];
+        assert_eq!(method.debug_lines, [(0, 10), (1, 11)]);
+        assert_eq!(method.debug_locals.len(), 2);
+        assert_eq!((method.debug_locals[0].name.as_deref(), method.debug_locals[0].ty.as_deref(), method.debug_locals[0].start, method.debug_locals[0].end, method.debug_locals[0].register.as_str()), (Some("\"count\""), Some("I"), 0, 1, "v0"));
+        assert_eq!((method.debug_locals[1].start, method.debug_locals[1].end), (2, 3));
+    }
+
+    #[test]
+    fn debug_errors_name_the_problem() {
+        let line = parse(".class Lx;\n.method public static f()V\n.registers 1\n.line zero\nreturn-void\n.end method\n").unwrap_err();
+        assert_eq!((line.line, line.message.as_str()), (4, "malformed .line, expected .line <positive number>, got 'zero'"));
+        let duplicate = parse(".class Lx;\n.method public static f()V\n.registers 1\n.local v0\n.local v0\nreturn-void\n.end method\n").unwrap_err();
+        assert_eq!(duplicate.message, "duplicate active .local register 'v0'");
+        let stray = parse(".class Lx;\n.method public static f()V\n.registers 1\nnop\n.end local v0\nreturn-void\n.end method\n").unwrap_err();
+        assert_eq!(stray.message, ".end local v0 has no active .local");
+        let malformed = parse(".class Lx;\n.method public static f()V\n.registers 1\n.local x0\nreturn-void\n.end method\n").unwrap_err();
+        assert_eq!(malformed.message, "malformed .local register 'x0', expected v<N> or p<N>");
     }
 
     #[test]
