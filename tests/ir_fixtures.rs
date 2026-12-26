@@ -271,7 +271,7 @@ fn hostile_fixtures_are_paired_and_defects_present() {
             "duplicate-method" => smali.matches(".method public static f()V").count() == 2,
             "bad-descriptor" => smali.contains("f(LMissing)"),
             "register-overflow" => smali.contains("v7") && smali.contains(".registers 2"),
-            "wide-pair-overflow" => smali.contains("move-wide v1, p0"),
+            "wide-pair-overflow" => smali.contains("move-wide v2, p0"),
             "unterminated-string" => smali.matches('"').count() % 2 == 1,
             "unknown-opcode" => smali.contains("frobnicate"),
             "undefined-handler" => smali.contains(":nowhere") && !smali.contains("\n    :nowhere"),
