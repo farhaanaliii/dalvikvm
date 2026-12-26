@@ -1080,7 +1080,7 @@ fn lower_method(
         if !param.annotations.is_empty() {
             let Some(index) = index else {
                 return Err(format!(
-                    "line {}: parameter annotations on {} name the receiver, not a parameter",
+                    "line {}: parameter annotations on {} name the receiver, which has no parameter slot",
                     param.line, param.register
                 ));
             };
@@ -1844,7 +1844,8 @@ mod tests {
     #[test]
     fn lowering_errors_name_the_class() {
         let classes = parse_all(".class La;\n.super Ljava/lang/Object;\n.class Lb;\n.super Ljava/lang/Object;\n.field public static count:I = 0x7\n").unwrap();
-        assert_eq!(lower(&classes).unwrap_err(), "Lb;: static field initial values have no IR home yet");
+        let program = lower(&classes).unwrap();
+        assert_eq!(program.classes[1].static_fields[0].initial_value, Some(AnnotationValue::Int(7)));
         assert_eq!(lower(&[]).unwrap_err(), "no classes to lower");
     }
 
