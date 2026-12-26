@@ -1,0 +1,3 @@
+category move-exception-not-handler-first
+defect move-exception is not the first instruction of a catch handler
+expected clean error naming the defect, no panic, no partial Program

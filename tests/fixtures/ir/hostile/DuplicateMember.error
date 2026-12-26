@@ -1,0 +1,3 @@
+category duplicate-member
+defect same field name and type declared twice in one class
+expected clean error naming the defect, no panic, no partial Program

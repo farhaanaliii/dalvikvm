@@ -1,0 +1,3 @@
+category payload-variant-mismatch
+defect packed-switch references a sparse-switch payload
+expected clean error naming the defect, no panic, no partial Program

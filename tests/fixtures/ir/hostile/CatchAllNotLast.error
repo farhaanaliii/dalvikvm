@@ -1,0 +1,3 @@
+category catch-all-not-last
+defect catchall handler declared before a typed catch handler for the same try
+expected clean error naming the defect, no panic, no partial Program

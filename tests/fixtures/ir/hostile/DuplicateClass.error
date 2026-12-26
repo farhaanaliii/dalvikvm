@@ -1,0 +1,3 @@
+category duplicate-class
+defect same class declared twice in one smali source
+expected clean error naming the defect, no panic, no partial Program

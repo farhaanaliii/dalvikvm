@@ -1,0 +1,3 @@
+category move-result-placement
+defect move-result follows const/4, not an invoke or filled-new-array
+expected clean error naming the defect, no panic, no partial Program

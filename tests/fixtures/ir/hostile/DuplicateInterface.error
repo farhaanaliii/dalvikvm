@@ -1,0 +1,3 @@
+category duplicate-interface
+defect same interface implemented twice by one class
+expected clean error naming the defect, no panic, no partial Program
