@@ -224,6 +224,10 @@ const BINARY: [&str; 32] = [
     "sub-double", "mul-double", "div-double", "rem-double",
 ];
 
+const COMPARE: [&str; 5] = [
+    "cmp-long", "cmpl-float", "cmpg-float", "cmpl-double", "cmpg-double",
+];
+
 const BINARY_LIT: [&str; 19] = [
     "add-int/lit16", "rsub-int", "mul-int/lit16", "div-int/lit16", "rem-int/lit16",
     "and-int/lit16", "or-int/lit16", "xor-int/lit16", "add-int/lit8", "rsub-int/lit8",
@@ -397,6 +401,17 @@ impl Lower<'_> {
                 dst,
                 first as u32,
                 subop as u32 | (second as u32) << 16,
+            ));
+        }
+        if let Some(subop) = COMPARE.iter().position(|name| *name == mnemonic) {
+            if ops.len() != 3 {
+                return Err(bad("destination, source, source"));
+            }
+            return Ok(make(
+                Op::Compare,
+                self.reg(&ops[0])?,
+                self.reg(&ops[1])? as u32,
+                subop as u32 | (self.reg(&ops[2])? as u32) << 16,
             ));
         }
         let lit = if mnemonic == "rsub-int/lit16" {
@@ -821,6 +836,29 @@ mod tests {
         assert_eq!(got[5].1, RANGE_BIT);
         assert_eq!(code.register_lists[0].as_ref(), [0, 1]);
         assert_eq!(code.register_lists[1].as_ref(), [0, 1]);
+    }
+
+    #[test]
+    fn compare_family_lowers() {
+        let class = parse(".class Lx;\n.super Ljava/lang/Object;\n.method public static f(JFFDD)I\n.registers 9\ncmp-long v0, p0, p2\ncmpl-float v0, p2, p3\ncmpg-float v0, p3, p2\ncmpl-double v0, p4, p6\ncmpg-double v0, p6, p4\nreturn v0\n.end method\n").unwrap();
+        let program = lower(&class).unwrap();
+        let code = program.classes[0].direct_methods[0].code.as_ref().unwrap();
+        let got: Vec<_> = code
+            .insns
+            .iter()
+            .map(|i| (i.op, i.dst, i.src, i.subop(), i.aux_reg()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (Op::Compare, 0, 1, 0, 3),
+                (Op::Compare, 0, 3, 1, 4),
+                (Op::Compare, 0, 4, 2, 3),
+                (Op::Compare, 0, 5, 3, 7),
+                (Op::Compare, 0, 7, 4, 5),
+                (Op::Return, 0, 0, 0, 0),
+            ]
+        );
     }
 
     #[test]
