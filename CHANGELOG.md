@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+- CLI input detection: `.smali` class arguments and classpath
+  entries, mixed smali and dex entries, missing `.smali` files,
+  and `.class` or `.java` classpath entries now fail by name with
+  usage instead of falling through to the dex parser or a class
+  lookup. Smali execution is planned as a second frontend into
+  the same canonical IR as dex; it is not implemented yet, and
+  there is no dex writer or smali writer.
+
 ## [0.1.0-beta.3] - 2026-12-26
 
 Third beta, still a prerelease, not stable. Since beta.2: hostile

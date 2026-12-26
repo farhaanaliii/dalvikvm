@@ -14,7 +14,8 @@ files (versions 035, 037, 038, 039), executes 16-bit register bytecode in
 an interpreter, and implements the Java class-library surface it supports
 as native Rust code. There is no host JVM, no Android runtime, and no JNI
 at runtime. Inputs are `.dex` files directly, or `classes.dex` extracted
-from `.jar` / `.apk` archives on the classpath.
+from `.jar` / `.apk` archives on the classpath. Smali input is
+detected by the CLI and refused by name until its frontend lands.
 
 Scope, stated plainly:
 
@@ -68,6 +69,13 @@ single-dash space. Argument errors match the original: missing `-cp`
 value, bad heap size, unknown `-verbose:` tag, and unknown option all
 fail with a short message and usage, never silently. Help text is
 written for this VM; do not paste original ART help back in.
+Input kinds are checked in one central place in `src/main.rs`
+(`check_input_kinds`) before loading: dex runs today, `.smali`
+input is detected and refused by name because the smali frontend
+(planned second frontend into the same canonical IR, no dex or
+smali writer) is not implemented yet. Do not claim smali execution
+in help, README, or COMPATIBILITY until that frontend lands and
+is tested.
 
 Profiles in `Cargo.toml`: `release` is `opt-level = 3`, thin LTO,
 `codegen-units = 1` and is the only profile performance numbers may come

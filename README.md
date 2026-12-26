@@ -83,6 +83,14 @@ Android runtime. Dex is parsed once, methods are predecoded with
 their caches baked in, and execution runs against native Rust state
 for the class library.
 
+Input frontends: dex is the frontend that runs today. Smali is
+planned as a second frontend into the same canonical IR the dex
+frontend produces, so both inputs would execute through one
+interpreter. That smali frontend is not implemented yet: the CLI
+detects `.smali` input and fails by name instead of pretending to
+run it. There is no dex writer and no smali writer; this VM reads
+and executes, it does not emit bytecode or smali text.
+
 ### Execution pipeline
 
 ```mermaid
@@ -230,6 +238,7 @@ dalvikvm [options] class [argument ...]
 - `class` is a dotted name (`com.example.Main`) or a descriptor (`Lcom/example/Main;`). Its `public static void main(String[] args)` runs.
 - Everything after the class name is passed to `main` unchanged, even if it starts with a dash. `--` stops option parsing explicitly.
 - There is no `-jar` option, same as the original. Put the dex file (or an `.apk` containing `classes.dex`) on `-cp` and name the class.
+- A `.smali` class argument or classpath entry, mixed smali and dex classpath entries, and `.class` or `.java` classpath entries fail by name with usage and exit 1. Smali execution is planned, not implemented; see Architecture.
 - With no class, it prints `Class name required` and exits 1. Unknown options, a missing or empty `-cp` value, an empty `-Xbootclasspath:` value, a `-D` with no property name, a bad heap size, and an unknown or empty `-verbose:` tag are errors too, never silently ignored.
 
 #### Options that do something
@@ -354,7 +363,7 @@ The release binary is about 7.1 MB, and `dalvikvm -version` starts in ~6 ms (med
 
 ## Limitations
 
-- Dex only. JVM `.class` bytecode does not run, so a normal Java `.jar` will not work. Convert it to dex first (for example with D8), or use a JVM.
+- Dex only today. Smali input is detected and refused by name until its frontend lands; assemble it to dex externally. JVM `.class` bytecode does not run either, so a normal Java `.jar` will not work. Convert it to dex first (for example with D8), or use a JVM.
 
 - Regular expression backreferences and lookarounds are not supported; the regex engine is a finite-automaton implementation.
 - `HashMap` iteration order is insertion order, which can differ from OpenJDK's order; the Java specification does not specify an iteration order for `HashMap`.

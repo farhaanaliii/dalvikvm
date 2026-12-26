@@ -24,6 +24,15 @@ Failure semantics for missing surface are exact, never silent success:
   entry is one exact method identity with a stated reason, listed
   here, and still counted in the report.
 
+## Input formats
+
+Dex runs today: `.dex` files, archives containing dex, and
+directories of `.dex` files. Smali does not run yet. The CLI
+detects `.smali` input, mixed smali and dex entries, and `.class`
+or `.java` classpath entries, and fails by name with usage.
+Until the planned smali frontend lands (README Architecture),
+assemble smali to dex externally and run the dex.
+
 ## Supported tools
 
 These dex-packaged developer tools are the supported workload. The
