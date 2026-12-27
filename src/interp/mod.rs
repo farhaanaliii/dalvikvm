@@ -17,6 +17,8 @@ use tiny_bake::*;
 mod target_bake;
 use target_bake::*;
 mod exception;
+pub(crate) mod invoke_handle;
+pub(crate) use invoke_handle::{handle_object, lookup_object, type_object, type_sig_of};
 pub(crate) use exception::*;
 
 // Argument bundles for the hot call paths. Each is a Copy struct of
@@ -1618,7 +1620,48 @@ fn execute_method_internal<const PROFILING: bool>(vm: &mut Vm, call: DexCall<'_>
                 }
 
                 Opcode::InvokePolymorphic | Opcode::InvokeCustom | Opcode::ConstMethodHandle | Opcode::ConstMethodType => {
-                    throw_catchable!("Ljava/lang/IncompatibleClassChangeError;", "method handle and call site execution is not implemented");
+                    gc_poll!(always);
+                    frame.pc = insn_idx;
+                    let args: Vec<u32> = insn.arg_list().iter().map(|reg| frame.get_reg(*reg as u16)).collect();
+                    let result = match insn.opcode {
+                        Opcode::ConstMethodHandle => invoke_handle::handle_object_for(vm, dex, crate::ir::MethodHandleId(insn.index))
+                            .map(|object| { frame.set_reg(insn.va, object); None }),
+                        Opcode::ConstMethodType => invoke_handle::type_object_for(vm, dex, crate::ir::ProtoId(insn.index))
+                            .map(|object| { frame.set_reg(insn.va, object); None }),
+                        Opcode::InvokePolymorphic => {
+                            let (class, name, proto) = dex.get_method(insn.index)
+                                .ok_or_else(|| format!("Invalid method index {}", insn.index))?;
+                            if class != "Ljava/lang/invoke/MethodHandle;" || !matches!(name, "invoke" | "invokeExact") {
+                                Err(format!("java.lang.IncompatibleClassChangeError: invoke-polymorphic {}.{}{} is not MethodHandle.invoke or invokeExact", clean_class_name(class).replace('/', "."), name, proto.signature))
+                            } else if args.is_empty() {
+                                Err("java.lang.IncompatibleClassChangeError: invoke-polymorphic has no method handle register".to_string())
+                            } else {
+                                invoke_handle::execute_handle(vm, dex, &frame, pre, args[0], &args[1..], "invoke-polymorphic")
+                                    .map_err(|e| e.into_message())
+                            }
+                        }
+                        _ => invoke_handle::invoke_custom(vm, dex, &frame, pre, insn.index, &args)
+                            .map_err(|e| e.into_message()),
+                    };
+                    match result {
+                        Ok(Some(redirect_idx)) => {
+                            if redirect_idx >= pre.insns.len() {
+                                break;
+                            }
+                            insn_idx = redirect_idx;
+                            continue;
+                        }
+                        Ok(None) => {}
+                        Err(message) => {
+                            let (desc, msg) = match message.split_once(": ") {
+                                Some((head, rest)) if head.starts_with("java.") => {
+                                    (format!("L{};", head.replace('.', "/")), rest.to_string())
+                                }
+                                _ => ("Ljava/lang/IncompatibleClassChangeError;".to_string(), message),
+                            };
+                            throw_catchable!(&desc, &msg);
+                        }
+                    }
                 }
             }
 
@@ -2448,7 +2491,7 @@ fn mega_store(vm: &mut Vm, pre: &crate::opcode::PredecodedCode, insn_idx: usize,
 /// construction. TargetCall is built only on cold
 /// error paths.
 #[inline(always)]
-fn dispatch_hit<const PROFILING: bool>(vm: &mut Vm, dex: &DexFile, caller_pre: &crate::opcode::PredecodedCode, frame: &CallFrame, hit: DispatchHit<'_>, args: CallArgs) -> Result<Option<usize>, VmError> {
+pub(in crate::interp) fn dispatch_hit<const PROFILING: bool>(vm: &mut Vm, dex: &DexFile, caller_pre: &crate::opcode::PredecodedCode, frame: &CallFrame, hit: DispatchHit<'_>, args: CallArgs) -> Result<Option<usize>, VmError> {
     let DispatchHit { kind, payload, actual_class, target_method } = hit;
     match kind {
         crate::vm::TARGET_DEX => {
@@ -2719,6 +2762,14 @@ fn dispatch_invoke_miss<const PROFILING: bool>(
                 actual_ptr = actual_owned.as_deref().unwrap() as *const str;
             }
             _ => {}
+        }
+    }
+
+    if is_polymorphic && !call_args.is_empty() {
+        let receiver = call_args.get(0).unwrap_or(0);
+        let rest: Vec<u32> = (1..call_args.len()).map(|i| call_args.get(i).unwrap_or(0)).collect();
+        if let Some(result) = invoke_handle::lambda_dispatch(vm, dex, frame, pre, receiver, target_method, &rest) {
+            return result;
         }
     }
 

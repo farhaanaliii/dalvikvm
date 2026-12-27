@@ -1,4 +1,5 @@
 pub mod annotation;
+pub mod invoke;
 pub mod primitives;
 pub mod reflect;
 pub mod string;
@@ -240,6 +241,10 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             2 => string::invoke(ctx),
             _ => primitives::invoke(ctx),
         };
+    }
+
+    if clean.starts_with("java/lang/invoke/") {
+        return invoke::invoke(ctx);
     }
 
     match (clean, ctx.method) {
