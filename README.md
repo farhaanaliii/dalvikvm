@@ -329,6 +329,7 @@ The `examples/` directory shows the API end to end:
 - `run_dex` - run a dex file's `main` method with command-line arguments: `cargo run --release --example run_dex -- <file.dex> <ClassName> [args...]`
 - `embed_dex` - build a tiny dex in Rust code and run it, no dex file involved: `cargo run --release --example embed_dex`
 - `invoke_method` - call methods on a code-built dex from Rust, read `int` and `String` results back, and see Java exceptions surface as Rust errors: `cargo run --release --example invoke_method`
+- `hello_builder` - build a Hello program with the fluent IR builder (`dalvikvm::ir::ProgramBuilder`), no dex file and no smali, and run it through `DexFile::from_program`: `cargo run --release --example hello_builder`
 
 ## Testing
 
