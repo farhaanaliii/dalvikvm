@@ -833,6 +833,58 @@ fn check_unique<T: Eq + Hash>(keys: impl IntoIterator<Item = T>, what: &str) -> 
     Ok(())
 }
 
+
+fn valid_descriptor(descriptor: &str, allow_void: bool) -> bool {
+    match descriptor.as_bytes().first() {
+        Some(b'Z' | b'B' | b'C' | b'S' | b'I' | b'J' | b'F' | b'D') => descriptor.len() == 1,
+        Some(b'V') => allow_void && descriptor.len() == 1,
+        Some(b'L') => {
+            descriptor.len() > 2
+                && descriptor.ends_with(';')
+                && !descriptor[1..descriptor.len() - 1].chars().any(|c| matches!(c, '.' | ';' | '['))
+        }
+        Some(b'[') => valid_descriptor(&descriptor[1..], false),
+        _ => false,
+    }
+}
+
+fn shorty_char(descriptor: &str) -> char {
+    match descriptor.chars().next().unwrap() {
+        'L' | '[' => 'L',
+        other => other,
+    }
+}
+
+/// One central access check: unknown bits, bits that do not belong
+/// on this kind of definition, more than one visibility, and the
+/// conflicting pairs the language forbids, each rejected by name.
+/// Direct construction and both frontends pass through here via
+/// [`Program::validate`]; no other place restates these rules.
+fn check_access(access: Access, allowed: Access, conflicts: &[(Access, Access, &str, &str)], what: &str) -> Result<(), String> {
+    let unknown = access.bits() & !Access::KNOWN;
+    if unknown != 0 {
+        return Err(format!("{what} access flags {:#x} have unknown bits {unknown:#x}", access.bits()));
+    }
+    let misplaced = access.bits() & !allowed.bits() & !((0x1f) << 19);
+    if misplaced != 0 {
+        return Err(format!("{what} access flags {:#x} have bits {misplaced:#x} that are not valid here", access.bits()));
+    }
+    let visibility = [Access::PUBLIC, Access::PRIVATE, Access::PROTECTED].iter().filter(|flag| access.contains(**flag)).count();
+    if visibility > 1 {
+        return Err(format!("{what} access flags {:#x} have conflicting visibility", access.bits()));
+    }
+    for (left, right, left_name, right_name) in conflicts {
+        if access.contains(*left) && access.contains(*right) {
+            return Err(format!("{what} access flags {:#x} conflict: {left_name} with {right_name}", access.bits()));
+        }
+    }
+    Ok(())
+}
+
+const CLASS_ACCESS: Access = Access(0x1 | 0x2 | 0x4 | 0x8 | 0x10 | 0x200 | 0x400 | 0x1000 | 0x2000 | 0x4000);
+const FIELD_ACCESS: Access = Access(0x1 | 0x2 | 0x4 | 0x8 | 0x10 | 0x40 | 0x80 | 0x1000 | 0x4000);
+const METHOD_ACCESS: Access = Access(0x1 | 0x2 | 0x4 | 0x8 | 0x10 | 0x20 | 0x40 | 0x80 | 0x100 | 0x400 | 0x800 | 0x1000 | 0x10000 | 0x20000);
+
 impl Program {
     pub fn share(self) -> SharedProgram {
         Arc::new(self)
@@ -843,6 +895,22 @@ impl Program {
     /// fails here with the exact broken reference instead of
     /// reaching the linker as a silent wrong target.
     pub fn validate(&self) -> Result<(), String> {
+        self.validate_inner(false)
+    }
+
+    /// Full validation plus definition strictness: descriptor and
+    /// shorty shapes, member names, access bits and conflicts,
+    /// static/direct placement, and code presence, each rejected
+    /// by name. `DexFile::from_program` runs this, so a directly
+    /// constructed program cannot smuggle an invalid definition
+    /// past the bridge. The dex frontend keeps plain
+    /// [`Program::validate`]: a forged dex pool entry stays a
+    /// resolve-time failure there, as before.
+    pub fn validate_definitions(&self) -> Result<(), String> {
+        self.validate_inner(true)
+    }
+
+    fn validate_inner(&self, strict: bool) -> Result<(), String> {
         check_unique(self.strings.iter().map(|string| &**string), "string")?;
         check_unique(self.types.iter().copied(), "type")?;
         check_unique(
@@ -872,18 +940,43 @@ impl Program {
             self.check_type(proto.return_type, &format!("proto {i} return"))?;
             for param in &proto.parameters {
                 self.check_type(*param, &format!("proto {i} parameter"))?;
+                if strict {
+                    self.check_descriptor(*param, &format!("proto {i} parameter"), false)?;
+                }
+            }
+            if strict {
+                self.check_descriptor(proto.return_type, &format!("proto {i} return"), true)?;
+                let shorty: String = std::iter::once(shorty_char(self.descriptor(proto.return_type)))
+                    .chain(proto.parameters.iter().map(|param| shorty_char(self.descriptor(*param))))
+                    .collect();
+                if &*self.strings[proto.shorty.index()] != shorty {
+                    return Err(format!("proto {i} shorty '{}' does not match '{shorty}'", self.strings[proto.shorty.index()]));
+                }
             }
         }
         for (i, field) in self.fields.iter().enumerate() {
             self.check_type(field.class, &format!("field {i} class"))?;
             self.check_type(field.ty, &format!("field {i} type"))?;
             self.check_string(field.name, &format!("field {i} name"))?;
+            if strict {
+                self.check_descriptor(field.class, &format!("field {i} class"), false)?;
+                self.check_descriptor(field.ty, &format!("field {i} type"), false)?;
+                self.check_member_name(field.name, &format!("field {i}"))?;
+            }
         }
         for (i, method) in self.methods.iter().enumerate() {
             self.check_type(method.class, &format!("method {i} class"))?;
             self.check_string(method.name, &format!("method {i} name"))?;
             if method.proto.index() >= self.protos.len() {
                 return Err(format!("method {i} proto {} out of range", method.proto.0));
+            }
+            if strict {
+                self.check_descriptor(method.class, &format!("method {i} class"), false)?;
+                self.check_member_name(method.name, &format!("method {i}"))?;
+                let name = &self.strings[method.name.index()];
+                if name.starts_with('<') && !matches!(&**name, "<init>" | "<clinit>") {
+                    return Err(format!("method {i} name '{name}' is invalid"));
+                }
             }
         }
         for (i, handle) in self.method_handles.iter().enumerate() {
@@ -935,7 +1028,7 @@ impl Program {
             if !seen_classes.insert(class.ty) {
                 return Err(format!("duplicate class {} in program", class.ty.0));
             }
-            self.validate_class(class)?;
+            self.validate_class(class, strict)?;
         }
         Ok(())
     }
@@ -954,7 +1047,38 @@ impl Program {
         Ok(())
     }
 
-    fn validate_class(&self, class: &ClassDef) -> Result<(), String> {
+
+    fn descriptor(&self, ty: TypeId) -> &str {
+        &self.strings[self.types[ty.index()].index()]
+    }
+
+    fn check_descriptor(&self, ty: TypeId, what: &str, allow_void: bool) -> Result<(), String> {
+        let descriptor = self.descriptor(ty);
+        if valid_descriptor(descriptor, allow_void) {
+            Ok(())
+        } else {
+            Err(format!("{what} descriptor '{descriptor}' is invalid"))
+        }
+    }
+
+    fn check_class_descriptor(&self, ty: TypeId, what: &str) -> Result<(), String> {
+        let descriptor = self.descriptor(ty);
+        if descriptor.starts_with('L') && valid_descriptor(descriptor, false) {
+            Ok(())
+        } else {
+            Err(format!("{what} descriptor '{descriptor}' is not a class descriptor"))
+        }
+    }
+
+    fn check_member_name(&self, name: StringId, what: &str) -> Result<(), String> {
+        let name = &self.strings[name.index()];
+        if name.is_empty() || name.chars().any(|c| matches!(c, '.' | ';' | '[' | '/' | '(' | ')')) {
+            return Err(format!("{what} name '{name}' is invalid"));
+        }
+        Ok(())
+    }
+
+    fn validate_class(&self, class: &ClassDef, strict: bool) -> Result<(), String> {
         check_unique(class.interfaces.iter().copied(), "interface")?;
         check_unique(
             class
@@ -973,8 +1097,24 @@ impl Program {
             "method member",
         )?;
         self.check_type(class.ty, "class")?;
+        let class_name = self.descriptor(class.ty).to_string();
+        if strict {
+            self.check_class_descriptor(class.ty, "class")?;
+            check_access(class.access, CLASS_ACCESS, &[
+                (Access::FINAL, Access::ABSTRACT, "final", "abstract"),
+                (Access::FINAL, Access::INTERFACE, "final", "interface"),
+            ], &format!("class {class_name}"))?;
+            if class.access.contains(Access::ANNOTATION) && !class.access.contains(Access::INTERFACE) {
+                return Err(format!("class {class_name} is an annotation but not an interface"));
+            }
+        }
         match class.superclass {
-            Some(superclass) => self.check_type(superclass, "superclass")?,
+            Some(superclass) => {
+                self.check_type(superclass, "superclass")?;
+                if strict {
+                    self.check_class_descriptor(superclass, &format!("class {class_name} superclass"))?;
+                }
+            }
             None => {
                 let descriptor = &self.strings[self.types[class.ty.index()].index()];
                 if descriptor.as_ref() != "Ljava/lang/Object;" {
@@ -996,29 +1136,42 @@ impl Program {
         }
         for interface in &class.interfaces {
             self.check_type(*interface, "interface")?;
+            if strict {
+                self.check_class_descriptor(*interface, &format!("class {class_name} interface"))?;
+            }
         }
         if let Some(source) = class.source_file {
             self.check_string(source, "source file")?;
         }
         for field in &class.static_fields {
-            self.validate_field(field, class.ty, true)?;
+            self.validate_field(field, class.ty, true, strict)?;
         }
         for field in &class.instance_fields {
-            self.validate_field(field, class.ty, false)?;
+            self.validate_field(field, class.ty, false, strict)?;
         }
         self.validate_annotations(&class.annotations)?;
-        for method in class.direct_methods.iter().chain(&class.virtual_methods) {
-            self.validate_method(method, class.ty)?;
+        for method in &class.direct_methods {
+            self.validate_method(method, class.ty, true, strict)?;
+        }
+        for method in &class.virtual_methods {
+            self.validate_method(method, class.ty, false, strict)?;
         }
         Ok(())
     }
 
-    fn validate_field(&self, field: &Field, class_ty: TypeId, is_static: bool) -> Result<(), String> {
+    fn validate_field(&self, field: &Field, class_ty: TypeId, is_static: bool, strict: bool) -> Result<(), String> {
         if field.reference.index() >= self.fields.len() {
             return Err(format!("field {} out of range", field.reference.0));
         }
         if is_static && self.fields[field.reference.index()].class != class_ty {
             return Err(format!("field {} class does not match declaring class", field.reference.0));
+        }
+        if strict {
+            let what = format!("field {}.{}", self.descriptor(class_ty), self.strings[self.fields[field.reference.index()].name.index()]);
+            check_access(field.access, FIELD_ACCESS, &[(Access::FINAL, Access::VOLATILE, "final", "volatile")], &what)?;
+            if is_static != field.access.contains(Access::STATIC) {
+                return Err(format!("{what} is {} but access flags {:#x} say otherwise", if is_static { "a static field" } else { "an instance field" }, field.access.bits()));
+            }
         }
         self.validate_annotations(&field.annotations)?;
         match (&field.initial_value, is_static) {
@@ -1128,7 +1281,7 @@ impl Program {
         Ok(())
     }
 
-    fn validate_method(&self, method: &MethodDef, class: TypeId) -> Result<(), String> {
+    fn validate_method(&self, method: &MethodDef, class: TypeId, direct: bool, strict: bool) -> Result<(), String> {
         if method.reference.index() >= self.methods.len() {
             return Err(format!("method {} out of range", method.reference.0));
         }
@@ -1139,6 +1292,24 @@ impl Program {
             ));
         }
         self.validate_annotations(&method.annotations)?;
+        let name = self.strings[self.methods[method.reference.index()].name.index()].to_string();
+        let what = format!("method {}.{name}", self.descriptor(class));
+        if strict {
+            check_access(method.access, METHOD_ACCESS, &[
+            (Access::ABSTRACT, Access::PRIVATE, "abstract", "private"),
+            (Access::ABSTRACT, Access::STATIC, "abstract", "static"),
+            (Access::ABSTRACT, Access::FINAL, "abstract", "final"),
+            (Access::ABSTRACT, Access::NATIVE, "abstract", "native"),
+            (Access::ABSTRACT, Access::SYNCHRONIZED, "abstract", "synchronized"),
+            (Access::ABSTRACT, Access::STRICT, "abstract", "strictfp"),
+            (Access::ABSTRACT, Access::DECLARED_SYNCHRONIZED, "abstract", "declared-synchronized"),
+            (Access::NATIVE, Access::STRICT, "native", "strictfp"),
+            ], &what)?;
+            let direct_access = method.access.intersects(Access::PRIVATE | Access::STATIC) || name.starts_with('<');
+            if direct != direct_access {
+                return Err(format!("{what} is {} but access flags {:#x} say otherwise", if direct { "a direct method" } else { "a virtual method" }, method.access.bits()));
+            }
+        }
         let proto = self.methods[method.reference.index()].proto;
         let parameters = self.protos[proto.index()].parameters.len();
         if method.parameter_annotations.len() != parameters {
@@ -1154,11 +1325,20 @@ impl Program {
         if let Some(value) = &method.annotation_default {
             self.validate_value(value)?;
         }
+        if strict && name == "<init>" && self.descriptor(self.protos[proto.index()].return_type) != "V" {
+            return Err(format!("{what} constructor must return void"));
+        }
+        if strict && name == "<clinit>" && (!method.access.contains(Access::STATIC) || parameters != 0 || self.descriptor(self.protos[proto.index()].return_type) != "V") {
+            return Err(format!("{what} class initializer must be static ()V"));
+        }
         let Some(code) = &method.code else {
-            return Ok(());
+            if !strict || method.access.intersects(Access::ABSTRACT | Access::NATIVE) {
+                return Ok(());
+            }
+            return Err(format!("{what} has no code and is neither abstract nor native"));
         };
         if method.access.intersects(Access::ABSTRACT | Access::NATIVE) {
-            return Err("abstract/native method has code".to_string());
+            return Err(format!("{what} is abstract/native but has code"));
         }
         self.validate_code(code, parameters)
     }
@@ -1575,10 +1755,10 @@ mod tests {
 
     fn program(branch_src: u32) -> Program {
         Program {
-            strings: vec![Arc::from("Ljava/lang/Object;"), Arc::from("main")].into_boxed_slice(),
+            strings: vec![Arc::from("Ljava/lang/Object;"), Arc::from("main"), Arc::from("L")].into_boxed_slice(),
             types: vec![StringId(0)].into_boxed_slice(),
             protos: vec![Proto {
-                shorty: StringId(1),
+                shorty: StringId(2),
                 return_type: TypeId(0),
                 parameters: Box::new([]),
             }]
@@ -1602,7 +1782,7 @@ mod tests {
                 instance_fields: Box::new([]),
                 direct_methods: vec![MethodDef {
                     reference: MethodId(0),
-                    access: Access::NONE,
+                    access: Access::PUBLIC | Access::STATIC,
                     code: Some(Arc::new(Code {
                         registers: 2,
                         ins: 0,
@@ -1715,8 +1895,9 @@ mod tests {
         duplicate.classes = vec![duplicate.classes[0].clone(), class].into_boxed_slice();
         assert_eq!(duplicate.validate().unwrap_err(), "duplicate class definition for Ljava/lang/Object;");
         let mut distinct = program(1);
-        distinct.strings = vec![Arc::from("Ljava/lang/Object;"), Arc::from("main"), Arc::from("Lb;")].into_boxed_slice();
+        distinct.strings = vec![Arc::from("Ljava/lang/Object;"), Arc::from("main"), Arc::from("Lb;"), Arc::from("L")].into_boxed_slice();
         distinct.types = vec![StringId(0), StringId(2)].into_boxed_slice();
+        distinct.protos[0].shorty = StringId(3);
         let mut second = distinct.classes[0].clone();
         second.ty = TypeId(1);
         second.superclass = Some(TypeId(0));
@@ -1957,6 +2138,7 @@ mod tests {
     fn parameter_annotations_are_proto_aligned() {
         let aligned = |program: &mut Program| {
             program.protos[0].parameters = vec![TypeId(0), TypeId(0)].into_boxed_slice();
+            program.strings[2] = Arc::from("LLL");
             program.classes[0].direct_methods[0].parameter_annotations = empty_parameter_annotations(2);
         };
         let mut valid = program(1);
@@ -2008,9 +2190,11 @@ mod tests {
                 Arc::from("Ljava/lang/Object;"),
                 Arc::from("main"),
                 Arc::from("Lother;"),
+                Arc::from("L"),
             ]
             .into_boxed_slice();
             program.types = vec![StringId(0), StringId(2)].into_boxed_slice();
+            program.protos[0].shorty = StringId(3);
         };
         let mut field_mismatch = program(1);
         other(&mut field_mismatch);

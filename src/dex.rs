@@ -1116,7 +1116,7 @@ impl DexFile {
     /// the program ids, exactly as the dex frontend emits them.
     #[cold]
     pub fn from_program(program: &crate::ir::Program) -> Result<Self, String> {
-        program.validate()?;
+        program.validate_definitions()?;
         fn index16(what: &str, value: u32) -> Result<u16, String> {
             u16::try_from(value).map_err(|_| format!("{what} index {value} over u16"))
         }
@@ -1976,13 +1976,17 @@ mod tests {
         wide.strings[0] = Arc::from("LMain;");
         wide.strings[1] = Arc::from("Ljava/lang/Object;");
         wide.strings[2] = Arc::from("V");
-        wide.strings[3] = Arc::from("main");
+        wide.strings[3] = Arc::from("LT3;");
+        wide.strings = wide.strings.into_vec().into_iter().chain([Arc::from("main"), Arc::from("VL")]).collect();
+        wide.methods[0].name = StringId(65537);
+        wide.protos[0].shorty = StringId(65538);
         wide.types = (0..65537).map(StringId).collect();
         wide.protos[0].parameters = [TypeId(65536)].into();
         wide.classes[0].direct_methods[0].parameter_annotations = Box::from([Box::from([] as [Annotation; 0])]);
         let err = DexFile::from_program(&wide).err().unwrap();
         assert!(err.contains("proto parameter type index 65536 over u16"), "{err}");
         wide.protos[0].parameters = Box::new([]);
+        wide.protos[0].shorty = StringId(2);
         wide.classes[0].direct_methods[0].parameter_annotations = Box::new([]);
         wide.classes[0].interfaces = [TypeId(65536)].into();
         let err = DexFile::from_program(&wide).err().unwrap();
