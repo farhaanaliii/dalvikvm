@@ -912,6 +912,7 @@ pub struct InsnCaches {
 // allocation is owned solely by this value, and accessors only
 // hand out shared references to those atomic cells.
 unsafe impl Send for InsnCaches {}
+// SAFETY: same atomic cells and sole ownership as Send above.
 unsafe impl Sync for InsnCaches {}
 
 impl std::fmt::Debug for InsnCaches {
@@ -992,6 +993,7 @@ impl InsnCaches {
     /// Index must name a decoded instruction of this method.
     #[inline(always)]
     pub unsafe fn static_target_unchecked(&self, index: usize) -> &BakedCell<StaticEntry> {
+        // SAFETY: caller guarantees index names a decoded instruction.
         unsafe { &*self.static_target.add(index) }
     }
 
@@ -999,6 +1001,7 @@ impl InsnCaches {
     /// Index must name a decoded instruction of this method.
     #[inline(always)]
     pub unsafe fn mono_target_unchecked(&self, index: usize) -> &BakedCell<CallsiteEntry> {
+        // SAFETY: caller guarantees index names a decoded instruction.
         unsafe { &*self.mono_target.add(index) }
     }
 
@@ -1006,6 +1009,7 @@ impl InsnCaches {
     /// Index must name a decoded instruction of this method.
     #[inline(always)]
     pub unsafe fn callsite_unchecked(&self, index: usize) -> &CallsiteCache {
+        // SAFETY: caller guarantees index names a decoded instruction.
         unsafe { &*self.callsite.add(index) }
     }
 
@@ -1013,6 +1017,7 @@ impl InsnCaches {
     /// Index must name a decoded instruction of this method.
     #[inline(always)]
     pub unsafe fn type_cache_unchecked(&self, index: usize) -> &TypeCache {
+        // SAFETY: caller guarantees index names a decoded instruction.
         unsafe { &*self.type_cache.add(index) }
     }
 
@@ -1020,6 +1025,7 @@ impl InsnCaches {
     /// Index must name a decoded instruction of this method.
     #[inline(always)]
     pub unsafe fn field_slot_unchecked(&self, index: usize) -> &FieldSlotCell {
+        // SAFETY: caller guarantees index names a decoded instruction.
         unsafe { &*self.field_slot.add(index) }
     }
 }
