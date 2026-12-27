@@ -96,7 +96,8 @@ fn manual_hello_from_direct_structs_runs() {
 
 #[test]
 fn invalid_definitions_are_rejected_by_name() {
-    let cases: Vec<(Box<dyn Fn(&mut Program)>, &str)> = vec![
+    type Mutate = Box<dyn Fn(&mut Program)>;
+    let cases: Vec<(Mutate, &str)> = vec![
         (Box::new(|p| p.classes[0].access = Access(0x8000_0000)), "class LHello; access flags 0x80000000 have unknown bits"),
         (Box::new(|p| p.classes[0].access = Access::PUBLIC | Access::PRIVATE), "class LHello; access flags 0x3 have conflicting visibility"),
         (Box::new(|p| p.classes[0].access = Access::PUBLIC | Access::FINAL | Access::INTERFACE), "class LHello; access flags 0x211 conflict: final with interface"),

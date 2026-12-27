@@ -949,7 +949,7 @@ impl Program {
                 let shorty: String = std::iter::once(shorty_char(self.descriptor(proto.return_type)))
                     .chain(proto.parameters.iter().map(|param| shorty_char(self.descriptor(*param))))
                     .collect();
-                if &*self.strings[proto.shorty.index()] != shorty {
+                if self.strings[proto.shorty.index()].as_ref() != shorty {
                     return Err(format!("proto {i} shorty '{}' does not match '{shorty}'", self.strings[proto.shorty.index()]));
                 }
             }
