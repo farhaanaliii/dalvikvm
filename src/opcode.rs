@@ -1091,18 +1091,6 @@ pub(crate) fn decode_ir_insn(
     const INVOKE: [Opcode; 5] = [O::InvokeVirtual, O::InvokeSuper, O::InvokeDirect, O::InvokeStatic, O::InvokeInterface];
     const INVOKE_RANGE: [Opcode; 5] = [O::InvokeVirtualRange, O::InvokeSuperRange, O::InvokeDirectRange, O::InvokeStaticRange, O::InvokeInterfaceRange];
     let pick = |table: &[Opcode], sub: u32| table[(sub as usize).min(table.len() - 1)];
-    let args = |decoded: DecodedInsn, regs: crate::ir::RegisterList, range: bool| {
-        let count = regs.len().min(u8::MAX as usize) as u8;
-        if range {
-            decoded.with_range(count, regs.first().unwrap_or(0))
-        } else {
-            let mut packed = [0u16; 5];
-            for (slot, index) in packed.iter_mut().zip(0..regs.len()) {
-                *slot = regs.get(index).unwrap_or(0).min(15);
-            }
-            decoded.with_args(count.min(5), packed)
-        }
-    };
     let (dst, src, aux_reg, sub) = (insn.dst, insn.src as u16, insn.aux_reg(), insn.subop());
     match insn.op {
             Op::Nop => DecodedInsn::new(O::Nop, 0, 0, 0),
@@ -1124,7 +1112,7 @@ pub(crate) fn decode_ir_insn(
             Op::NewArray => DecodedInsn::new(O::NewArray, dst, insn.aux as u16, 0).with_idx(insn.src),
             Op::FilledNewArray => {
                 let regs = register_lists[insn.aux as usize];
-                args(DecodedInsn::new(if insn.is_range() { O::FilledNewArrayRange } else { O::FilledNewArray }, regs.len() as u16, regs.first().unwrap_or(0), 0).with_idx(insn.src), regs, insn.is_range())
+                with_register_list(DecodedInsn::new(if insn.is_range() { O::FilledNewArrayRange } else { O::FilledNewArray }, regs.len() as u16, regs.first().unwrap_or(0), 0).with_idx(insn.src), regs, insn.is_range())
             }
             Op::FillArrayData => DecodedInsn::new(O::FillArrayData, dst, 0, 0).with_idx(insn.src),
             Op::Throw => DecodedInsn::new(O::Throw, src, 0, 0),
@@ -1148,7 +1136,7 @@ pub(crate) fn decode_ir_insn(
                 let regs = register_lists[insn.aux as usize];
                 let kind = insn.invoke_kind().unwrap_or(crate::ir::InvokeKind::Virtual) as usize;
                 let opcode = if insn.is_range() { INVOKE_RANGE[kind] } else { INVOKE[kind] };
-                args(DecodedInsn::new(opcode, regs.len() as u16, regs.first().unwrap_or(0), 0).with_idx(insn.src), regs, insn.is_range())
+                with_register_list(DecodedInsn::new(opcode, regs.len() as u16, regs.first().unwrap_or(0), 0).with_idx(insn.src), regs, insn.is_range())
             }
             Op::Unary => DecodedInsn::new(pick(&UNARY, sub), dst, src, 0),
             Op::Binary => DecodedInsn::new(pick(&BINARY, sub), dst, src, aux_reg),
@@ -1158,14 +1146,69 @@ pub(crate) fn decode_ir_insn(
                     Some(Payload::InvokePolymorphic { registers, .. }) => register_lists[registers.index()],
                     _ => crate::ir::RegisterList::range(0, 0),
                 };
-                args(DecodedInsn::new(O::InvokePolymorphic, regs.len() as u16, regs.first().unwrap_or(0), 0).with_idx(insn.src), regs, insn.is_range())
+                with_register_list(DecodedInsn::new(O::InvokePolymorphic, regs.len() as u16, regs.first().unwrap_or(0), 0).with_idx(insn.src), regs, insn.is_range())
             }
             Op::InvokeCustom => {
                 let regs = register_lists[insn.aux as usize];
-                args(DecodedInsn::new(O::InvokeCustom, regs.len() as u16, regs.first().unwrap_or(0), 0).with_idx(insn.src), regs, insn.is_range())
+                with_register_list(DecodedInsn::new(O::InvokeCustom, regs.len() as u16, regs.first().unwrap_or(0), 0).with_idx(insn.src), regs, insn.is_range())
             }
             Op::ConstMethodHandle => DecodedInsn::new(O::ConstMethodHandle, dst, 0, 0).with_idx(insn.src),
             Op::ConstMethodType => DecodedInsn::new(O::ConstMethodType, dst, 0, 0).with_idx(insn.src),
+    }
+}
+
+fn with_register_list(decoded: DecodedInsn, regs: crate::ir::RegisterList, range: bool) -> DecodedInsn {
+    let count = regs.len().min(u8::MAX as usize) as u8;
+    if range {
+        decoded.with_range(count, regs.first().unwrap_or(0))
+    } else {
+        let mut packed = [0u16; 5];
+        for (slot, index) in packed.iter_mut().zip(0..regs.len()) {
+            *slot = regs.get(index).unwrap_or(0).min(15);
+        }
+        decoded.with_args(count.min(5), packed)
+    }
+}
+
+/// Shared dex-operand decode: the dex frontend already extracted
+/// va/vb/vc/lit and the reference in `src` while emitting IR, so
+/// predecode on that path reads those operands directly instead
+/// of decoding the IR instruction a second time. Opcode values
+/// are the dex opcode bytes; only the width/literal variants IR
+/// normalizes away need folding back. Equality with
+/// `decode_ir_insn` is pinned by the dex frontend test stream.
+#[inline]
+pub(crate) fn decode_dex_insn(op_byte: u8, va: u16, vb: u16, vc: u16, lit: i64, src: u32, regs: crate::ir::RegisterList) -> DecodedInsn {
+    use Opcode as O;
+    let opcode = match op_byte {
+        0x01..=0x03 => O::Move,
+        0x04..=0x06 => O::MoveWide,
+        0x07..=0x09 => O::MoveObject,
+        0x12..=0x15 => O::Const,
+        0x16..=0x19 => O::ConstWide,
+        0x1b => O::ConstString,
+        0x28..=0x2a => O::Goto,
+        0xb0..=0xcf => O::from_u8(op_byte - 0x20).unwrap_or(O::Nop),
+        0xfa | 0xfb => O::InvokePolymorphic,
+        0xfc | 0xfd => O::InvokeCustom,
+        0xfe => O::ConstMethodHandle,
+        0xff => O::ConstMethodType,
+        _ => O::from_u8(op_byte).unwrap_or(O::Nop),
+    };
+    match op_byte {
+        0x24 | 0x25 | 0x6e..=0x72 | 0x74..=0x78 | 0xfa..=0xfd => {
+            let range = matches!(op_byte, 0x25 | 0x74..=0x78 | 0xfb | 0xfd);
+            with_register_list(DecodedInsn::new(opcode, regs.len() as u16, regs.first().unwrap_or(0), 0).with_idx(src), regs, range)
+        }
+        0x12..=0x19 => DecodedInsn::new(opcode, va, 0, 0).with_lit(lit),
+        0xd0..=0xe2 => DecodedInsn::new(opcode, va, vb, 0).with_lit(lit),
+        0x20 | 0x23 | 0x52..=0x5f => DecodedInsn::new(opcode, va, vb, 0).with_idx(src),
+        0x1a | 0x1b | 0x1c | 0x1f | 0x22 | 0x26 | 0x2b | 0x2c | 0x60..=0x6d | 0xfe | 0xff => DecodedInsn::new(opcode, va, 0, 0).with_idx(src),
+        0x28..=0x2a => DecodedInsn::new(opcode, 0, 0, 0).with_idx(src),
+        0x32..=0x37 => DecodedInsn::new(opcode, va, vb, 0).with_idx(src),
+        0x38..=0x3d => DecodedInsn::new(opcode, va, 0, 0).with_idx(src),
+        0xb0..=0xcf => DecodedInsn::new(opcode, va, va, vb),
+        _ => DecodedInsn::new(opcode, va, vb, vc),
     }
 }
 

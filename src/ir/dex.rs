@@ -633,13 +633,9 @@ fn emit_code_inner(
             continue;
         }
         builder.pcs.push(pc as u32);
-        let (insn, length) = emit_insn(&mut builder, pc, insns.len())?;
+        let (insn, direct, length) = emit_insn(&mut builder, pc, insns.len(), decoded.is_some())?;
         if let Some(decoded) = &mut decoded {
-            decoded.push(crate::opcode::decode_ir_insn(
-                &insn,
-                &builder.payloads,
-                &builder.register_lists,
-            ));
+            decoded.push(direct);
         }
         insns.push(insn);
         pc += length;
@@ -773,7 +769,8 @@ fn insn_len(stream: &[u16], pc: usize) -> Result<usize, String> {
     })
 }
 
-fn emit_insn(builder: &mut CodeBuilder, pc: usize, insn_idx: usize) -> Result<(Insn, usize), String> {
+fn emit_insn(builder: &mut CodeBuilder, pc: usize, insn_idx: usize, want_decoded: bool) -> Result<(Insn, crate::opcode::DecodedInsn, usize), String> {
+    let dummy = crate::opcode::DecodedInsn::new(crate::opcode::Opcode::Nop, 0, 0, 0);
     let stream = &builder.code.insns;
     let unit = stream[pc];
     let op_byte = (unit & 0xff) as u8;
@@ -798,7 +795,8 @@ fn emit_insn(builder: &mut CodeBuilder, pc: usize, insn_idx: usize) -> Result<(I
             let registers = RegisterListId(builder.registers_slice(&regs)?);
             let proto = ProtoId(stream[pc + 3] as u32);
             let aux = builder.payload(Payload::InvokePolymorphic { proto, registers });
-            return Ok((insn(Op::InvokePolymorphic, range as u16, method, aux.0), 4));
+            let decoded = if want_decoded { crate::opcode::decode_dex_insn(op_byte, aa, 0, 0, 0, method, builder.register_lists[registers.0 as usize]) } else { dummy };
+            return Ok((insn(Op::InvokePolymorphic, range as u16, method, aux.0), decoded, 4));
         }
         0xfc | 0xfd => {
             let range = op_byte == 0xfd;
@@ -817,10 +815,14 @@ fn emit_insn(builder: &mut CodeBuilder, pc: usize, insn_idx: usize) -> Result<(I
                     .to_vec()
             };
             let aux = builder.registers_slice(&regs)?;
-            return Ok((insn(Op::InvokeCustom, range as u16, site, aux), 3));
+            let decoded = if want_decoded { crate::opcode::decode_dex_insn(op_byte, aa, 0, 0, 0, site, builder.register_lists[aux as usize]) } else { dummy };
+            return Ok((insn(Op::InvokeCustom, range as u16, site, aux), decoded, 3));
         }
-        0xfe => return Ok((insn(Op::ConstMethodHandle, aa, stream[pc + 1] as u32, 0), 2)),
-        0xff => return Ok((insn(Op::ConstMethodType, aa, stream[pc + 1] as u32, 0), 2)),
+        0xfe | 0xff => {
+            let op = if op_byte == 0xfe { Op::ConstMethodHandle } else { Op::ConstMethodType };
+            let decoded = if want_decoded { crate::opcode::decode_dex_insn(op_byte, aa, 0, 0, 0, stream[pc + 1] as u32, RegisterList::range(0, 0)) } else { dummy };
+            return Ok((insn(op, aa, stream[pc + 1] as u32, 0), decoded, 2));
+        }
         _ => {}
     }
     // Operand extraction by dex format, the one central decode:
@@ -884,7 +886,7 @@ fn emit_insn(builder: &mut CodeBuilder, pc: usize, insn_idx: usize) -> Result<(I
             aux,
         ))
     };
-    Ok((match op_byte {
+    let insn = match op_byte {
         0x00 => insn(Op::Nop, 0, 0, 0),
         0x01..=0x09 => insn(Op::Move, va, vb as u32, ((op_byte - 1) / 3) as u32),
         0x0a..=0x0c => insn(Op::MoveResult, va, 0, (op_byte - 0x0a) as u32),
@@ -1025,7 +1027,17 @@ fn emit_insn(builder: &mut CodeBuilder, pc: usize, insn_idx: usize) -> Result<(I
                 "DEX opcode {op_byte:#04x} at pc {pc} has no IR form"
             ));
         }
-    }, length))
+    };
+    let decoded = if want_decoded {
+        let regs = match op_byte {
+            0x24 | 0x25 | 0x6e..=0x72 | 0x74..=0x78 => builder.register_lists[insn.aux as usize],
+            _ => RegisterList::range(0, 0),
+        };
+        crate::opcode::decode_dex_insn(op_byte, va, vb, vc, lit, insn.src, regs)
+    } else {
+        dummy
+    };
+    Ok((insn, decoded, length))
 }
 
 fn emit_payload(builder: &mut CodeBuilder, pc: usize, offset: i64, fill: bool) -> Payload {
@@ -1257,6 +1269,70 @@ fn emit_debug(builder: &CodeBuilder, mut program_builder: Option<&mut Builder>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn direct_dex_decode_matches_ir_decode() {
+        let mut stream: Vec<u16> = vec![
+            0x0500, 0x2101, 0x0002, 3, 2, 0x0003, 1, 2, 0x2104, 0x2107,
+            0x010a, 0x010b, 0x010c, 0x010d, 0x000e, 0x010f, 0x0110, 0x0111,
+            0xf112, 0x0113, 0xffff, 0x0114, 0xffff, 0xffff, 0x0115, 0x8000,
+            0x0116, 0xffff, 0x0117, 0xffff, 0xffff, 0x0118, 1, 2, 3, 4,
+            0x0119, 0x8000, 0x011a, 5, 0x011b, 5, 0, 0x011c, 6,
+            0x011d, 0x011e, 0x011f, 6, 0x2120, 6, 0x2121, 0x0122, 6, 0x2123, 6,
+            0x2024, 6, 0x0021, 0x0225, 6, 3, 0x0127,
+            0x0128, 0x0029, 2, 0x002a, 3, 0,
+            0x012d, 0x0302, 0x0131, 0x0302, 0x2132, 2, 0x0138, 2,
+            0x0144, 0x0302, 0x014b, 0x0302, 0x2152, 7, 0x2159, 7,
+            0x0160, 7, 0x0167, 7,
+            0x206e, 8, 0x0021, 0x2072, 8, 0x0021, 0x0277, 8, 3,
+            0x217b, 0x0190, 0x0302, 0x21b0, 0x21d0, 0xfffb, 0x01d8, 0xfb02,
+            0x20fa, 9, 0x0021, 0, 0x02fb, 9, 3, 0,
+            0x20fc, 10, 0x0021, 0x02fd, 10, 3, 0x01fe, 11, 0x01ff, 12,
+        ];
+        // Fill-array and both switches point at payloads after a
+        // goto over them; switch targets point at the final return.
+        let fill_pc = stream.len();
+        stream.extend([0x0126, 0]);
+        let packed_pc = stream.len();
+        stream.extend([0x012b, 0, 0, 0]);
+        let sparse_pc = stream.len();
+        stream.extend([0x012c, 0, 0, 0]);
+        let goto_pc = stream.len();
+        stream.extend([0x0029, 0]);
+        let fill_at = stream.len();
+        stream.extend([0x0300, 1, 2, 0, 0x0201]);
+        let packed_at = stream.len();
+        stream.extend([0x0100, 1, 7, 0, 0, 0]);
+        let sparse_at = stream.len();
+        stream.extend([0x0200, 1, 9, 0, 0, 0]);
+        let return_pc = stream.len();
+        stream.push(0x000e);
+        stream[fill_pc + 1] = (fill_at - fill_pc) as u16;
+        let packed_off = (packed_at - packed_pc) as u32;
+        stream[packed_pc + 1] = packed_off as u16;
+        stream[packed_pc + 2] = (packed_off >> 16) as u16;
+        let sparse_off = (sparse_at - sparse_pc) as u32;
+        stream[sparse_pc + 1] = sparse_off as u16;
+        stream[sparse_pc + 2] = (sparse_off >> 16) as u16;
+        stream[goto_pc + 1] = (return_pc - goto_pc) as u16;
+        let packed_target = (return_pc - packed_pc) as u32;
+        stream[packed_at + 4] = packed_target as u16;
+        stream[packed_at + 5] = (packed_target >> 16) as u16;
+        let sparse_target = (return_pc - sparse_pc) as u32;
+        stream[sparse_at + 4] = sparse_target as u16;
+        stream[sparse_at + 5] = (sparse_target >> 16) as u16;
+
+        let item = CodeItem::new(8, 0, 2, stream);
+        let (code, decoded) = emit_code_inner(None, &item, false, true, None).unwrap();
+        let decoded = decoded.unwrap();
+        assert_eq!(decoded.len(), code.insns.len());
+        assert!(decoded.len() > 60);
+        for (direct, insn) in decoded.iter().zip(code.insns.iter()) {
+            let via_ir = crate::opcode::decode_ir_insn(insn, &code.payloads, &code.register_lists);
+            let fields = |d: &crate::opcode::DecodedInsn| (d.opcode, d.arg_count, d.result_kind, d.va, d.vb, d.vc, d.result_reg, d.index, d.literal);
+            assert_eq!(fields(direct), fields(&via_ir), "insn {insn:?}");
+        }
+    }
 
     fn metadata_dex() -> Vec<u8> {
         fn u32_at(bytes: &mut [u8], offset: usize, value: u32) {
