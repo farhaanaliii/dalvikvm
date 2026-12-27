@@ -32,7 +32,10 @@ use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::sync::Arc;
 
+pub mod builder;
 pub mod dex;
+
+pub use builder::{Access, ClassDef, Initial, MethodDef, ProgramBuilder};
 
 /// Central descriptor grammar: the one definition every
 /// frontend and the builder parse type and signature text with.
