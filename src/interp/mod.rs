@@ -552,11 +552,11 @@ fn execute_method_internal<const PROFILING: bool>(vm: &mut Vm, call: DexCall<'_>
                     let obj_id = frame.get_reg(insn.va);
                     if obj_id != 0 {
                         let cid = vm.heap.class_id(obj_id);
-                        // SAFETY: Predecode builds every per-instruction cache block with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
-                        let cached = if cid != 0 { unsafe { pre.caches.type_cache_unchecked(insn_idx) }.lookup(cid as u64, vm.cache_tag) } else { None };
+                        // SAFETY: Predecode packs this site ordinal into the literal high half and sizes the site arrays from the same count.
+                        let cached = if cid != 0 { unsafe { pre.caches.type_cache_unchecked((insn.literal >> 32) as usize) }.lookup(cid as u64, vm.cache_tag) } else { None };
                         let ok = match cached {
                             Some(v) => v,
-                            None => type_check_miss_cold(vm, dex, pre, TypeCheckMiss { insn_idx, insn, obj_id, cid, cast: true })?,
+                            None => type_check_miss_cold(vm, dex, pre, TypeCheckMiss { insn, obj_id, cid, cast: true })?,
                         };
 
                         if !ok {
@@ -575,14 +575,14 @@ fn execute_method_internal<const PROFILING: bool>(vm: &mut Vm, call: DexCall<'_>
                     let mut is_inst = None;
                     let cid = if obj_id != 0 { vm.heap.class_id(obj_id) } else { 0 };
                     if cid != 0 {
-                        // SAFETY: Predecode builds every per-instruction cache block with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
-                        let cache = unsafe { pre.caches.type_cache_unchecked(insn_idx) };
+                        // SAFETY: Predecode packs this site ordinal into the literal high half and sizes the site arrays from the same count.
+                        let cache = unsafe { pre.caches.type_cache_unchecked((insn.literal >> 32) as usize) };
                         is_inst = cache.lookup(cid as u64, vm.cache_tag);
                     }
 
                     let is_inst = match is_inst {
                         Some(v) => v,
-                        None => type_check_miss_cold(vm, dex, pre, TypeCheckMiss { insn_idx, insn, obj_id, cid, cast: false })?,
+                        None => type_check_miss_cold(vm, dex, pre, TypeCheckMiss { insn, obj_id, cid, cast: false })?,
                     };
 
                     frame.set_reg(insn.va, if is_inst { 1 } else { 0 });
@@ -2198,8 +2198,8 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, call: TinyCall<'_>, call_args
                 if obj_id != 0 {
                     let cid = vm.heap.class_id(obj_id);
 
-                    // SAFETY: Predecode builds every per-instruction cache block with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
-                    let cached = if cid != 0 { unsafe { pre.caches.type_cache_unchecked(cur_idx) }.lookup(cid as u64, vm.cache_tag) } else { None };
+                    // SAFETY: Predecode packs this site ordinal into the literal high half and sizes the site arrays from the same count.
+                    let cached = if cid != 0 { unsafe { pre.caches.type_cache_unchecked((insn.literal >> 32) as usize) }.lookup(cid as u64, vm.cache_tag) } else { None };
                     let ok = match cached {
                         Some(v) => v,
                         None => {
@@ -2210,8 +2210,8 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, call: TinyCall<'_>, call_args
 
                             let result = checkcast_ok(vm, obj_id, target_type);
                             if cid != 0 {
-                                // SAFETY: Predecode builds every per-instruction cache block with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
-                                unsafe { pre.caches.type_cache_unchecked(cur_idx) }.store(cid as u64, vm.cache_tag, result);
+                                // SAFETY: Predecode packs this site ordinal into the literal high half and sizes the site arrays from the same count.
+                                unsafe { pre.caches.type_cache_unchecked((insn.literal >> 32) as usize) }.store(cid as u64, vm.cache_tag, result);
                             }
                             result
                         }
@@ -2230,8 +2230,8 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, call: TinyCall<'_>, call_args
                 let obj_id = regs[(insn.vb as usize) & (N - 1)];
                 let cid = if obj_id != 0 { vm.heap.class_id(obj_id) } else { 0 };
 
-                // SAFETY: Predecode builds every per-instruction cache block with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
-                let cached = if cid != 0 { unsafe { pre.caches.type_cache_unchecked(cur_idx) }.lookup(cid as u64, vm.cache_tag) } else { None };
+                // SAFETY: Predecode packs this site ordinal into the literal high half and sizes the site arrays from the same count.
+                let cached = if cid != 0 { unsafe { pre.caches.type_cache_unchecked((insn.literal >> 32) as usize) }.lookup(cid as u64, vm.cache_tag) } else { None };
                 let is_inst = match cached {
                     Some(v) => v,
                     None => {
@@ -2242,8 +2242,8 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, call: TinyCall<'_>, call_args
 
                         let result = is_instance_of(vm, obj_id, target_type);
                         if cid != 0 {
-                            // SAFETY: Predecode builds every per-instruction cache block with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
-                            unsafe { pre.caches.type_cache_unchecked(cur_idx) }.store(cid as u64, vm.cache_tag, result);
+                            // SAFETY: Predecode packs this site ordinal into the literal high half and sizes the site arrays from the same count.
+                            unsafe { pre.caches.type_cache_unchecked((insn.literal >> 32) as usize) }.store(cid as u64, vm.cache_tag, result);
                         }
                         result
                     }
@@ -2563,8 +2563,8 @@ fn dispatch_invoke<const PROFILING: bool>(
 
                 return dispatch_hit::<PROFILING>(vm, dex, pre, frame, DispatchHit { kind: entry.kind, payload: entry.payload, actual_class: entry.actual_class, target_method: entry.target_method }, call_args);
             }
-            // SAFETY: Predecode builds every per-instruction cache block with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
-            if let Some(entry) = unsafe { pre.caches.callsite_unchecked(insn_idx) }.lookup(class_id, vm.cache_tag) {
+            // SAFETY: Predecode packs this site ordinal into the literal high half and sizes the site arrays from the same count.
+            if let Some(entry) = unsafe { pre.caches.callsite_unchecked((insn.literal >> 32) as usize) }.lookup(class_id, vm.cache_tag) {
                 // SAFETY: Predecode builds every per-instruction cache block with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
                 unsafe { pre.caches.mono_target_unchecked(insn_idx) }.store_ptr(entry);
                 if PROFILING {
@@ -2770,8 +2770,8 @@ fn dispatch_invoke_miss<const PROFILING: bool>(
 
     if !callsite_checked {
         {
-            // SAFETY: Predecode builds every per-instruction cache block with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
-            let cache = unsafe { pre.caches.callsite_unchecked(insn_idx) };
+            // SAFETY: Predecode packs this site ordinal into the literal high half and sizes the site arrays from the same count.
+            let cache = unsafe { pre.caches.callsite_unchecked((insn.literal >> 32) as usize) };
             if let Some(entry) = cache.lookup(actual_id, vm.cache_tag) {
                 if PROFILING {
                     vm.profiler.inline_cache_hits += 1;
@@ -2797,8 +2797,8 @@ fn dispatch_invoke_miss<const PROFILING: bool>(
 
     if let Some(t) = inline_target {
         let overflow = {
-            // SAFETY: Predecode builds every per-instruction cache block with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
-            let cache = unsafe { pre.caches.callsite_unchecked(insn_idx) };
+            // SAFETY: Predecode packs this site ordinal into the literal high half and sizes the site arrays from the same count.
+            let cache = unsafe { pre.caches.callsite_unchecked((insn.literal >> 32) as usize) };
             !cache.has_slot(actual_id, vm.cache_tag)
         };
 
@@ -2817,8 +2817,8 @@ fn dispatch_invoke_miss<const PROFILING: bool>(
             return dispatch_hit::<PROFILING>(vm, dex, pre, frame, DispatchHit { kind: stored.kind, payload: stored.payload, actual_class, target_method }, call_args);
         }
 
-        // SAFETY: Predecode builds every per-instruction cache block with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
-        let cache = unsafe { pre.caches.callsite_unchecked(insn_idx) };
+        // SAFETY: Predecode packs this site ordinal into the literal high half and sizes the site arrays from the same count.
+        let cache = unsafe { pre.caches.callsite_unchecked((insn.literal >> 32) as usize) };
         return match cache.store(entry) {
             Ok(stored) => dispatch_hit::<PROFILING>(vm, dex, pre, frame, DispatchHit { kind: stored.kind, payload: stored.payload, actual_class, target_method }, call_args),
             Err(entry) => {

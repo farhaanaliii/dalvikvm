@@ -52,7 +52,6 @@ pub(super) fn alloc_baked_instance(vm: &mut Vm, entry: &crate::opcode::AllocEntr
 }
 
 pub(super) struct TypeCheckMiss<'a> {
-    pub(super) insn_idx: usize,
     pub(super) insn: &'a DecodedInsn,
     pub(super) obj_id: u32,
     pub(super) cid: u32,
@@ -62,13 +61,13 @@ pub(super) struct TypeCheckMiss<'a> {
 #[cold]
 #[inline(never)]
 pub(super) fn type_check_miss_cold(vm: &Vm, dex: &DexFile, pre: &crate::opcode::PredecodedCode, miss: TypeCheckMiss<'_>) -> Result<bool, VmError> {
-    let TypeCheckMiss { insn_idx, insn, obj_id, cid, cast } = miss;
+    let TypeCheckMiss { insn, obj_id, cid, cast } = miss;
     let target_type = dex.get_type_name(insn.index)
         .ok_or_else(|| format!("Invalid type index {}", insn.index))?;
     let result = if cast { checkcast_ok(vm, obj_id, target_type) } else { is_instance_of(vm, obj_id, target_type) };
     if cid != 0 {
-        // SAFETY: Predecode builds every per-instruction cache block with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
-        unsafe { pre.caches.type_cache_unchecked(insn_idx) }.store(cid as u64, vm.cache_tag, result);
+        // SAFETY: Predecode packs this site ordinal into the literal high half and sizes the site arrays from the same count.
+        unsafe { pre.caches.type_cache_unchecked((insn.literal >> 32) as usize) }.store(cid as u64, vm.cache_tag, result);
     }
 
     Ok(result)

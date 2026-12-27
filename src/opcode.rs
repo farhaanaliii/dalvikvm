@@ -890,12 +890,16 @@ impl std::fmt::Debug for FieldSlotCell {
     }
 }
 
-/// Every per-instruction cache in one zeroed allocation, laid
-/// out as six dense arrays (structure of arrays) instead of one
-/// 192-byte record per instruction. A hot mono-target hit then
-/// strides 8 bytes between neighbouring instructions, not 192,
-/// while allocation count stays one per method. All cells are
-/// atomics whose empty state is all zero bits.
+/// Every cache in one zeroed allocation. The four 8-byte cells
+/// (static, mono, alloc, field) stay dense per instruction, so a
+/// hot mono-target hit strides 8 bytes between neighbouring
+/// instructions. The 64-byte callsite and 96-byte type caches
+/// exist only at their own sites: virtual/interface invokes and
+/// check-cast/instance-of, addressed by the site ordinal packed
+/// into the high half of the instruction literal (the low half
+/// keeps the argument registers; cast/instance literals are
+/// otherwise unused). Allocation count stays one per method.
+/// All cells are atomics whose empty state is all zero bits.
 pub struct InsnCaches {
     base: *mut u8,
     layout: std::alloc::Layout,
@@ -933,7 +937,7 @@ impl Drop for InsnCaches {
 }
 
 impl InsnCaches {
-    pub fn new(count: usize) -> Self {
+    pub fn new(count: usize, callsite_count: usize, type_count: usize) -> Self {
         fn place<T>(offset: &mut usize, count: usize) -> usize {
             let align = std::mem::align_of::<T>();
             *offset = offset.checked_add(align - 1).expect("cache layout fits") & !(align - 1);
@@ -944,8 +948,8 @@ impl InsnCaches {
         let mut offset = 0usize;
         let static_at = place::<BakedCell<StaticEntry>>(&mut offset, count);
         let mono_at = place::<BakedCell<CallsiteEntry>>(&mut offset, count);
-        let callsite_at = place::<CallsiteCache>(&mut offset, count);
-        let type_at = place::<TypeCache>(&mut offset, count);
+        let callsite_at = place::<CallsiteCache>(&mut offset, callsite_count);
+        let type_at = place::<TypeCache>(&mut offset, type_count);
         let alloc_at = place::<BakedCell<AllocEntry>>(&mut offset, count);
         let field_at = place::<FieldSlotCell>(&mut offset, count);
         let layout = std::alloc::Layout::from_size_align(offset.max(1), 8).expect("cache layout fits");
@@ -954,7 +958,8 @@ impl InsnCaches {
         } else {
             // SAFETY: layout is nonzero (count checked) and every
             // cell is an atomic with an all-zero empty state, so
-            // the zeroed allocation holds six valid dense arrays.
+            // the zeroed allocation holds the dense arrays plus
+            // the site-only callsite and type arrays.
             let ptr = unsafe { std::alloc::alloc_zeroed(layout) };
             if ptr.is_null() {
                 std::alloc::handle_alloc_error(layout);
@@ -1006,19 +1011,21 @@ impl InsnCaches {
     }
 
     /// # Safety
-    /// Index must name a decoded instruction of this method.
+    /// Ordinal must be the site ordinal predecode packed into a
+    /// virtual/interface invoke literal of this method.
     #[inline(always)]
-    pub unsafe fn callsite_unchecked(&self, index: usize) -> &CallsiteCache {
-        // SAFETY: caller guarantees index names a decoded instruction.
-        unsafe { &*self.callsite.add(index) }
+    pub unsafe fn callsite_unchecked(&self, ordinal: usize) -> &CallsiteCache {
+        // SAFETY: caller guarantees ordinal names a callsite of this method.
+        unsafe { &*self.callsite.add(ordinal) }
     }
 
     /// # Safety
-    /// Index must name a decoded instruction of this method.
+    /// Ordinal must be the site ordinal predecode packed into a
+    /// check-cast/instance-of literal of this method.
     #[inline(always)]
-    pub unsafe fn type_cache_unchecked(&self, index: usize) -> &TypeCache {
-        // SAFETY: caller guarantees index names a decoded instruction.
-        unsafe { &*self.type_cache.add(index) }
+    pub unsafe fn type_cache_unchecked(&self, ordinal: usize) -> &TypeCache {
+        // SAFETY: caller guarantees ordinal names a type site of this method.
+        unsafe { &*self.type_cache.add(ordinal) }
     }
 
     /// # Safety
@@ -1177,6 +1184,8 @@ fn finish_predecode(mut decoded: Vec<DecodedInsn>, code: &crate::ir::Code) -> Pr
     // the backward flag a fusion copies from its branch is
     // computed from the branch target directly.
     let mut max_reg = 0u32;
+    let mut callsite_count = 0usize;
+    let mut type_count = 0usize;
     for i in 0..decoded.len() {
         let opcode = decoded[i].opcode;
         if matches!(opcode, Opcode::Goto | Opcode::IfEq | Opcode::IfNe | Opcode::IfLt | Opcode::IfGe | Opcode::IfGt | Opcode::IfLe | Opcode::IfEqz | Opcode::IfNez | Opcode::IfLtz | Opcode::IfGez | Opcode::IfGtz | Opcode::IfLez)
@@ -1283,10 +1292,21 @@ fn finish_predecode(mut decoded: Vec<DecodedInsn>, code: &crate::ir::Code) -> Pr
         if matches!(insn.opcode, Opcode::InvokeVirtual | Opcode::InvokeSuper | Opcode::InvokeDirect | Opcode::InvokeStatic | Opcode::InvokeInterface | Opcode::InvokeVirtualRange | Opcode::InvokeSuperRange | Opcode::InvokeDirectRange | Opcode::InvokeStaticRange | Opcode::InvokeInterfaceRange | Opcode::InvokePolymorphic | Opcode::InvokeCustom) {
             insn.vc = i.min(u16::MAX as usize) as u16;
         }
+        // Site-only caches: pack each site ordinal into the
+        // literal high half, after the argument clamp rewrote
+        // the low half. No cap: ordinals are bounded by the
+        // instruction count the allocation is sized from.
+        if matches!(insn.opcode, Opcode::InvokeVirtual | Opcode::InvokeInterface | Opcode::InvokeVirtualRange | Opcode::InvokeInterfaceRange) {
+            insn.literal = (insn.literal as u64 & 0xffff_ffff | (callsite_count as u64) << 32) as i64;
+            callsite_count += 1;
+        } else if matches!(insn.opcode, Opcode::CheckCast | Opcode::InstanceOf) {
+            insn.literal = ((type_count as u64) << 32) as i64;
+            type_count += 1;
+        }
     }
 
-    // One zeroed allocation, six dense arrays: see InsnCaches.
-    let caches = InsnCaches::new(decoded.len());
+    // One zeroed allocation, dense plus site-only: see InsnCaches.
+    let caches = InsnCaches::new(decoded.len(), callsite_count, type_count);
     PredecodedCode {
         insns: decoded,
         payloads: std::sync::Arc::clone(&code.payloads),
