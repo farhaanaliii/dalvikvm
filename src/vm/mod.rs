@@ -4790,13 +4790,37 @@ crate::interp::invoke_instance_method(self, a, METHOD_COMPARE_TO, &[b]).map(|v| 
             return cached.clone();
         }
 
+        // Hybrid backing: small archives are read whole once and
+        // shared as slices, so thousands of small classpath entry
+        // opens pay no pread per entry; large archives keep the
+        // streaming reader and its actual-bytes budget. Residency
+        // stays under the old whole-archive cache caps.
+        const MAX_HYBRID_ARCHIVE_BYTES: u64 = 8 * 1024 * 1024;
+        let cached_bytes: usize = self
+            .zip_dirs
+            .values()
+            .filter_map(|cache| cache.as_ref().and_then(|cache| cache.bytes.as_ref()))
+            .map(|bytes| bytes.len())
+            .sum();
         let parsed = std::fs::File::open(path).ok().and_then(|mut file| {
             let len = file.metadata().ok()?.len();
             let dir = parse_zip_dir_file(&mut file)?;
+            let bytes = if len <= MAX_HYBRID_ARCHIVE_BYTES
+                && cached_bytes + len as usize <= MAX_ZIP_CACHE_BYTES
+            {
+                use std::io::{Read, Seek, SeekFrom};
+                let mut buf = Vec::with_capacity(len as usize);
+                file.seek(SeekFrom::Start(0)).ok()?;
+                file.read_to_end(&mut buf).ok()?;
+                (buf.len() as u64 == len).then(|| Arc::new(buf))
+            } else {
+                None
+            };
             Some(ZipArchiveCache {
                 dir: Arc::new(dir),
                 file: Arc::new(file),
                 len,
+                bytes,
             })
         });
         if self.zip_dirs.len() >= MAX_ZIP_CACHE_ENTRIES * 2 {
@@ -4839,7 +4863,7 @@ crate::interp::invoke_instance_method(self, a, METHOD_COMPARE_TO, &[b]).map(|v| 
         let Some(meta) = cache.dir.entries.get(name).cloned() else {
             return Ok(None);
         };
-        ZipEntryReader::open_shared(cache.file, cache.len, name, &meta, ZipBudget::streaming()).map(Some)
+        ZipEntryReader::open_shared(cache.file, cache.len, cache.bytes, name, &meta, ZipBudget::streaming()).map(Some)
     }
 
     // Materialising entry read for callers that need the whole
@@ -4859,7 +4883,7 @@ crate::interp::invoke_instance_method(self, a, METHOD_COMPARE_TO, &[b]).map(|v| 
             if meta.size > MAX_ZIP_ENTRY_BYTES {
                 return None;
             }
-            let mut reader = ZipEntryReader::open_shared(cache.file, cache.len, name, &meta, ZipBudget::new(MAX_ZIP_ENTRY_BYTES)).ok()?;
+            let mut reader = ZipEntryReader::open_shared(cache.file, cache.len, cache.bytes, name, &meta, ZipBudget::new(MAX_ZIP_ENTRY_BYTES)).ok()?;
             reader.read_to_end_capped().ok()?
         } else {
             let mut archive = self.open_zip_archive(path)?;

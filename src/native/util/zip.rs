@@ -495,7 +495,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 };
                 let meta = state.dir.get(&name).unwrap().clone();
                 state.index += 1;
-                let reader = match crate::vm::ZipEntryReader::open_shared(state.file.clone().unwrap(), state.len, &name, &meta, state.budget.clone()) {
+                let reader = match crate::vm::ZipEntryReader::open_shared(state.file.clone().unwrap(), state.len, None, &name, &meta, state.budget.clone()) {
                     Ok(reader) => reader,
                     Err(e) => return Some(Err(format!("java.util.zip.ZipException: {}", e))),
                 };

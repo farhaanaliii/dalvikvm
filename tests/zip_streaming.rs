@@ -659,3 +659,27 @@ fn classpath_jar_entries_read_through_wrapper_stream() {
 
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
+
+#[test]
+fn hybrid_small_archive_slice_large_archive_streaming() {
+    let small = temp_zip("hybrid-small", &stored_zip_bytes(&[("a.txt", b"hello hybrid")]));
+    let mut vm = Vm::new();
+    let cache = vm.get_zip_archive_cache(small.to_str().unwrap()).unwrap();
+    assert!(cache.bytes.is_some(), "small archive must be slice-backed");
+    assert_eq!(
+        vm.read_zip_entry(small.to_str().unwrap(), "a.txt").unwrap(),
+        b"hello hybrid"
+    );
+
+    let large = std::env::temp_dir().join(format!("dalvikvm-hybrid-large-{}.zip", std::process::id()));
+    sparse_stored_zip(&large, "large.bin", 9 * 1024 * 1024);
+    let cache = vm.get_zip_archive_cache(large.to_str().unwrap()).unwrap();
+    assert!(cache.bytes.is_none(), "large archive must stay streaming");
+    let mut reader = vm
+        .open_zip_entry_stream(large.to_str().unwrap(), "large.bin")
+        .unwrap()
+        .unwrap();
+    let mut buf = [0u8; 16];
+    assert_eq!(reader.read(&mut buf).unwrap(), 16);
+    assert!(buf.iter().all(|&b| b == 0));
+}

@@ -110,10 +110,16 @@ pub struct ZipArchiveCache {
     pub dir: Arc<ZipDir>,
     pub file: Arc<std::fs::File>,
     pub len: u64,
+    // Whole-archive bytes for small archives, shared by every
+    // entry reader: entry opens decode from the slice instead of
+    // a pread per entry. Large archives stay streaming (None);
+    // the caller bounds residency by the old cache caps.
+    pub bytes: Option<Arc<Vec<u8>>>,
 }
 
 struct EntryFile {
     file: Arc<std::fs::File>,
+    bytes: Option<Arc<Vec<u8>>>,
     pos: u64,
     end: u64,
     // Compressed bytes fetched with the local header in one
@@ -126,6 +132,7 @@ impl EntryFile {
     fn empty(file: Arc<std::fs::File>) -> Self {
         EntryFile {
             file,
+            bytes: None,
             pos: 0,
             end: 0,
             prefetch: Vec::new(),
@@ -139,6 +146,12 @@ impl Read for EntryFile {
         let want = buf.len().min((self.end - self.pos) as usize);
         if want == 0 {
             return Ok(0);
+        }
+        if let Some(bytes) = &self.bytes {
+            let n = want.min(bytes.len() - self.pos as usize);
+            buf[..n].copy_from_slice(&bytes[self.pos as usize..self.pos as usize + n]);
+            self.pos += n as u64;
+            return Ok(n);
         }
         if self.prefetch_pos < self.prefetch.len() {
             let n = want.min(self.prefetch.len() - self.prefetch_pos);
@@ -282,12 +295,13 @@ impl ZipEntryReader {
         budget: SharedZipBudget,
     ) -> std::io::Result<Self> {
         let len = file.metadata()?.len();
-        Self::open_shared(Arc::new(file), len, name, meta, budget)
+        Self::open_shared(Arc::new(file), len, None, name, meta, budget)
     }
 
     pub fn open_shared(
         file: Arc<std::fs::File>,
         file_len: u64,
+        bytes: Option<Arc<Vec<u8>>>,
         name: &str,
         meta: &ZipEntryMeta,
         budget: SharedZipBudget,
@@ -311,6 +325,9 @@ impl ZipEntryReader {
         // pread, with slack for a short local extra field, so the
         // decoder reads from memory instead of a second syscall.
         // The cap bounds the buffer; larger entries stream.
+        if meta.local_offset.checked_add(30).is_none_or(|end| end > file_len) {
+            return Err(zip_error("zip local header past archive".to_string()));
+        }
         const PREFETCH_MAX_COMP: u64 = 64 * 1024;
         let head_len = 30 + name.len();
         let avail = file_len.saturating_sub(meta.local_offset);
@@ -320,8 +337,17 @@ impl ZipEntryReader {
             head_len
         };
         let mut head = take_buffer();
-        head.resize(read_len, 0);
-        file.read_exact_at(&mut head, meta.local_offset)?;
+        match &bytes {
+            Some(bytes) => {
+                let start = meta.local_offset as usize;
+                let end = (start + read_len).min(bytes.len());
+                head.extend_from_slice(&bytes[start..end]);
+            }
+            None => {
+                head.resize(read_len, 0);
+                file.read_exact_at(&mut head, meta.local_offset)?;
+            }
+        }
         let header: [u8; 30] = head[..30].try_into().unwrap();
         if header[0..4] != [0x50, 0x4b, 0x03, 0x04] {
             return Err(zip_error("bad zip local header".to_string()));
@@ -337,8 +363,19 @@ impl ZipEntryReader {
         let local_name: &[u8] = if 30 + name_len <= head.len() {
             &head[30..30 + name_len]
         } else {
-            long_name.resize(name_len, 0);
-            file.read_exact_at(&mut long_name, meta.local_offset + 30)?;
+            match &bytes {
+                Some(bytes) => {
+                    let start = meta.local_offset as usize + 30;
+                    let Some(slice) = bytes.get(start..start + name_len) else {
+                        return Err(zip_error("zip local name past archive".to_string()));
+                    };
+                    long_name.extend_from_slice(slice);
+                }
+                None => {
+                    long_name.resize(name_len, 0);
+                    file.read_exact_at(&mut long_name, meta.local_offset + 30)?;
+                }
+            }
             &long_name
         };
         if method != meta.method
@@ -372,7 +409,10 @@ impl ZipEntryReader {
         }
         let data_rel = 30 + name_len + extra_len;
         let (prefetch, prefetch_pos) =
-            if meta.comp_size <= PREFETCH_MAX_COMP && data_rel + meta.comp_size as usize <= head.len() {
+            if bytes.is_some() {
+                return_buffer(head);
+                (Vec::new(), 0)
+            } else if meta.comp_size <= PREFETCH_MAX_COMP && data_rel + meta.comp_size as usize <= head.len() {
                 head.truncate(data_rel + meta.comp_size as usize);
                 (head, data_rel)
             } else {
@@ -381,6 +421,7 @@ impl ZipEntryReader {
             };
         let entry_file = EntryFile {
             file,
+            bytes,
             pos: data_start,
             end: data_start + meta.comp_size,
             prefetch,
