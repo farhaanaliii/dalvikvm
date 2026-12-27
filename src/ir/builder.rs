@@ -19,7 +19,6 @@
 //! which this builder does not emit yet.
 
 use std::collections::HashMap;
-use std::ops::BitOr;
 use std::sync::Arc;
 
 use super::*;
@@ -70,35 +69,7 @@ impl Builder {
     }
 }
 
-/// Access flags, dex bit numbering. Combine with `|`; the
-/// builder checks context and conflicts strictly at build.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub struct Access(pub u32);
-
 impl Access {
-    pub const PUBLIC: Access = Access(0x1);
-    pub const PRIVATE: Access = Access(0x2);
-    pub const PROTECTED: Access = Access(0x4);
-    pub const STATIC: Access = Access(0x8);
-    pub const FINAL: Access = Access(0x10);
-    pub const SYNCHRONIZED: Access = Access(0x20);
-    pub const VOLATILE: Access = Access(0x40);
-    pub const BRIDGE: Access = Access(0x40);
-    pub const TRANSIENT: Access = Access(0x80);
-    pub const VARARGS: Access = Access(0x80);
-    pub const NATIVE: Access = Access(0x100);
-    pub const INTERFACE: Access = Access(0x200);
-    pub const ABSTRACT: Access = Access(0x400);
-    pub const STRICTFP: Access = Access(0x800);
-    pub const SYNTHETIC: Access = Access(0x1000);
-    pub const ANNOTATION: Access = Access(0x2000);
-    pub const ENUM: Access = Access(0x4000);
-    pub const CONSTRUCTOR: Access = Access(0x10000);
-    pub const DECLARED_SYNCHRONIZED: Access = Access(0x20000);
-
-    pub fn bits(self) -> u32 { self.0 }
-    pub fn contains(self, other: Access) -> bool { self.0 & other.0 == other.0 }
-
     fn check(self, context: &str, allowed: u32, what: &str) -> Result<(), String> {
         if self.0 & !allowed != 0 {
             return Err(format!("{what}: access bits {:#x} not valid on {context}", self.0 & !allowed));
@@ -119,8 +90,8 @@ impl Access {
                    (Access::ABSTRACT, Access::FINAL, "abstract", "final"),
                    (Access::ABSTRACT, Access::NATIVE, "abstract", "native"),
                    (Access::ABSTRACT, Access::SYNCHRONIZED, "abstract", "synchronized"),
-                   (Access::ABSTRACT, Access::STRICTFP, "abstract", "strictfp"),
-                   (Access::NATIVE, Access::STRICTFP, "native", "strictfp")],
+                   (Access::ABSTRACT, Access::STRICT, "abstract", "strictfp"),
+                   (Access::NATIVE, Access::STRICT, "native", "strictfp")],
         };
         for (left, right, left_name, right_name) in conflicts {
             if self.contains(*left) && self.contains(*right) {
@@ -136,11 +107,6 @@ impl Access {
         }
         Ok(())
     }
-}
-
-impl BitOr for Access {
-    type Output = Access;
-    fn bitor(self, other: Access) -> Access { Access(self.0 | other.0) }
 }
 
 const CLASS_ACCESS: u32 = 0x1 | 0x2 | 0x4 | 0x8 | 0x10 | 0x200 | 0x400 | 0x1000 | 0x2000 | 0x4000;
@@ -208,18 +174,18 @@ struct FieldDef {
 /// One class under construction. Methods route to direct or
 /// virtual by the dex rule: static, private, and constructors
 /// are direct, everything else virtual.
-pub struct ClassDef {
+pub struct ClassBuilder {
     descriptor: String,
     access: Access,
     superclass: Option<String>,
     interfaces: Vec<String>,
     source_file: Option<String>,
     fields: Vec<FieldDef>,
-    methods: Vec<MethodDef>,
+    methods: Vec<MethodBuilder>,
     error: Option<String>,
 }
 
-impl ClassDef {
+impl ClassBuilder {
     fn fail(&mut self, err: String) {
         if self.error.is_none() {
             self.error = Some(err);
@@ -289,8 +255,8 @@ impl ClassDef {
     }
 
     pub fn method(&mut self, name: &str, signature: &str, access: Access,
-                  build: impl FnOnce(&mut MethodDef)) -> &mut Self {
-        let mut method = MethodDef::new(&self.descriptor, name, signature, access);
+                  build: impl FnOnce(&mut MethodBuilder)) -> &mut Self {
+        let mut method = MethodBuilder::new(&self.descriptor, name, signature, access);
         build(&mut method);
         if self.methods.iter().any(|seen| seen.name == name && seen.signature == signature) {
             self.fail(format!("{}->{name}{signature}: duplicate method", self.descriptor));
@@ -300,11 +266,11 @@ impl ClassDef {
     }
 
     pub fn constructor(&mut self, signature: &str, access: Access,
-                       build: impl FnOnce(&mut MethodDef)) -> &mut Self {
+                       build: impl FnOnce(&mut MethodBuilder)) -> &mut Self {
         self.method("<init>", signature, access | Access::CONSTRUCTOR, build)
     }
 
-    pub fn clinit(&mut self, build: impl FnOnce(&mut MethodDef)) -> &mut Self {
+    pub fn clinit(&mut self, build: impl FnOnce(&mut MethodBuilder)) -> &mut Self {
         self.method("<clinit>", "()V", Access::STATIC | Access::CONSTRUCTOR, build)
     }
 }
@@ -347,10 +313,10 @@ struct PendingTry {
 /// Register layout is the dex layout: locals first, then the
 /// receiver and parameters in the last `ins` registers. Declare
 /// `.locals(n)` (or `.registers(n)`) before asking for
-/// [`MethodDef::param`] registers; allocating a local after a
+/// [`MethodBuilder::param`] registers; allocating a local after a
 /// parameter register was handed out would shift it, so that
 /// order fails by name instead of silently renumbering.
-pub struct MethodDef {
+pub struct MethodBuilder {
     class: String,
     name: String,
     signature: String,
@@ -400,7 +366,7 @@ macro_rules! subop_helpers {
     )*};
 }
 
-impl MethodDef {
+impl MethodBuilder {
     fn new(class: &str, name: &str, signature: &str, access: Access) -> Self {
         let mut error = None;
         record(&mut error, check_name(name.trim_matches(|ch| ch == '<' || ch == '>'), "method"));
@@ -845,14 +811,14 @@ impl MethodDef {
 
 macro_rules! field_helpers {
     ($($name:ident: $op:expr, $subop:expr, static;)*) => {$(
-        impl MethodDef {
+        impl MethodBuilder {
             pub fn $name(&mut self, reg: u16, class: &str, name: &str, ty: &str) -> &mut Self {
                 self.field_op($op, $subop, reg, None, (class, name, ty))
             }
         }
     )*};
     ($($name:ident: $op:expr, $subop:expr, instance;)*) => {$(
-        impl MethodDef {
+        impl MethodBuilder {
             pub fn $name(&mut self, reg: u16, object_reg: u16, class: &str, name: &str, ty: &str) -> &mut Self {
                 self.field_op($op, $subop, reg, Some(object_reg), (class, name, ty))
             }
@@ -885,7 +851,7 @@ field_helpers! {
 /// Fluent program builder: add classes, then [`Self::build`].
 #[derive(Default)]
 pub struct ProgramBuilder {
-    classes: Vec<ClassDef>,
+    classes: Vec<ClassBuilder>,
     error: Option<String>,
 }
 
@@ -899,8 +865,8 @@ impl ProgramBuilder {
     pub fn new() -> Self { Self::default() }
 
     pub fn class(&mut self, descriptor: &str, access: Access,
-                 build: impl FnOnce(&mut ClassDef)) -> &mut Self {
-        let mut class = ClassDef::new(descriptor, access);
+                 build: impl FnOnce(&mut ClassBuilder)) -> &mut Self {
+        let mut class = ClassBuilder::new(descriptor, access);
         build(&mut class);
         if self.classes.iter().any(|seen| seen.descriptor == descriptor) {
             self.fail(format!("duplicate class definition for {descriptor}"));
@@ -937,7 +903,7 @@ impl ProgramBuilder {
     }
 }
 
-fn build_class(pools: &mut Builder, class: ClassDef) -> Result<Class, String> {
+fn build_class(pools: &mut Builder, class: ClassBuilder) -> Result<ClassDef, String> {
     if let Some(err) = class.error {
         return Err(err);
     }
@@ -967,7 +933,7 @@ fn build_class(pools: &mut Builder, class: ClassDef) -> Result<Class, String> {
         });
         let built = Field {
             reference: pools.field(&class.descriptor, &field.name, &field.ty),
-            access_flags: field.access.bits(),
+            access: field.access,
             annotations: Box::new([]),
             initial_value,
         };
@@ -990,9 +956,9 @@ fn build_class(pools: &mut Builder, class: ClassDef) -> Result<Class, String> {
             virtual_methods.push(built);
         }
     }
-    Ok(Class {
+    Ok(ClassDef {
         ty: pools.ty(&class.descriptor),
-        access_flags: class.access.bits(),
+        access: class.access,
         superclass,
         interfaces: class.interfaces.iter().map(|interface| pools.ty(interface)).collect(),
         source_file: class.source_file.as_deref().map(|name| pools.string(name)),
@@ -1004,7 +970,7 @@ fn build_class(pools: &mut Builder, class: ClassDef) -> Result<Class, String> {
     })
 }
 
-fn build_method(pools: &mut Builder, method: MethodDef) -> Result<Method, String> {
+fn build_method(pools: &mut Builder, method: MethodBuilder) -> Result<MethodDef, String> {
     if let Some(err) = method.error {
         return Err(err);
     }
@@ -1095,9 +1061,9 @@ fn build_method(pools: &mut Builder, method: MethodDef) -> Result<Method, String
             },
         }))
     };
-    Ok(Method {
+    Ok(MethodDef {
         reference: pools.method(&method.class, &method.name, &method.signature)?,
-        access_flags: method.access.bits(),
+        access: method.access,
         code,
         annotations: Box::new([]),
         parameter_annotations: empty_parameter_annotations(method.params.len()),
