@@ -5,8 +5,9 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use super::lexer::{annotation_int, char_literal, parse_double, parse_float, unescape};
 use super::parser::{
-    ACCESS_FLAGS, annotation_int, annotation_value as parse_value, char_literal, descriptor_end, parse_double, parse_float, unescape, Annotation as AstAnnotation, AnnotationValue as AstValue, Class as AstClass,
+    ACCESS_FLAGS, annotation_value as parse_value, descriptor_end, Annotation as AstAnnotation, AnnotationValue as AstValue, Class as AstClass,
     Local as AstLocal, Method as AstMethod, Param as AstParam, Payload as AstPayload,
     PayloadKind as AstPayloadKind,
 };
