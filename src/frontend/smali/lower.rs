@@ -1516,11 +1516,9 @@ mod tests {
         assert_eq!(&*builder.strings.items[builder.types.items[id.index()].index()], "Lx;");
         let AnnotationValue::Field(id) = site_value(&mut builder, "Lx;->f:I").unwrap() else { panic!("field arg") };
         assert_eq!(&*builder.strings.items[builder.fields.items[id.index()].name.index()], "f");
-        // Proto and handle args are stored as Long ids, matching the
-        // dex frontend. This is load-bearing for the central step.
-        assert_eq!(site_value(&mut builder, "(I)V").unwrap(), AnnotationValue::Long(0));
+        assert_eq!(site_value(&mut builder, "(I)V").unwrap(), AnnotationValue::MethodType(ProtoId(0)));
         assert_eq!(builder.protos.items.len(), 1);
-        assert_eq!(site_value(&mut builder, "invoke-static@Lx;->boot()V").unwrap(), AnnotationValue::Long(0));
+        assert_eq!(site_value(&mut builder, "invoke-static@Lx;->boot()V").unwrap(), AnnotationValue::MethodHandle(MethodHandleId(0)));
         assert_eq!(builder.method_handles.items.len(), 1);
         assert_eq!(site_value(&mut builder, "'\\n'").unwrap(), AnnotationValue::Char(10));
         assert_eq!(site_value(&mut builder, "1t").unwrap(), AnnotationValue::Byte(1));
@@ -1931,8 +1929,8 @@ mod tests {
         let class = parse_all(".class Lx;\n.super Ljava/lang/Object;\n.annotation runtime LMeta;\n    handle = invoke-static@Lx;->boot()V\n    ty = (II)I\n    items = {\n        .subannotation LInner;\n            flag = true\n        .end subannotation\n        .subannotation LInner;\n            flag = false\n        .end subannotation\n    }\n.end annotation\n").unwrap();
         let program = lower(&class).unwrap();
         let elements = &program.classes[0].annotations[0].elements;
-        assert_eq!(elements[0].1, AnnotationValue::Long(0));
-        assert_eq!(elements[1].1, AnnotationValue::Long(1));
+        assert_eq!(elements[0].1, AnnotationValue::MethodHandle(MethodHandleId(0)));
+        assert_eq!(elements[1].1, AnnotationValue::MethodType(ProtoId(1)));
         assert_eq!(program.method_handles.len(), 1);
         assert_eq!(program.protos.len(), 2);
         let AnnotationValue::Array(items) = &elements[2].1 else { panic!("subannotation array missing") };
