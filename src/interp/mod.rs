@@ -18,7 +18,7 @@ mod target_bake;
 use target_bake::*;
 mod exception;
 pub(crate) mod invoke_handle;
-pub(crate) use invoke_handle::{handle_object, lookup_object, type_object, type_sig_of};
+pub(crate) use invoke_handle::{handle_object, handle_object_for, lookup_object, type_object, type_object_for, type_sig_of};
 pub(crate) use exception::*;
 
 // Argument bundles for the hot call paths. Each is a Copy struct of
@@ -113,6 +113,14 @@ fn apply_static_initials(vm: &mut Vm, desc: &str, initials: &[(u32, crate::ir::A
                 }
                 vm.get_static_field_resolved(&decl, &field_name)
             }
+            V::MethodHandle(id) => match invoke_handle::handle_object_for(vm, dex, *id) {
+                Ok(object) => object as u64,
+                Err(_) => continue,
+            },
+            V::MethodType(id) => match invoke_handle::type_object_for(vm, dex, *id) {
+                Ok(object) => object as u64,
+                Err(_) => continue,
+            },
             V::Array(_) | V::Annotation(_) => continue,
         };
         vm.set_static_initial(desc, name, bits);

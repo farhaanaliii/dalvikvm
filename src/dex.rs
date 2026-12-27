@@ -479,6 +479,8 @@ pub enum AnnotationValue {
     Type(String),
     Field(String, String),
     Enum(String, String),
+    MethodHandle(u32),
+    MethodType(u32),
     Array(Vec<AnnotationValue>),
     Annotation(EncodedAnnotation),
     Null,
@@ -1197,6 +1199,8 @@ impl DexFile {
                 Ir::Annotation(ann) => {
                     AnnotationValue::Annotation(annotation(ann, program, strings, type_names))
                 }
+                Ir::MethodHandle(id) => AnnotationValue::MethodHandle(id.0),
+                Ir::MethodType(id) => AnnotationValue::MethodType(id.0),
                 Ir::Null => AnnotationValue::Null,
                 Ir::Boolean(v) => AnnotationValue::Boolean(*v),
             }
@@ -1779,7 +1783,8 @@ fn dex_value(raw: RawEncoded, ctx: &EncodedCtx) -> AnnotationValue {
         RawEncoded::Long(v) => AnnotationValue::Long(v),
         RawEncoded::Float(v) => AnnotationValue::Float(v),
         RawEncoded::Double(v) => AnnotationValue::Double(v),
-        RawEncoded::Proto(_) | RawEncoded::Handle(_) => AnnotationValue::Null,
+        RawEncoded::Proto(id) => AnnotationValue::MethodType(id),
+        RawEncoded::Handle(id) => AnnotationValue::MethodHandle(id),
         RawEncoded::String(idx) => AnnotationValue::String(ctx.strings.get(idx as usize).cloned().unwrap_or_default()),
         RawEncoded::Type(idx) => AnnotationValue::Type(ctx.type_name(idx as usize).to_string()),
         RawEncoded::Field(idx) => ctx.field_names(idx).map_or(AnnotationValue::Null, |(c, n)| AnnotationValue::Field(c.into(), n.into())),

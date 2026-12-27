@@ -126,6 +126,20 @@ fn annotation_value_to_registers(vm: &mut Vm, v: &AnnotationValue) -> (u32, u32)
             (arr_id, 0)
         }
 
+        AnnotationValue::MethodHandle(id) => {
+            let dex_files = vm.dex_files.clone();
+            let object = dex_files.iter().find_map(|dex| {
+                crate::interp::handle_object_for(vm, dex, crate::ir::MethodHandleId(*id)).ok()
+            });
+            (object.unwrap_or(0), 0)
+        }
+        AnnotationValue::MethodType(id) => {
+            let dex_files = vm.dex_files.clone();
+            let object = dex_files.iter().find_map(|dex| {
+                crate::interp::type_object_for(vm, dex, crate::ir::ProtoId(*id)).ok()
+            });
+            (object.unwrap_or(0), 0)
+        }
         AnnotationValue::Null => (0, 0),
     }
 }

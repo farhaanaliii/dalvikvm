@@ -319,6 +319,8 @@ fn materialize(vm: &mut Vm, dex: &DexFile, value: &crate::ir::AnnotationValue) -
             let value = vm.get_static_field_resolved(&class, &name);
             (value as u32, (value >> 32) as u32)
         }
+        V::MethodHandle(id) => (handle_object_for(vm, dex, *id)?, 0),
+        V::MethodType(id) => (type_object_for(vm, dex, *id)?, 0),
         V::Array(_) | V::Annotation(_) => {
             return Err("java.lang.BootstrapMethodError: call site array or annotation argument is not implemented".to_string());
         }

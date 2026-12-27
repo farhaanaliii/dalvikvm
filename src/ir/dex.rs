@@ -174,8 +174,8 @@ fn parse_handles_and_sites(dex: &DexFile) -> Result<(Vec<MethodHandle>, Vec<Call
             for _ in 3..size {
                 args.push(match encoded_value(&mut reader)? {
                     Encoded::Value(value) => value,
-                    Encoded::Handle(id) => AnnotationValue::Long(id.0 as i64),
-                    Encoded::Proto(id) => AnnotationValue::Long(id.0 as i64),
+                    Encoded::Handle(id) => AnnotationValue::MethodHandle(id),
+                    Encoded::Proto(id) => AnnotationValue::MethodType(id),
                 });
             }
             sites.push(CallSite {
@@ -205,7 +205,8 @@ fn encoded_value(reader: &mut BinaryReader) -> Result<Encoded, String> {
             RawEncoded::Long(v) => AnnotationValue::Long(v),
             RawEncoded::Float(v) => AnnotationValue::Float(v),
             RawEncoded::Double(v) => AnnotationValue::Double(v),
-            RawEncoded::Proto(id) | RawEncoded::Handle(id) => AnnotationValue::Long(id as i64),
+            RawEncoded::Proto(id) => AnnotationValue::MethodType(ProtoId(id)),
+            RawEncoded::Handle(id) => AnnotationValue::MethodHandle(MethodHandleId(id)),
             RawEncoded::String(id) => AnnotationValue::String(StringId(id)),
             RawEncoded::Type(id) => AnnotationValue::Type(TypeId(id)),
             RawEncoded::Field(id) => AnnotationValue::Field(FieldId(id)),
@@ -290,6 +291,8 @@ fn value_of(value: &DexValue, dex: &DexFile, builder: &mut Builder) -> Annotatio
                     elements: Box::new([]),
                 }),
         )),
+        DexValue::MethodHandle(id) => AnnotationValue::MethodHandle(MethodHandleId(*id)),
+        DexValue::MethodType(id) => AnnotationValue::MethodType(ProtoId(*id)),
         DexValue::Null => AnnotationValue::Null,
         DexValue::Boolean(v) => AnnotationValue::Boolean(*v),
     }
@@ -358,8 +361,8 @@ fn static_initial_values(
     for _ in 0..count {
         values.push(Some(match encoded_value(&mut reader)? {
             Encoded::Value(value) => value,
-            Encoded::Handle(id) => AnnotationValue::Long(id.0 as i64),
-            Encoded::Proto(id) => AnnotationValue::Long(id.0 as i64),
+            Encoded::Handle(id) => AnnotationValue::MethodHandle(id),
+            Encoded::Proto(id) => AnnotationValue::MethodType(id),
         }));
     }
     Ok(values)

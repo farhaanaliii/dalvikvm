@@ -43,9 +43,14 @@ names, referenced payloads, and debug info lower into
 the IR; dex parameter annotations read into the same
 aligned IR home and parameter annotations do not reach
 reflection yet.
-Static field initial values and method handle and method
-type annotation values fail by name as having no IR
-home yet. A `.smali`
+Static field initial values, including method handle and
+method type values, and method handle and method type
+annotation values have typed IR homes from both frontends.
+`const-method-handle`, `const-method-type`,
+`invoke-polymorphic`, and `invoke-custom` run: bootstrap
+methods returning a call site with a target handle, and
+`LambdaMetafactory` sites with captured arguments, execute;
+unsupported shapes fail by name. A `.smali`
 class argument and `.class` or `.java` classpath entries
 fail by name with usage.
 

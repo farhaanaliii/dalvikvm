@@ -104,10 +104,8 @@ impl Builder {
             AstValue::Type(ty) => AnnotationValue::Type(self.ty(ty)),
             AstValue::Field(reference) => AnnotationValue::Field(self.field(reference)?),
             AstValue::Enum(reference) => AnnotationValue::Enum(self.field(reference)?),
-            // No handle/proto annotation variant exists; the dex
-            // frontend stores these ids as Long, match it exactly.
-            AstValue::MethodHandle(reference) => AnnotationValue::Long(self.handle(reference)?.0 as i64),
-            AstValue::MethodType(signature) => AnnotationValue::Long(self.proto(signature)?.0 as i64),
+            AstValue::MethodHandle(reference) => AnnotationValue::MethodHandle(self.handle(reference)?),
+            AstValue::MethodType(signature) => AnnotationValue::MethodType(self.proto(signature)?),
             AstValue::Array(values) => AnnotationValue::Array(
                 values
                     .iter()

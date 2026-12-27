@@ -626,6 +626,8 @@ pub enum AnnotationValue {
     Type(TypeId),
     Field(FieldId),
     Enum(FieldId),
+    MethodHandle(MethodHandleId),
+    MethodType(ProtoId),
     Array(Box<[AnnotationValue]>),
     Annotation(Box<Annotation>),
     Null,
@@ -1259,6 +1261,18 @@ impl Program {
             AnnotationValue::Field(id) | AnnotationValue::Enum(id) => {
                 if id.index() >= self.fields.len() {
                     return Err(format!("annotation field {} out of range", id.0));
+                }
+                Ok(())
+            }
+            AnnotationValue::MethodHandle(id) => {
+                if id.index() >= self.method_handles.len() {
+                    return Err(format!("annotation method handle {} out of range", id.0));
+                }
+                Ok(())
+            }
+            AnnotationValue::MethodType(id) => {
+                if id.index() >= self.protos.len() {
+                    return Err(format!("annotation method type {} out of range", id.0));
                 }
                 Ok(())
             }
@@ -2186,6 +2200,14 @@ mod tests {
         ]
         .into_boxed_slice();
         distinct_sites.validate().unwrap();
+        for (value, needle) in [
+            (AnnotationValue::MethodHandle(MethodHandleId(9)), "annotation method handle 9 out of range"),
+            (AnnotationValue::MethodType(ProtoId(9)), "annotation method type 9 out of range"),
+        ] {
+            let mut program = distinct_sites.clone();
+            program.call_sites[0].args = vec![value].into_boxed_slice();
+            assert_eq!(program.validate().unwrap_err(), needle);
+        }
     }
 
     #[test]
