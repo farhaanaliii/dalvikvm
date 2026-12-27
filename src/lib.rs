@@ -48,7 +48,7 @@ pub mod interp;
 pub mod native;
 
 pub(crate) mod crypto;
-pub(crate) mod ir;
+pub mod ir;
 #[path = "frontend/smali/mod.rs"]
 pub(crate) mod smali;
 

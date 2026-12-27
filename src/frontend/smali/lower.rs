@@ -541,6 +541,7 @@ impl Lower<'_> {
                 "fill-array-data",
             ) => Payload::FillArray {
                 element_width: *element_width,
+                size: (data.len() / (*element_width).max(1) as usize) as u32,
                 data: data.clone().into_boxed_slice(),
             },
             _ => {
@@ -1128,16 +1129,16 @@ fn lower_method(
                     .map_err(|e| format!("line {}: {e}", insn.line))?,
             );
         }
-        Some(Code {
+        Some(std::sync::Arc::new(Code {
             registers,
             ins,
             outs: lower.outs,
             insns: insns.into_boxed_slice(),
-            payloads: lower.payloads.into_boxed_slice(),
+            payloads: lower.payloads.into(),
             register_lists: lower.register_lists.into_boxed_slice(),
-            tries: tries.into_boxed_slice(),
+            tries: tries.into(),
             debug,
-        })
+        }))
     };
     Ok(Method {
         reference,
@@ -1441,6 +1442,7 @@ mod tests {
             fill.payloads[0],
             Payload::FillArray {
                 element_width: 4,
+                size: 2,
                 data: vec![7, 0, 0, 0, 8, 0, 0, 0].into_boxed_slice(),
             }
         );

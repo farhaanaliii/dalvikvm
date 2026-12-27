@@ -132,7 +132,7 @@ fn read_encoded_methods(bytes: &[u8], reader: &mut BinaryReader, count: u32, met
             None
         };
 
-        methods.push(EncodedMethod { method_idx: last_idx, access_flags: flags, code_off, code });
+        methods.push(EncodedMethod { method_idx: last_idx, access_flags: flags, code });
     }
 
     Ok(methods)
@@ -361,20 +361,6 @@ pub struct MethodId {
 }
 
 #[derive(Debug, Clone)]
-pub struct ResolvedField {
-    pub class_name: String,
-    pub type_name: String,
-    pub name: String,
-}
-
-#[derive(Debug, Clone)]
-pub struct ResolvedMethod {
-    pub class_name: String,
-    pub name: String,
-    pub proto_idx: usize,
-}
-
-#[derive(Debug, Clone)]
 pub struct EncodedField {
     pub field_idx: u32,
     pub access_flags: u32,
@@ -384,7 +370,6 @@ pub struct EncodedField {
 pub struct EncodedMethod {
     pub method_idx: u32,
     pub access_flags: u32,
-    pub code_off: u32,
     pub code: Option<Arc<CodeItem>>,
 }
 
@@ -417,11 +402,13 @@ pub struct CodeItem {
     pub handlers: Vec<CatchHandler>,
 
     pub(crate) predecoded: OnceLock<crate::opcode::PredecodedCode>,
+    pub(crate) ir: OnceLock<Result<Arc<crate::ir::Code>, String>>,
+    pub(crate) debug_lines: OnceLock<Vec<(crate::ir::InsnId, u32)>>,
 }
 
 impl CodeItem {
     pub fn new(registers_size: u16, ins_size: u16, outs_size: u16, insns: Vec<u16>) -> Self {
-        Self {
+        let item = Self {
             registers_size,
             ins_size,
             outs_size,
@@ -432,7 +419,24 @@ impl CodeItem {
             tries: Vec::new(),
             handlers: Vec::new(),
             predecoded: OnceLock::new(),
+            ir: OnceLock::new(),
+            debug_lines: OnceLock::new(),
+        };
+        let _ = item.ir.set(crate::ir::dex::emit_synthetic(&item).map(Arc::new));
+        item
+    }
+
+    pub(crate) fn predecoded(&self, dex: &DexFile) -> Result<&crate::opcode::PredecodedCode, String> {
+        if let Some(pre) = self.predecoded.get() {
+            return Ok(pre);
         }
+        if let Some(ir) = self.ir.get() {
+            let ir = ir.clone()?;
+            return Ok(self.predecoded.get_or_init(|| crate::opcode::predecode_ir(&ir)));
+        }
+        let (ir, pre) = crate::ir::dex::emit_and_predecode(dex, self)?;
+        let _ = self.ir.set(Ok(ir));
+        Ok(self.predecoded.get_or_init(|| pre))
     }
 }
 
@@ -449,6 +453,8 @@ impl Clone for CodeItem {
             tries: self.tries.clone(),
             handlers: self.handlers.clone(),
             predecoded: OnceLock::new(),
+            ir: { let cell = OnceLock::new(); if let Some(ir) = self.ir.get() { let _ = cell.set(ir.clone()); } cell },
+            debug_lines: { let cell = OnceLock::new(); if let Some(lines) = self.debug_lines.get() { let _ = cell.set(lines.clone()); } cell },
         }
     }
 }
@@ -487,8 +493,6 @@ pub struct ClassDef {
 
     pub interfaces: Vec<u16>,
     pub source_file_idx: u32,
-    pub annotations_off: u32,
-    pub class_data_off: u32,
     pub static_values_off: u32,
 
     pub static_fields: Vec<EncodedField>,
@@ -554,14 +558,14 @@ pub struct DexFile {
 
     class_map: HashMap<String, usize>,
     pub type_names: Vec<String>,
-    pub resolved_fields: Vec<ResolvedField>,
-    pub resolved_methods: Vec<ResolvedMethod>,
 
     pub raw_bytes: Arc<Vec<u8>>,
     pub(crate) interned_string_ids: Box<[VmKeyedCell]>,
     pub(crate) class_object_ids: Box<[VmKeyedCell]>,
     pub(crate) static_field_declaring_classes: Box<[crate::opcode::BakedCell<(u64, String, bool)>]>,
     pub(crate) static_field_slots: Box<[VmKeyedCell]>,
+    program: OnceLock<Result<crate::ir::SharedProgram, String>>,
+    debug_index: OnceLock<HashMap<u32, (usize, usize, bool)>>,
 }
 
 // Class defs parse independently from immutable dex bytes and the
@@ -728,8 +732,6 @@ fn parse_class_def(bytes: &[u8], class_defs_off: u32, i: usize, tables: ClassDef
         superclass_idx,
         interfaces,
         source_file_idx,
-        annotations_off,
-        class_data_off: class_data_off as u32,
         static_values_off,
         static_fields,
         instance_fields,
@@ -984,23 +986,6 @@ impl DexFile {
             type_names.push(name);
         }
 
-        let mut resolved_fields = Vec::with_capacity(fields.len());
-        for f in &fields {
-            let class_name = type_names.get(f.class_idx as usize).cloned().unwrap_or_default();
-            let type_name = type_names.get(f.type_idx as usize).cloned().unwrap_or_default();
-            let name = strings.get(f.name_idx as usize).cloned().unwrap_or_default();
-            charge_amplification(&materialized, class_name.len() + type_name.len() + name.len(), budget, "resolved fields")?;
-            resolved_fields.push(ResolvedField { class_name, type_name, name });
-        }
-
-        let mut resolved_methods = Vec::with_capacity(methods.len());
-        for m in &methods {
-            let class_name = type_names.get(m.class_idx as usize).cloned().unwrap_or_default();
-            let name = strings.get(m.name_idx as usize).cloned().unwrap_or_default();
-            charge_amplification(&materialized, class_name.len() + name.len(), budget, "resolved methods")?;
-            resolved_methods.push(ResolvedMethod { class_name, name, proto_idx: m.proto_idx as usize });
-        }
-
         let interned_string_ids: Box<[VmKeyedCell]> =
             (0..strings.len()).map(|_| VmKeyedCell::new(0)).collect();
         let class_object_ids: Box<[VmKeyedCell]> =
@@ -1021,13 +1006,13 @@ impl DexFile {
             class_defs,
             class_map,
             type_names,
-            resolved_fields,
-            resolved_methods,
             raw_bytes: Arc::new(bytes.to_vec()),
             interned_string_ids,
             class_object_ids,
             static_field_declaring_classes,
             static_field_slots,
+            program: OnceLock::new(),
+            debug_index: OnceLock::new(),
         })
     }
 
@@ -1109,24 +1094,27 @@ impl DexFile {
             tries,
             handlers,
             predecoded: OnceLock::new(),
+            ir: OnceLock::new(),
+            debug_lines: OnceLock::new(),
         })
     }
 
-    /// Emit canonical IR beside the current path. The
-    /// interpreter does not read it yet.
-    pub fn to_ir(&self) -> Result<crate::ir::Program, String> {
-        crate::ir::dex::emit(self)
+    /// The canonical IR for this dex, emitted once by the dex
+    /// frontend. Predecode and the interpreter read only this;
+    /// the parsed tables above are frontend input and caches.
+    pub fn program(&self) -> Result<&crate::ir::SharedProgram, String> {
+        self.program
+            .get_or_init(|| crate::ir::dex::emit_lazy(self).map(|program| program.share()))
+            .as_ref()
+            .map_err(|err| err.clone())
     }
 
     /// Build the runtime tables from a canonical IR program
-    /// emitted by a non-dex frontend. One central bridge: the
-    /// interpreter still reads DexFile tables on this branch, so
-    /// IR instructions encode to the in-memory u16 stream here
-    /// and nowhere else. No dex bytes are written. When the
-    /// interpreter reads IR directly, only the encoding below
-    /// goes away; the table construction stays.
+    /// emitted by a non-dex frontend. The interpreter reads IR
+    /// directly, so code items seed their IR cell and no u16
+    /// stream is encoded anywhere. Tables stay positional over
+    /// the program ids, exactly as the dex frontend emits them.
     pub fn from_program(program: &crate::ir::Program) -> Result<Self, String> {
-        use crate::ir::{InvokeKind, Op, Operand, ReturnKind, Width};
         program.validate()?;
         let strings: Vec<String> = program.strings.iter().map(|s| s.to_string()).collect();
         let types: Vec<u32> = program.types.iter().map(|t| t.0).collect();
@@ -1166,172 +1154,87 @@ impl DexFile {
                 name_idx: m.name.0,
             })
             .collect();
-        let resolved_fields = program
-            .fields
-            .iter()
-            .map(|f| ResolvedField {
-                class_name: type_names[f.class.index()].clone(),
-                type_name: type_names[f.ty.index()].clone(),
-                name: strings[f.name.index()].clone(),
-            })
-            .collect();
-        let resolved_methods = program
-            .methods
-            .iter()
-            .map(|m| ResolvedMethod {
-                class_name: type_names[m.class.index()].clone(),
-                name: strings[m.name.index()].clone(),
-                proto_idx: m.proto.index(),
-            })
-            .collect();
 
-        fn encode(code: &crate::ir::Code) -> Result<Vec<u16>, String> {
-            let mut words: Vec<u16> = Vec::new();
-            fn pair(op: u16, a: u16, b: u16) -> u16 { op | (a & 0xf) << 8 | (b & 0xf) << 12 }
-            let mut offsets = Vec::with_capacity(code.insns.len());
-            for insn in code.insns.iter() {
-                offsets.push(words.len() as i32);
-                let (dst, src, aux) = (insn.dst, insn.src, insn.aux);
-                match insn.op {
-                    Op::Nop => words.push(0),
-                    Op::Move => words.push(pair(0x01 + aux as u16 * 3, dst, src as u16)),
-                    Op::MoveResult => words.push((0x0a + aux as u16) | (dst << 8)),
-                    Op::MoveException => words.push(0x0d | dst << 8),
-                    Op::Return => {
-                        let op = if aux == ReturnKind::Void as u32 {
-                            0x0e
-                        } else {
-                            0x0f + aux as u16
-                        };
-                        words.push(op | dst << 8);
+        fn annotation_value(
+            value: &crate::ir::AnnotationValue,
+            program: &crate::ir::Program,
+            strings: &[String],
+            type_names: &[String],
+        ) -> AnnotationValue {
+            use crate::ir::AnnotationValue as Ir;
+            match value {
+                Ir::Byte(v) => AnnotationValue::Byte(*v),
+                Ir::Short(v) => AnnotationValue::Short(*v),
+                Ir::Char(v) => AnnotationValue::Char(*v),
+                Ir::Int(v) => AnnotationValue::Int(*v),
+                Ir::Long(v) => AnnotationValue::Long(*v),
+                Ir::Float(v) => AnnotationValue::Float(*v),
+                Ir::Double(v) => AnnotationValue::Double(*v),
+                Ir::String(id) => AnnotationValue::String(strings[id.index()].clone()),
+                Ir::Type(id) => AnnotationValue::Type(type_names[id.index()].clone()),
+                Ir::Field(id) | Ir::Enum(id) => {
+                    let field = &program.fields[id.index()];
+                    let pair = (
+                        type_names[field.class.index()].clone(),
+                        strings[field.name.index()].clone(),
+                    );
+                    if matches!(value, Ir::Enum(_)) {
+                        AnnotationValue::Enum(pair.0, pair.1)
+                    } else {
+                        AnnotationValue::Field(pair.0, pair.1)
                     }
-                    Op::Const if insn.operand == Operand::Lit64 => {
-                        let value = insn
-                            .const_i64(&code.payloads)
-                            .ok_or("wide const payload missing")?;
-                        if let Ok(value) = i16::try_from(value) {
-                            words.extend([0x16 | dst << 8, value as u16]);
-                        } else if let Ok(value) = i32::try_from(value) {
-                            words.extend([0x17 | dst << 8, value as u16, (value >> 16) as u16]);
-                        } else {
-                            words.push(0x18 | dst << 8);
-                            words.extend((0..4).map(|i| (value >> (i * 16)) as u16));
-                        }
-                    }
-                    Op::Const => {
-                        let value = src as i32;
-                        if dst < 16 && (-8..8).contains(&value) {
-                            words.push(0x12 | dst << 8 | ((value as u16 & 0xf) << 12));
-                        } else if let Ok(value) = i16::try_from(value) {
-                            words.extend([0x13 | dst << 8, value as u16]);
-                        } else {
-                            words.extend([0x14 | dst << 8, value as u16, (value >> 16) as u16]);
-                        }
-                    }
-                    Op::ConstString => {
-                        if src <= u16::MAX as u32 {
-                            words.extend([0x1a | dst << 8, src as u16]);
-                        } else {
-                            words.extend([0x1b | dst << 8, src as u16, (src >> 16) as u16]);
-                        }
-                    }
-                    Op::ConstClass | Op::CheckCast | Op::NewInstance => {
-                        let op = match insn.op {
-                            Op::ConstClass => 0x1c,
-                            Op::CheckCast => 0x1f,
-                            _ => 0x22,
-                        };
-                        words.extend([op | dst << 8, src as u16]);
-                    }
-                    Op::InstanceOf | Op::NewArray => {
-                        let op = if insn.op == Op::InstanceOf { 0x20 } else { 0x23 };
-                        words.extend([pair(op, dst, aux as u16), src as u16]);
-                    }
-                    Op::ArrayLength => words.push(pair(0x21, dst, src as u16)),
-                    Op::Throw => words.push(0x27 | (src << 8) as u16),
-                    Op::Monitor => words.push((0x1d + aux as u16) | ((src << 8) as u16)),
-                    Op::Goto | Op::Branch => {
-                        // Placeholder, patched below once offsets exist.
-                        let size = match insn.op {
-                            Op::Branch => 2,
-                            _ => 3,
-                        };
-                        words.resize(words.len() + size, 0);
-                    }
-                    Op::InstanceGet | Op::InstancePut => {
-                        let op = if insn.op == Op::InstanceGet { 0x52 } else { 0x59 };
-                        words.extend([
-                            pair(op + insn.subop() as u16, dst, insn.aux_reg()),
-                            src as u16,
-                        ]);
-                    }
-                    Op::StaticGet | Op::StaticPut => {
-                        let op = if insn.op == Op::StaticGet { 0x60 } else { 0x67 };
-                        words.extend([(op + insn.subop() as u16) | (dst << 8), src as u16]);
-                    }
-                    Op::Invoke => {
-                        let regs = code.register_lists[aux as usize];
-                        let kind = insn.invoke_kind().ok_or("bad invoke kind")?;
-                        let base = match kind {
-                            InvokeKind::Virtual => 0x6e,
-                            InvokeKind::Super => 0x6f,
-                            InvokeKind::Direct => 0x70,
-                            InvokeKind::Static => 0x71,
-                            InvokeKind::Interface => 0x72,
-                        };
-                        if insn.is_range() {
-                            let first = regs.first().unwrap_or(0);
-                            words.extend([
-                                (base + 6) | ((regs.len() as u16) << 8),
-                                src as u16,
-                                first,
-                            ]);
-                        } else {
-                            if regs.len() > 5 {
-                                return Err("invoke register list over 5 without range".into());
-                            }
-                            let get = |i: usize| regs.get(i).unwrap_or(0);
-                            words.extend([
-                                base | (get(4) & 0xf) << 8 | (regs.len() as u16) << 12,
-                                src as u16,
-                                get(0) & 0xf | (get(1) & 0xf) << 4 | (get(2) & 0xf) << 8
-                                    | (get(3) & 0xf) << 12,
-                            ]);
-                        }
-                    }
-                    other => return Err(format!("IR op {other:?} has no runtime encoding yet")),
                 }
-                let _ = Width::Single;
+                Ir::Array(values) => AnnotationValue::Array(
+                    values
+                        .iter()
+                        .map(|v| annotation_value(v, program, strings, type_names))
+                        .collect(),
+                ),
+                Ir::Annotation(ann) => {
+                    AnnotationValue::Annotation(annotation(ann, program, strings, type_names))
+                }
+                Ir::Null => AnnotationValue::Null,
+                Ir::Boolean(v) => AnnotationValue::Boolean(*v),
             }
-            for (i, insn) in code.insns.iter().enumerate() {
-                if !matches!(insn.op, Op::Goto | Op::Branch) {
-                    continue;
-                }
-                let at = offsets[i] as usize;
-                let offset = offsets[insn.src as usize] - offsets[i];
-                match insn.op {
-                    Op::Goto => {
-                        words[at] = 0x2a;
-                        words[at + 1] = offset as u16;
-                        words[at + 2] = (offset >> 16) as u16;
-                    }
-                    _ if insn.subop() < 6 => {
-                        words[at] = pair(0x32 + insn.subop() as u16, insn.dst, insn.aux_reg());
-                        words[at + 1] = offset as u16;
-                    }
-                    _ => {
-                        words[at] = (0x38 + (insn.subop() - 6) as u16) | (insn.dst << 8);
-                        words[at + 1] = offset as u16;
-                    }
-                }
-            }
-            Ok(words)
         }
+
+        fn annotation(
+            ann: &crate::ir::Annotation,
+            program: &crate::ir::Program,
+            strings: &[String],
+            type_names: &[String],
+        ) -> EncodedAnnotation {
+            EncodedAnnotation {
+                visibility: ann.visibility,
+                type_name: type_names[ann.ty.index()].clone(),
+                elements: ann
+                    .elements
+                    .iter()
+                    .map(|(name, value)| {
+                        (
+                            strings[name.index()].clone(),
+                            annotation_value(value, program, strings, type_names),
+                        )
+                    })
+                    .collect(),
+            }
+        }
+
+        let annotations = |list: &[crate::ir::Annotation]| -> Vec<EncodedAnnotation> {
+            list.iter()
+                .map(|ann| annotation(ann, program, &strings, &type_names))
+                .collect()
+        };
 
         let mut class_map = HashMap::new();
         let mut class_defs = Vec::new();
         for (i, class) in program.classes.iter().enumerate() {
-            class_map.insert(type_names[class.ty.index()].clone(), i);
+            if class_map.insert(type_names[class.ty.index()].clone(), i).is_some() {
+                return Err(format!(
+                    "IR duplicate class definition for {}",
+                    type_names[class.ty.index()]
+                ));
+            }
             let convert_fields = |fields: &[crate::ir::Field]| {
                 fields
                     .iter()
@@ -1341,55 +1244,80 @@ impl DexFile {
                     })
                     .collect::<Vec<_>>()
             };
-            let convert_methods = |methods: &[crate::ir::Method]| -> Result<Vec<EncodedMethod>, String> {
+            let field_annotations: HashMap<String, Vec<EncodedAnnotation>> = class
+                .static_fields
+                .iter()
+                .chain(class.instance_fields.iter())
+                .filter(|f| !f.annotations.is_empty())
+                .map(|f| {
+                    let name = strings[program.fields[f.reference.index()].name.index()].clone();
+                    (name, annotations(&f.annotations))
+                })
+                .collect();
+            let mut method_annotations = HashMap::new();
+            let mut parameter_annotations = HashMap::new();
+            let mut convert_methods = |methods: &[crate::ir::Method]| -> Vec<EncodedMethod> {
                 methods
                     .iter()
                     .map(|method| {
-                        let code = method
-                            .code
-                            .as_ref()
-                            .map(|code| {
-                                let insns = encode(code)?;
-                                Ok::<_, String>(Arc::new(CodeItem {
-                                    registers_size: code.registers,
-                                    ins_size: code.ins,
-                                    outs_size: code.outs,
-                                    tries_size: 0,
-                                    debug_info_off: 0,
-                                    insns_size: insns.len() as u32,
-                                    insns,
-                                    tries: Vec::new(),
-                                    handlers: Vec::new(),
-                                    predecoded: std::sync::OnceLock::new(),
-                                }))
-                            })
-                            .transpose()?;
-                        Ok(EncodedMethod {
+                        if !method.annotations.is_empty() {
+                            method_annotations
+                                .insert(method.reference.0, annotations(&method.annotations));
+                        }
+                        if method.parameter_annotations.iter().any(|list| !list.is_empty()) {
+                            parameter_annotations.insert(
+                                method.reference.0,
+                                method
+                                    .parameter_annotations
+                                    .iter()
+                                    .map(|list| annotations(list))
+                                    .collect(),
+                            );
+                        }
+                        let code = method.code.as_ref().map(|code| {
+                            let item = CodeItem {
+                                registers_size: code.registers,
+                                ins_size: code.ins,
+                                outs_size: code.outs,
+                                tries_size: code.tries.len() as u16,
+                                debug_info_off: 0,
+                                insns_size: code.insns.len() as u32,
+                                insns: Vec::new(),
+                                tries: Vec::new(),
+                                handlers: Vec::new(),
+                                predecoded: OnceLock::new(),
+                                ir: OnceLock::new(),
+                                debug_lines: OnceLock::new(),
+                            };
+                            let _ = item.ir.set(Ok(Arc::clone(code)));
+                            let _ = item.debug_lines.set(code.debug.lines.to_vec());
+                            Arc::new(item)
+                        });
+                        EncodedMethod {
                             method_idx: method.reference.0,
                             access_flags: method.access_flags,
-                            code_off: 0,
                             code,
-                        })
+                        }
                     })
                     .collect()
             };
+            let direct_methods = convert_methods(&class.direct_methods);
+            let virtual_methods = convert_methods(&class.virtual_methods);
             class_defs.push(ClassDef {
                 class_idx: class.ty.0,
                 access_flags: class.access_flags,
-                superclass_idx: class.superclass.map_or(0xffff_ffff, |s| s.0),
+                superclass_idx: class.superclass.map_or(NO_INDEX, |s| s.0),
                 interfaces: class.interfaces.iter().map(|i| i.0 as u16).collect(),
-                source_file_idx: class.source_file.map_or(0xffff_ffff, |s| s.0),
-                annotations_off: 0,
-                class_data_off: 0,
+                source_file_idx: class.source_file.map_or(NO_INDEX, |s| s.0),
                 static_values_off: 0,
                 static_fields: convert_fields(&class.static_fields),
                 instance_fields: convert_fields(&class.instance_fields),
-                direct_methods: convert_methods(&class.direct_methods)?,
-                virtual_methods: convert_methods(&class.virtual_methods)?,
-                annotations: Vec::new(),
-                field_annotations: HashMap::new(),
-                method_annotations: HashMap::new(),
-                parameter_annotations: HashMap::new(),
+                direct_methods,
+                virtual_methods,
+                annotations: annotations(&class.annotations),
+                field_annotations,
+                method_annotations,
+                parameter_annotations,
                 static_values: Vec::new(),
             });
         }
@@ -1418,6 +1346,8 @@ impl DexFile {
             data_size: 0,
             data_off: 0,
         };
+        let seeded = OnceLock::new();
+        let _ = seeded.set(Ok(Arc::new(program.clone())));
         Ok(Self {
             interned_string_ids: (0..strings.len()).map(|_| VmKeyedCell::new(0)).collect(),
             class_object_ids: (0..types.len()).map(|_| VmKeyedCell::new(0)).collect(),
@@ -1436,10 +1366,16 @@ impl DexFile {
             class_defs,
             class_map,
             type_names,
-            resolved_fields,
-            resolved_methods,
             raw_bytes: Arc::new(Vec::new()),
+            program: seeded,
+            debug_index: OnceLock::new(),
         })
+    }
+
+    /// The seeded program for a non-dex frontend, when present.
+    /// Dex-parsed files emit lazily through `program` instead.
+    pub(crate) fn seeded_program(&self) -> Option<&crate::ir::SharedProgram> {
+        self.program.get().and_then(|result| result.as_ref().ok())
     }
 
     pub fn get_string(&self, idx: u32) -> Option<&str> {
@@ -1453,15 +1389,22 @@ impl DexFile {
 
     #[inline(always)]
     pub fn get_field(&self, field_idx: u32) -> Option<(&str, &str, &str)> {
-        let f = self.resolved_fields.get(field_idx as usize)?;
-        Some((&f.class_name, &f.type_name, &f.name))
+        let f = self.fields.get(field_idx as usize)?;
+        Some((
+            self.type_names.get(f.class_idx as usize)?,
+            self.type_names.get(f.type_idx as usize)?,
+            self.strings.get(f.name_idx as usize)?,
+        ))
     }
 
     #[inline(always)]
     pub fn get_method(&self, method_idx: u32) -> Option<(&str, &str, &ProtoId)> {
-        let m = self.resolved_methods.get(method_idx as usize)?;
-        let proto = self.protos.get(m.proto_idx)?;
-        Some((&m.class_name, &m.name, proto))
+        let m = self.methods.get(method_idx as usize)?;
+        Some((
+            self.type_names.get(m.class_idx as usize)?,
+            self.strings.get(m.name_idx as usize)?,
+            self.protos.get(m.proto_idx as usize)?,
+        ))
     }
 
     pub fn find_class(&self, descriptor: &str) -> Option<&ClassDef> {
@@ -1487,83 +1430,38 @@ impl DexFile {
         }
     }
 
-    pub fn get_line_number(&self, debug_info_off: u32, target_pc: usize) -> Option<u32> {
-        if debug_info_off == 0 || (debug_info_off as usize) >= self.raw_bytes.len() {
+    #[inline(never)]
+    pub fn line_number(&self, debug_info_off: u32, insn_idx: usize) -> Option<u32> {
+        if debug_info_off == 0 {
             return None;
         }
-        let mut reader = BinaryReader::at(&self.raw_bytes, debug_info_off as usize);
-        let line_start = reader.read_uleb128().ok()?;
-        let parameters_size = reader.read_uleb128().ok()?;
-        for _ in 0..parameters_size {
-            let _ = reader.read_uleb128().ok()?;
-        }
-
-        let mut current_pc: usize = 0;
-        let mut current_line = line_start;
-        let mut best_line = line_start;
-
-        while let Ok(opcode) = reader.read_u8() {
-
-            match opcode {
-                0x00 => break,
-
-                0x01 => {
-                    let addr_diff = reader.read_uleb128().ok()? as usize;
-                    current_pc += addr_diff;
-                    if current_pc <= target_pc {
-                        best_line = current_line;
-                    } else {
-                        break;
+        let index = self.debug_index.get_or_init(|| {
+            let mut map = HashMap::new();
+            for (ci, def) in self.class_defs.iter().enumerate() {
+                for (mi, method) in def.direct_methods.iter().enumerate() {
+                    if let Some(code) = &method.code
+                        && code.debug_info_off != 0 {
+                        map.entry(code.debug_info_off).or_insert((ci, mi, true));
                     }
                 }
-
-                0x02 => {
-                    let line_diff = reader.read_sleb128().ok()?;
-                    current_line = (current_line as i32 + line_diff) as u32;
-                    if current_pc <= target_pc {
-                        best_line = current_line;
-                    }
-                }
-
-                0x03 => {
-                    let _ = reader.read_uleb128().ok()?;
-                    let _ = reader.read_uleb128().ok()?;
-                    let _ = reader.read_uleb128().ok()?;
-                }
-
-                0x04 => {
-                    let _ = reader.read_uleb128().ok()?;
-                    let _ = reader.read_uleb128().ok()?;
-                    let _ = reader.read_uleb128().ok()?;
-                    let _ = reader.read_uleb128().ok()?;
-                }
-
-                0x05 | 0x06 => {
-                    let _ = reader.read_uleb128().ok()?;
-                }
-
-                0x07 | 0x08 => {}
-
-                0x09 => {
-                    let _ = reader.read_uleb128().ok()?;
-                }
-
-                special => {
-                    let adjusted = (special - 0x0a) as u32;
-                    let pc_diff = (adjusted / 15) as usize;
-                    let line_diff = (adjusted % 15) as i32 - 4;
-                    current_pc += pc_diff;
-                    current_line = (current_line as i32 + line_diff) as u32;
-                    if current_pc <= target_pc {
-                        best_line = current_line;
-                    } else {
-                        break;
+                for (mi, method) in def.virtual_methods.iter().enumerate() {
+                    if let Some(code) = &method.code
+                        && code.debug_info_off != 0 {
+                        map.entry(code.debug_info_off).or_insert((ci, mi, false));
                     }
                 }
             }
-        }
-
-        Some(best_line)
+            map
+        });
+        let (ci, mi, direct) = index.get(&debug_info_off).copied()?;
+        let def = self.class_defs.get(ci)?;
+        let method = if direct { def.direct_methods.get(mi) } else { def.virtual_methods.get(mi) }?;
+        let code = method.code.as_ref()?;
+        let lines = code.debug_lines.get_or_init(|| match code.ir.get() {
+            Some(Ok(ir)) if !ir.debug.lines.is_empty() => ir.debug.lines.to_vec(),
+            _ => crate::ir::dex::debug_lines(self, code),
+        });
+        lines.iter().rev().find(|(id, _)| id.index() <= insn_idx).map(|(_, line)| *line)
     }
 }
 
@@ -1591,30 +1489,37 @@ fn parse_annotation_set(
 }
 
 struct AnnotationContext<'a> { strings: &'a [String], types: &'a [u32], fields: &'a [FieldId], materialized: &'a AtomicUsize, budget: usize }
-type AnnotationMaps = (
-    Vec<EncodedAnnotation>,
-    HashMap<String, Vec<EncodedAnnotation>>,
-    HashMap<u32, Vec<EncodedAnnotation>>,
-    HashMap<u32, Vec<Vec<EncodedAnnotation>>>,
-);
 
+type AnnotationMaps = (Vec<EncodedAnnotation>, HashMap<String, Vec<EncodedAnnotation>>, HashMap<u32, Vec<EncodedAnnotation>>, HashMap<u32, Vec<Vec<EncodedAnnotation>>>);
 
 fn parse_parameter_annotations(bytes: &[u8], offset: usize, expected: usize, ctx: &AnnotationContext<'_>) -> Result<Vec<Vec<EncodedAnnotation>>, String> {
-    if offset == 0 { return Ok(vec![Vec::new(); expected]); }
-    if offset >= bytes.len() { return Err(format!("DEX parameter annotations offset {} out of bounds ({} bytes)", offset, bytes.len())); }
+    if offset == 0 {
+        return Ok(vec![Vec::new(); expected]);
+    }
+    if offset >= bytes.len() {
+        return Err(format!("DEX parameter annotations offset {} out of bounds ({} bytes)", offset, bytes.len()));
+    }
     let mut reader = BinaryReader::at(bytes, offset);
     let size = reader.read_u32()? as usize;
     check_count(size, reader.remaining(), 4, "parameter annotations")?;
-    if size > expected { return Err(format!("DEX parameter annotations has {} entries, expected at most {} parameters", size, expected)); }
+    if size > expected {
+        return Err(format!("DEX parameter annotations has {} entries, expected at most {} parameters", size, expected));
+    }
     charge_amplification(ctx.materialized, (expected + 1) * 64, ctx.budget, "parameter annotations")?;
     let mut list = Vec::with_capacity(size);
     for _ in 0..size {
         let set_off = reader.read_u32()? as usize;
-        if set_off == 0 { list.push(Vec::new()); continue; }
-        if set_off >= bytes.len() { return Err(format!("DEX parameter annotations set offset {} out of bounds ({} bytes)", set_off, bytes.len())); }
+        if set_off == 0 {
+            list.push(Vec::new());
+            continue;
+        }
+        if set_off >= bytes.len() {
+            return Err(format!("DEX parameter annotations set offset {} out of bounds ({} bytes)", set_off, bytes.len()));
+        }
         list.push(parse_annotation_set(bytes, set_off, ctx.strings, ctx.types, ctx.fields, ctx.materialized, ctx.budget)?);
     }
-
+    // Real dexers trim trailing unannotated parameters; the IR
+    // form is always proto-aligned, so pad the trimmed tail.
     list.resize_with(expected, Vec::new);
     Ok(list)
 }
@@ -1668,9 +1573,13 @@ fn parse_annotations_directory(bytes: &[u8], offset: usize, declared_parameters:
     for _ in 0..params_size {
         let method_idx = reader.read_u32()?;
         let ann_off = reader.read_u32()? as usize;
-        if method_idx as usize >= methods_len { return Err(format!("DEX parameter annotations method_idx {} out of bounds ({} methods)", method_idx, methods_len)); }
+        if method_idx as usize >= methods_len {
+            return Err(format!("DEX parameter annotations method_idx {} out of bounds ({} methods)", method_idx, methods_len));
+        }
         let expected = *declared_parameters.get(&method_idx).ok_or_else(|| format!("DEX parameter annotations method_idx {} is not declared in this class", method_idx))?;
-        if parameter_annotations.contains_key(&method_idx) { return Err(format!("DEX parameter annotations duplicate method_idx {}", method_idx)); }
+        if parameter_annotations.contains_key(&method_idx) {
+            return Err(format!("DEX parameter annotations duplicate method_idx {}", method_idx));
+        }
         let list = parse_parameter_annotations(bytes, ann_off, expected, ctx).map_err(|err| format!("DEX parameter annotations method_idx {}: {}", method_idx, err.strip_prefix("DEX ").unwrap_or(&err)))?;
         parameter_annotations.insert(method_idx, list);
     }
@@ -1689,6 +1598,9 @@ fn parse_annotation_item(
 ) -> Result<EncodedAnnotation, String> {
     let mut reader = BinaryReader::at(bytes, offset);
     let visibility = reader.read_u8()?;
+    if visibility > 2 {
+        return Err(format!("DEX annotation visibility {} invalid, expected 0 build, 1 runtime, or 2 system", visibility));
+    }
     let type_idx = reader.read_uleb128()? as usize;
     let type_name = if type_idx < types.len() {
         let str_idx = types[type_idx] as usize;
@@ -2044,7 +1956,32 @@ mod tests {
         for value in [0u32, 0, 0, 1, 0, 9999] { bad_offset.extend(value.to_le_bytes()); }
         assert_eq!(parse_params(&bad_offset, usize::MAX).unwrap_err(), "DEX parameter annotations method_idx 0: parameter annotations offset 9999 out of bounds (24 bytes)");
         assert!(parse_params(&valid, 63).unwrap_err().contains("materialized size exceeds amplification budget 63"));
+        let bad_visibility = param_directory(&[(0, Some(vec![Some(3), None]))]);
+        assert_eq!(parse_params(&bad_visibility, usize::MAX).unwrap_err(), "DEX parameter annotations method_idx 0: annotation visibility 3 invalid, expected 0 build, 1 runtime, or 2 system");
     }
+
+    #[test]
+    fn parameter_annotations_bridge_parity() {
+        let source = ".class public Lx;\n.super Ljava/lang/Object;\n.method public static f(IJ)V\n.registers 4\n.param p0\n.annotation runtime LMeta;\n.end annotation\n.end param\n.param p1\n.annotation build LMeta;\n    value = 0x7\n.end annotation\n.end param\nreturn-void\n.end method\n.method public static g(I)V\n.registers 2\nreturn-void\n.end method\n";
+        let program = crate::smali::parse_to_ir(source).unwrap();
+        let ir_shape: Vec<Vec<u8>> = program.classes[0].direct_methods[0].parameter_annotations.iter().map(|list| list.iter().map(|ann| ann.visibility).collect()).collect();
+        assert_eq!(ir_shape, [vec![1], vec![0]]);
+        let dex = DexFile::from_program(&program).unwrap();
+        let bridged = &dex.class_defs[0].parameter_annotations;
+        assert_eq!(bridged.len(), 1, "all-empty aligned method stays absent in bridge map");
+        let lists = bridged.values().next().unwrap();
+        assert_eq!(lists.iter().map(|list| list.iter().map(|ann| ann.visibility).collect::<Vec<_>>()).collect::<Vec<_>>(), ir_shape);
+        assert_eq!(lists[0][0].type_name, "LMeta;");
+        assert!(matches!(lists[1][0].elements.get("value"), Some(AnnotationValue::Int(7))));
+        let roundtrip = crate::ir::dex::emit(&dex).unwrap();
+        let rt_shape: Vec<Vec<u8>> = roundtrip.classes[0].direct_methods[0].parameter_annotations.iter().map(|list| list.iter().map(|ann| ann.visibility).collect()).collect();
+        assert_eq!(rt_shape, ir_shape);
+        assert_eq!(roundtrip.classes[0].direct_methods[1].parameter_annotations.len(), 1);
+        assert!(roundtrip.classes[0].direct_methods[1].parameter_annotations[0].is_empty());
+    }
+
+
+
 
     #[test]
     fn thread_count_keeps_order_and_first_error() {

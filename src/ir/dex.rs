@@ -1,5 +1,5 @@
-//! Dex frontend: emits canonical IR beside the current path.
-//! The interpreter does not read this yet. Dex pool indexes become
+//! Dex frontend: emits the canonical IR the interpreter reads.
+//! Dex pool indexes become
 //! interned ids in program order, byte-address targets become
 //! instruction indexes, payloads lift into side tables, and the
 //! modern opcodes the current decoder rejects (invoke-polymorphic,
@@ -8,14 +8,13 @@
 
 use super::*;
 use crate::dex::{AnnotationValue as DexValue, BinaryReader, CodeItem, DexFile, EncodedAnnotation};
-use crate::opcode::{DecodedInsn, decode_insn};
 use std::collections::HashMap;
 
 struct Builder {
     strings: Vec<Arc<str>>,
-    string_ids: HashMap<String, StringId>,
+    string_ids: HashMap<Arc<str>, StringId>,
     types: Vec<StringId>,
-    type_ids: HashMap<String, TypeId>,
+    type_ids: HashMap<Arc<str>, TypeId>,
 }
 
 impl Builder {
@@ -24,8 +23,9 @@ impl Builder {
             return *id;
         }
         let id = StringId(self.strings.len() as u32);
-        self.strings.push(Arc::from(value));
-        self.string_ids.insert(value.to_string(), id);
+        let owned: Arc<str> = Arc::from(value);
+        self.strings.push(Arc::clone(&owned));
+        self.string_ids.insert(owned, id);
         id
     }
 
@@ -36,23 +36,62 @@ impl Builder {
         let string = self.string(descriptor);
         let id = TypeId(self.types.len() as u32);
         self.types.push(string);
-        self.type_ids.insert(descriptor.to_string(), id);
+        self.type_ids.insert(Arc::from(descriptor), id);
         id
     }
 }
 
 pub fn emit(dex: &DexFile) -> Result<Program, String> {
-    let mut builder = Builder {
-        strings: Vec::new(),
-        string_ids: HashMap::new(),
-        types: Vec::new(),
-        type_ids: HashMap::new(),
-    };
-    for string in &dex.strings {
-        builder.string(string);
+    emit_inner(dex, true)
+}
+
+/// Tables, classes, annotations, and static initials only; method
+/// code emits lazily per CodeItem on first execution, matching the
+/// old lazy predecode so startup does not pay for unexecuted code.
+pub fn emit_lazy(dex: &DexFile) -> Result<Program, String> {
+    emit_inner(dex, false)
+}
+
+#[inline(never)]
+pub(crate) fn emit_and_predecode(
+    dex: &DexFile,
+    code: &CodeItem,
+) -> Result<(Arc<Code>, crate::opcode::PredecodedCode), String> {
+    let (code, decoded) = emit_code_inner(Some(dex), code, false, true, None)?;
+    let code = Arc::new(code);
+    let pre = crate::opcode::finish_predecode_for(decoded.expect("predecode requested"), &code);
+    Ok((code, pre))
+}
+
+fn emit_inner(dex: &DexFile, with_code: bool) -> Result<Program, String> {
+    if dex.types.len() != dex.type_names.len() {
+        return Err(format!(
+            "DEX type pool {} does not match {} type names",
+            dex.types.len(),
+            dex.type_names.len()
+        ));
     }
-    for name in &dex.type_names {
-        builder.ty(name);
+    let mut builder = Builder {
+        strings: Vec::with_capacity(dex.strings.len()),
+        string_ids: HashMap::with_capacity(dex.strings.len()),
+        types: Vec::with_capacity(dex.type_names.len()),
+        type_ids: HashMap::with_capacity(dex.type_names.len()),
+    };
+    // Ids are positional over the dex pools: StringId(i) and
+    // TypeId(i) name pool entry i even when a forged pool repeats
+    // a value, so no reference can shift. Interning maps keep the
+    // first id per value for names added after the pools.
+    for (i, string) in dex.strings.iter().enumerate() {
+        builder.strings.push(Arc::from(string.as_str()));
+        if with_code {
+            builder.string_ids.entry(Arc::clone(&builder.strings[i])).or_insert(StringId(i as u32));
+        }
+    }
+    for (i, name) in dex.type_names.iter().enumerate() {
+        builder.types.push(StringId(dex.types[i]));
+        if with_code {
+            builder.type_ids.entry(Arc::from(name.as_str())).or_insert(TypeId(i as u32));
+        }
     }
     let protos = dex
         .protos
@@ -81,10 +120,10 @@ pub fn emit(dex: &DexFile) -> Result<Program, String> {
             name: StringId(method.name_idx),
         })
         .collect();
-    let (method_handles, call_sites) = parse_handles_and_sites(dex, &mut builder)?;
+    let (method_handles, call_sites) = if with_code { parse_handles_and_sites(dex)? } else { (Vec::new(), Vec::new()) };
     let mut classes = Vec::with_capacity(dex.class_defs.len());
     for def in &dex.class_defs {
-        classes.push(emit_class(dex, def, &mut builder)?);
+        classes.push(emit_class(dex, def, &mut builder, with_code)?);
     }
     let program = Program {
         strings: builder.strings.into_boxed_slice(),
@@ -96,7 +135,9 @@ pub fn emit(dex: &DexFile) -> Result<Program, String> {
         call_sites: call_sites.into_boxed_slice(),
         classes: classes.into_boxed_slice(),
     };
-    program.validate()?;
+    if with_code {
+        program.validate()?;
+    }
     Ok(program)
 }
 
@@ -118,7 +159,6 @@ fn map_section(dex: &DexFile, kind: u16) -> Option<(usize, usize)> {
 
 fn parse_handles_and_sites(
     dex: &DexFile,
-    builder: &mut Builder,
 ) -> Result<(Vec<MethodHandle>, Vec<CallSite>), String> {
     let bytes = &dex.raw_bytes;
     let mut handles = Vec::new();
@@ -147,21 +187,21 @@ fn parse_handles_and_sites(
             if size < 3 {
                 return Err(format!("DEX call site has {size} values, need at least 3"));
             }
-            let bootstrap = match encoded_value(&mut reader, dex, builder, 0)? {
+            let bootstrap = match encoded_value(&mut reader, 0)? {
                 Encoded::Handle(id) => id,
                 _ => return Err("DEX call site bootstrap is not a method handle".to_string()),
             };
-            let name = match encoded_value(&mut reader, dex, builder, 0)? {
+            let name = match encoded_value(&mut reader, 0)? {
                 Encoded::Value(AnnotationValue::String(id)) => id,
                 _ => return Err("DEX call site name is not a string".to_string()),
             };
-            let proto = match encoded_value(&mut reader, dex, builder, 0)? {
+            let proto = match encoded_value(&mut reader, 0)? {
                 Encoded::Proto(id) => id,
                 _ => return Err("DEX call site type is not a method type".to_string()),
             };
             let mut args = Vec::new();
             for _ in 3..size {
-                args.push(match encoded_value(&mut reader, dex, builder, 0)? {
+                args.push(match encoded_value(&mut reader, 0)? {
                     Encoded::Value(value) => value,
                     Encoded::Handle(id) => AnnotationValue::Long(id.0 as i64),
                     Encoded::Proto(id) => AnnotationValue::Long(id.0 as i64),
@@ -186,8 +226,6 @@ enum Encoded {
 
 fn encoded_value(
     reader: &mut BinaryReader,
-    dex: &DexFile,
-    builder: &mut Builder,
     depth: usize,
 ) -> Result<Encoded, String> {
     if depth > 64 {
@@ -220,17 +258,11 @@ fn encoded_value(
         0x18 => AnnotationValue::Type(TypeId(raw as u32)),
         0x19 => AnnotationValue::Field(FieldId(raw as u32)),
         0x1a => AnnotationValue::Enum(FieldId(raw as u32)),
-        0x1b => AnnotationValue::Type(
-            builder.ty(dex
-                .type_names
-                .get(raw as usize)
-                .ok_or_else(|| format!("DEX encoded type {raw} out of bounds"))?),
-        ),
         0x1c => {
             let count = reader.read_uleb128()? as usize;
             let mut values = Vec::with_capacity(count);
             for _ in 0..count {
-                values.push(match encoded_value(reader, dex, builder, depth + 1)? {
+                values.push(match encoded_value(reader, depth + 1)? {
                     Encoded::Value(value) => value,
                     Encoded::Handle(id) => AnnotationValue::Long(id.0 as i64),
                     Encoded::Proto(id) => AnnotationValue::Long(id.0 as i64),
@@ -244,7 +276,7 @@ fn encoded_value(
             let mut elements = Vec::with_capacity(count);
             for _ in 0..count {
                 let name = StringId(reader.read_uleb128()?);
-                let value = match encoded_value(reader, dex, builder, depth + 1)? {
+                let value = match encoded_value(reader, depth + 1)? {
                     Encoded::Value(value) => value,
                     Encoded::Handle(id) => AnnotationValue::Long(id.0 as i64),
                     Encoded::Proto(id) => AnnotationValue::Long(id.0 as i64),
@@ -332,31 +364,6 @@ fn value_of(value: &DexValue, dex: &DexFile, builder: &mut Builder) -> Annotatio
     }
 }
 
-fn parameter_annotations(
-    dex: &DexFile,
-    def: &crate::dex::ClassDef,
-    method: &crate::dex::EncodedMethod,
-    builder: &mut Builder,
-) -> Box<[Box<[Annotation]>]> {
-    let parameters = dex.protos[dex.methods[method.method_idx as usize].proto_idx as usize]
-        .parameters
-        .len();
-    let mut slots: Vec<Box<[Annotation]>> = def
-        .parameter_annotations
-        .get(&method.method_idx)
-        .map(|slots| {
-            slots
-                .iter()
-                .map(|list| annotations(list, dex, builder).into_boxed_slice())
-                .collect()
-        })
-        .unwrap_or_default();
-    while slots.len() < parameters {
-        slots.push(Box::default());
-    }
-    slots.into_boxed_slice()
-}
-
 fn annotation_default(
     dex: &DexFile,
     def: &crate::dex::ClassDef,
@@ -375,31 +382,86 @@ fn annotation_default(
         .map(|value| value_of(value, dex, builder))
 }
 
+#[inline(never)]
+pub(crate) fn static_initials_for(
+    dex: &DexFile,
+    def: &crate::dex::ClassDef,
+) -> Result<Vec<(u32, AnnotationValue)>, String> {
+    if let Some(program) = dex.seeded_program() {
+        let class = program
+            .classes
+            .iter()
+            .find(|class| class.ty.0 == def.class_idx)
+            .ok_or("seeded IR class missing for static initials")?;
+        return Ok(class
+            .static_fields
+            .iter()
+            .filter_map(|field| Some((field.reference.0, field.initial_value.clone()?)))
+            .collect());
+    }
+    Ok(static_initial_values(dex, def)?
+        .into_iter()
+        .zip(&def.static_fields)
+        .filter_map(|(value, field)| Some((field.field_idx, value?)))
+        .collect())
+}
+
+/// The one static-values reader: encoded array in static field
+/// order, shared by class emit and class initialization.
+fn static_initial_values(
+    dex: &DexFile,
+    def: &crate::dex::ClassDef,
+) -> Result<Vec<Option<AnnotationValue>>, String> {
+    if def.static_values_off == 0 {
+        return Ok(Vec::new());
+    }
+    let mut reader = BinaryReader::at(&dex.raw_bytes, def.static_values_off as usize);
+    let count = reader.read_uleb128()? as usize;
+    if count > def.static_fields.len() {
+        return Err(format!(
+            "DEX static values {count} exceed {} static fields",
+            def.static_fields.len()
+        ));
+    }
+    let mut values = Vec::with_capacity(count);
+    for _ in 0..count {
+        values.push(Some(match encoded_value(&mut reader, 0)? {
+            Encoded::Value(value) => value,
+            Encoded::Handle(id) => AnnotationValue::Long(id.0 as i64),
+            Encoded::Proto(id) => AnnotationValue::Long(id.0 as i64),
+        }));
+    }
+    Ok(values)
+}
+
 fn emit_class(
     dex: &DexFile,
     def: &crate::dex::ClassDef,
     builder: &mut Builder,
+    with_code: bool,
 ) -> Result<Class, String> {
+    let initials = if with_code { static_initial_values(dex, def)? } else { Vec::new() };
     let fields = |list: &[crate::dex::EncodedField],
-                  initial: &[DexValue],
+                  initials: &[Option<AnnotationValue>],
                   builder: &mut Builder|
      -> Vec<Field> {
         list.iter()
             .enumerate()
-            .map(|(index, field)| {
+            .map(|(i, field)| {
                 let name = &dex.strings[dex.fields[field.field_idx as usize].name_idx as usize];
                 Field {
                     reference: FieldId(field.field_idx),
                     access_flags: field.access_flags,
-                    initial_value: initial
-                        .get(index)
-                        .map(|value| value_of(value, dex, builder)),
-                    annotations: def
-                        .field_annotations
-                        .get(name)
-                        .map(|list| annotations(list, dex, builder))
-                        .unwrap_or_default()
-                        .into_boxed_slice(),
+                    annotations: if with_code {
+                        def.field_annotations
+                            .get(name)
+                            .map(|list| annotations(list, dex, builder))
+                            .unwrap_or_default()
+                            .into_boxed_slice()
+                    } else {
+                        Box::new([])
+                    },
+                    initial_value: initials.get(i).cloned().flatten(),
                 }
             })
             .collect()
@@ -412,18 +474,32 @@ fn emit_class(
                 Ok(Method {
                     reference: MethodId(method.method_idx),
                     access_flags: method.access_flags,
-                    code: match &method.code {
-                        Some(code) => Some(emit_code(dex, code, builder)?),
-                        None => None,
+                    code: match (&method.code, with_code) {
+                        (Some(code), true) => Some(Arc::new(emit_code(Some(dex), code, true, Some(builder))?)),
+                        _ => None,
                     },
-                    annotations: def
-                        .method_annotations
-                        .get(&method.method_idx)
-                        .map(|list| annotations(list, dex, builder))
-                        .unwrap_or_default()
-                        .into_boxed_slice(),
-                    parameter_annotations: parameter_annotations(dex, def, method, builder),
-                    annotation_default: annotation_default(dex, def, method, builder),
+                    annotations: if with_code {
+                        def.method_annotations
+                            .get(&method.method_idx)
+                            .map(|list| annotations(list, dex, builder))
+                            .unwrap_or_default()
+                            .into_boxed_slice()
+                    } else {
+                        Box::new([])
+                    },
+                    parameter_annotations: match (with_code, def.parameter_annotations.get(&method.method_idx)) {
+                        (true, Some(lists)) => lists
+                            .iter()
+                            .map(|list| annotations(list, dex, builder).into_boxed_slice())
+                            .collect::<Vec<_>>()
+                            .into_boxed_slice(),
+                        _ => empty_parameter_annotations(
+                            dex.protos[dex.methods[method.method_idx as usize].proto_idx as usize]
+                                .parameters
+                                .len(),
+                        ),
+                    },
+                    annotation_default: if with_code { annotation_default(dex, def, method, builder) } else { None },
                 })
             })
             .collect()
@@ -434,53 +510,93 @@ fn emit_class(
         superclass: (def.superclass_idx != u32::MAX).then_some(TypeId(def.superclass_idx)),
         interfaces: def.interfaces.iter().map(|i| TypeId(*i as u32)).collect(),
         source_file: (def.source_file_idx != u32::MAX).then_some(StringId(def.source_file_idx)),
-        static_fields: fields(&def.static_fields, &def.static_values, builder).into_boxed_slice(),
+        static_fields: fields(&def.static_fields, &initials, builder).into_boxed_slice(),
         instance_fields: fields(&def.instance_fields, &[], builder).into_boxed_slice(),
         direct_methods: methods(&def.direct_methods, builder)?.into_boxed_slice(),
         virtual_methods: methods(&def.virtual_methods, builder)?.into_boxed_slice(),
-        annotations: annotations(&def.annotations, dex, builder).into_boxed_slice(),
+        annotations: if with_code { annotations(&def.annotations, dex, builder).into_boxed_slice() } else { Box::new([]) },
     })
 }
 
 struct CodeBuilder<'a> {
-    dex: &'a DexFile,
+    dex: Option<&'a DexFile>,
     code: &'a CodeItem,
-    index_of: HashMap<usize, u32>,
+    pcs: Vec<u32>,
+    insn_count: u32,
     payloads: Vec<Payload>,
-    register_lists: RegisterLists,
+    register_lists: Vec<RegisterList>,
+    fixups: Vec<Fixup>,
+}
+
+/// Branch targets are dex pcs until the single emit pass finishes
+/// and every instruction pc is known; then they resolve to insn
+/// indexes in one fixup sweep. No index pass over the stream.
+#[derive(Clone, Copy)]
+enum Fixup {
+    Insn { insn: usize, pc: i64 },
+    Switch { payload: usize, target: usize, pc: i64 },
 }
 
 impl CodeBuilder<'_> {
     fn target(&self, pc: i64) -> Result<u32, String> {
         if pc == self.code.insns.len() as i64 {
-            return Ok(self.index_of.len() as u32);
+            return Ok(self.insn_count);
         }
-        self.index_of
-            .get(&(pc as usize))
-            .copied()
-            .ok_or_else(|| format!("DEX branch target pc {pc} is not an instruction"))
+        let stream = &self.code.insns;
+        if pc < 0 || pc as usize >= stream.len() {
+            return Err(format!("DEX branch target pc {pc} is not an instruction"));
+        }
+        match self.pcs.binary_search(&(pc as u32)) {
+            Ok(id) => Ok(id as u32),
+            Err(next) => {
+                // Nops emit no IR instruction; a target on a nop
+                // resolves to the next instruction. Prove pc is a
+                // nop boundary by walking the gap after the previous
+                // instruction, so a forged target into an operand
+                // word still errors.
+                let mut at = match next.checked_sub(1).and_then(|prev| self.pcs.get(prev)) {
+                    Some(&prev) => prev as usize + insn_len(stream, prev as usize).unwrap_or(1),
+                    None => 0,
+                };
+                while (at as i64) < pc {
+                    let unit = stream[at];
+                    at += if unit == 0x0100 || unit == 0x0200 || unit == 0x0300 {
+                        payload_len(stream, at).unwrap_or(1)
+                    } else if unit == 0 {
+                        1
+                    } else {
+                        break;
+                    };
+                }
+                if at as i64 == pc && stream[pc as usize] == 0 {
+                    Ok(next as u32)
+                } else {
+                    Err(format!("DEX branch target pc {pc} is not an instruction"))
+                }
+            }
+        }
     }
 
-    fn registers(&mut self, range: Option<(u16, u16)>, regs: &[u16]) -> Result<RegisterListId, String> {
-        match range {
-            Some((first, count)) => Ok(self.register_lists.push_range(first, count)),
-            None => self.register_lists.push(regs),
+    // Register lists repeat heavily inside one method ({v0},
+    // {v0, v1}, the same range); intern them per method instead
+    // of one allocation per invoke. Lists per method are few,
+    // so the linear scan beats a hash map.
+    fn registers_slice(&mut self, regs: &[u16]) -> Result<u32, String> {
+        let list = RegisterList::new(regs)?;
+        if let Some(index) = self.register_lists.iter().position(|held| *held == list) {
+            return Ok(index as u32);
         }
+        self.register_lists.push(list);
+        Ok(self.register_lists.len() as u32 - 1)
     }
 
-    fn decoded_registers(&mut self, decoded: &DecodedInsn, range: bool) -> Result<RegisterListId, String> {
-        let mut regs = [0; 5];
-        for (index, reg) in regs.iter_mut().enumerate().take(decoded.arg_count as usize) {
-            *reg = decoded.get_arg(index) as u16;
+    fn registers_range(&mut self, start: u16, count: u16) -> u32 {
+        let list = RegisterList::range(start, count);
+        if let Some(index) = self.register_lists.iter().position(|held| *held == list) {
+            return index as u32;
         }
-        let range = range.then_some((decoded.literal as u16, decoded.arg_count as u16));
-        self.registers(range, &regs[..(decoded.arg_count as usize).min(5)])
-    }
-
-    fn modern_registers(&mut self, stream: &[u16], pc: usize, aa: u16, range: bool) -> Result<RegisterListId, String> {
-        let word = stream[pc + 2];
-        let regs = [word & 0xf, (word >> 4) & 0xf, (word >> 8) & 0xf, word >> 12, aa & 0xf];
-        self.registers(range.then_some((word, aa)), &regs[..if range { 0 } else { (aa >> 4) as usize }])
+        self.register_lists.push(list);
+        self.register_lists.len() as u32 - 1
     }
 
     fn payload(&mut self, payload: Payload) -> PayloadId {
@@ -499,9 +615,81 @@ fn insn(op: Op, dst: u16, src: u32, aux: u32) -> Insn {
     }
 }
 
-fn emit_code(dex: &DexFile, code: &CodeItem, builder: &mut Builder) -> Result<Code, String> {
+pub fn emit_synthetic(code: &CodeItem) -> Result<Code, String> {
+    emit_code(None, code, false, None)
+}
+
+pub(crate) fn debug_lines(dex: &DexFile, code: &CodeItem) -> Vec<(InsnId, u32)> {
     let stream = &code.insns;
-    let mut index_of = HashMap::new();
+    let mut pcs = Vec::new();
+    let mut pc = 0usize;
+    while pc < stream.len() {
+        let unit = stream[pc];
+        let len = if unit == 0x0100 || unit == 0x0200 || unit == 0x0300 {
+            match payload_len(stream, pc) { Ok(len) => len, Err(_) => return Vec::new() }
+        } else if unit == 0 {
+            1
+        } else {
+            pcs.push(pc as u32);
+            match insn_len(stream, pc) { Ok(len) => len, Err(_) => return Vec::new() }
+        };
+        pc += len;
+    }
+    let count = pcs.len() as u32;
+    let builder = CodeBuilder {
+        dex: Some(dex),
+        code,
+        pcs,
+        insn_count: count,
+        payloads: Vec::new(),
+        register_lists: Vec::new(),
+        fixups: Vec::new(),
+    };
+    emit_debug(&builder, None).lines.into_vec()
+}
+
+fn emit_code(
+    dex: Option<&DexFile>,
+    code: &CodeItem,
+    with_debug: bool,
+    builder: Option<&mut Builder>,
+) -> Result<Code, String> {
+    Ok(emit_code_inner(dex, code, with_debug, false, builder)?.0)
+}
+
+fn emit_code_inner(
+    dex: Option<&DexFile>,
+    code: &CodeItem,
+    with_debug: bool,
+    with_predecode: bool,
+    program_builder: Option<&mut Builder>,
+) -> Result<(Code, Option<Vec<crate::opcode::DecodedInsn>>), String> {
+    let stream = &code.insns;
+    thread_local! {
+        static PCS_SCRATCH: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let mut pcs = PCS_SCRATCH.with(|scratch| std::mem::take(&mut *scratch.borrow_mut()));
+    pcs.reserve(stream.len() / 2);
+    thread_local! {
+        static FIXUP_SCRATCH: std::cell::RefCell<Vec<Fixup>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let fixups = FIXUP_SCRATCH.with(|scratch| std::mem::take(&mut *scratch.borrow_mut()));
+    let mut builder = CodeBuilder {
+        dex,
+        code,
+        pcs,
+        insn_count: 0,
+        payloads: Vec::new(),
+        register_lists: Vec::new(),
+        fixups,
+    };
+    // Measured insn density is 0.511 units on the sign path and
+    // 0.527 on ECJ; 17/32 sits just above both, so into_boxed_slice
+    // shrink and retained decoded capacity stay near exact fit
+    // without a counting pre-scan. Denser methods grow once.
+    let capacity = stream.len() * 17 / 32;
+    let mut insns = Vec::with_capacity(capacity);
+    let mut decoded = with_predecode.then(|| Vec::with_capacity(capacity));
     let mut pc = 0usize;
     while pc < stream.len() {
         let unit = stream[pc];
@@ -509,8 +697,21 @@ fn emit_code(dex: &DexFile, code: &CodeItem, builder: &mut Builder) -> Result<Co
             pc += payload_len(stream, pc)?;
             continue;
         }
-        index_of.insert(pc, index_of.len() as u32);
-        pc += insn_len(stream, pc)?;
+        if unit == 0 {
+            pc += 1;
+            continue;
+        }
+        builder.pcs.push(pc as u32);
+        let (insn, length) = emit_insn(&mut builder, pc, insns.len())?;
+        if let Some(decoded) = &mut decoded {
+            decoded.push(crate::opcode::decode_ir_insn(
+                &insn,
+                &builder.payloads,
+                &builder.register_lists,
+            ));
+        }
+        insns.push(insn);
+        pc += length;
     }
     if pc != stream.len() {
         return Err(format!(
@@ -518,24 +719,44 @@ fn emit_code(dex: &DexFile, code: &CodeItem, builder: &mut Builder) -> Result<Co
             stream.len()
         ));
     }
-    let mut builder_code = CodeBuilder {
-        dex,
-        code,
-        index_of,
-        payloads: Vec::new(),
-        register_lists: RegisterLists::default(),
-    };
-    let mut insns = Vec::with_capacity(builder_code.index_of.len());
-    let mut pc = 0usize;
-    while pc < stream.len() {
-        let unit = stream[pc];
-        if unit == 0x0100 || unit == 0x0200 || unit == 0x0300 {
-            pc += payload_len(stream, pc)?;
-            continue;
+    builder.insn_count = insns.len() as u32;
+    // Iterate by copy, not take: taking would drop the scratch
+    // allocation and regrow it from empty on every method.
+    for fixup_index in 0..builder.fixups.len() {
+        let fixup = builder.fixups[fixup_index];
+        match fixup {
+            Fixup::Insn { insn, pc } => {
+                insns[insn].src = builder.target(pc)?;
+                if let Some(decoded) = &mut decoded {
+                    decoded[insn].index = insns[insn].src;
+                }
+            }
+            Fixup::Switch { payload, target, pc } => {
+                let resolved = builder.target(pc);
+                match (&mut builder.payloads[payload], resolved) {
+                    (Payload::PackedSwitch { targets, .. }, Ok(id))
+                        if target < targets.len() =>
+                    {
+                        targets[target] = InsnId(id);
+                    }
+                    (Payload::SparseSwitch { targets, .. }, Ok(id))
+                        if target < targets.len() =>
+                    {
+                        targets[target] = InsnId(id);
+                    }
+                    (slot, _) => {
+                        *slot = Payload::PackedSwitch {
+                            first_key: 0,
+                            targets: Box::new([]),
+                        };
+                    }
+                }
+            }
         }
-        insns.push(emit_insn(&mut builder_code, pc)?);
-        pc += insn_len(stream, pc)?;
     }
+    let mut fixups = std::mem::take(&mut builder.fixups);
+    fixups.clear();
+    FIXUP_SCRATCH.with(|scratch| *scratch.borrow_mut() = fixups);
     let tries = code
         .tries
         .iter()
@@ -551,64 +772,77 @@ fn emit_code(dex: &DexFile, code: &CodeItem, builder: &mut Builder) -> Result<Co
                 .map(|(ty, addr)| {
                     Ok(Handler {
                         catch: Some(TypeId(*ty)),
-                        target: InsnId(builder_code.target(*addr as i64)?),
+                        target: InsnId(builder.target(*addr as i64)?),
                     })
                 })
                 .collect::<Result<_, String>>()?;
             if let Some(addr) = handler.catch_all_addr {
                 handlers.push(Handler {
                     catch: None,
-                    target: InsnId(builder_code.target(addr as i64)?),
+                    target: InsnId(builder.target(addr as i64)?),
                 });
             }
             Ok(Try {
-                start: InsnId(builder_code.target(item.start_addr as i64)?),
-                end: InsnId(builder_code.target(item.start_addr as i64 + item.insn_count as i64)?),
+                start: InsnId(builder.target(item.start_addr as i64)?),
+                end: InsnId(builder.target(item.start_addr as i64 + item.insn_count as i64)?),
                 handlers: handlers.into_boxed_slice(),
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
-    let debug = emit_debug(builder, &builder_code);
-    Ok(Code {
+    let debug = if with_debug { emit_debug(&builder, program_builder) } else { DebugInfo::default() };
+    let mut pcs = std::mem::take(&mut builder.pcs);
+    pcs.clear();
+    PCS_SCRATCH.with(|scratch| *scratch.borrow_mut() = pcs);
+    Ok((Code {
         registers: code.registers_size,
         ins: code.ins_size,
         outs: code.outs_size,
         insns: insns.into_boxed_slice(),
-        payloads: builder_code.payloads.into_boxed_slice(),
-        register_lists: builder_code.register_lists.into_boxed_slice(),
-        tries: tries.into_boxed_slice(),
+        payloads: builder.payloads.into(),
+        register_lists: builder.register_lists.into_boxed_slice(),
+        tries: tries.into(),
         debug,
-    })
+    }, decoded))
 }
 
 fn payload_len(stream: &[u16], pc: usize) -> Result<usize, String> {
-    let get = |i: usize| stream.get(pc + i).copied().ok_or("DEX payload truncated");
+    let remaining = stream.len() - pc;
+    let get = |i: usize| stream.get(pc + i).copied().unwrap_or(0) as usize;
     let len = match stream[pc] {
-        0x0100 => 4 + get(1)? as usize * 2,
-        0x0200 => 2 + get(1)? as usize * 4,
+        0x0100 => 4 + get(1) * 2,
+        0x0200 => 2 + get(1) * 4,
         0x0300 => {
-            let width = get(1)? as usize;
-            let size = get(2)? as usize | ((get(3)? as usize) << 16);
-            4 + (width * size).div_ceil(2)
+            let width = get(1);
+            let size = get(2) | (get(3) << 16);
+            4 + (width.saturating_mul(size)).div_ceil(2)
         }
         _ => return Err("not a payload".to_string()),
     };
-    if pc + len > stream.len() {
-        return Err("DEX payload exceeds code stream".to_string());
-    }
-    Ok(len)
+    // A malformed payload declaring more than the stream holds
+    // extends to the end of the stream; emit clamps its data and
+    // the interpreter falls through instead of panicking.
+    Ok(len.min(remaining))
 }
 
+/// Dex instruction length in u16 units by opcode byte, the one
+/// central table the index pass reads. Decoding every instruction
+/// just to learn its length tripled emit work; emit decodes once.
 fn insn_len(stream: &[u16], pc: usize) -> Result<usize, String> {
-    match stream[pc] & 0xff {
-        0xfa | 0xfb => Ok(4),
-        0xfc | 0xfd => Ok(3),
-        0xfe | 0xff => Ok(2),
-        _ => Ok(decode_insn(stream, pc)?.length as usize),
-    }
+    Ok(match stream[pc] & 0xff {
+        0x00 | 0x01 | 0x04 | 0x07 | 0x0a..=0x12 | 0x1d | 0x1e | 0x21 | 0x27 | 0x28
+        | 0x7b..=0x8f | 0xb0..=0xcf => 1,
+        0x02 | 0x05 | 0x08 | 0x13 | 0x15 | 0x16 | 0x19 | 0x1a | 0x1c | 0x1f | 0x20
+        | 0x22 | 0x23 | 0x29 | 0x2d..=0x3d | 0x44..=0x6d | 0x90..=0xaf | 0xd0..=0xe2
+        | 0xfe | 0xff => 2,
+        0x03 | 0x06 | 0x09 | 0x14 | 0x17 | 0x1b | 0x24..=0x26 | 0x2a..=0x2c
+        | 0x6e..=0x72 | 0x74..=0x78 | 0xfc | 0xfd => 3,
+        0xfa | 0xfb => 4,
+        0x18 => 5,
+        op => return Err(format!("Unknown opcode: 0x{op:02x} at pc {pc}")),
+    })
 }
 
-fn emit_insn(builder: &mut CodeBuilder, pc: usize) -> Result<Insn, String> {
+fn emit_insn(builder: &mut CodeBuilder, pc: usize, insn_idx: usize) -> Result<(Insn, usize), String> {
     let stream = &builder.code.insns;
     let unit = stream[pc];
     let op_byte = (unit & 0xff) as u8;
@@ -617,46 +851,109 @@ fn emit_insn(builder: &mut CodeBuilder, pc: usize) -> Result<Insn, String> {
         0xfa | 0xfb => {
             let range = op_byte == 0xfb;
             let method = stream[pc + 1] as u32;
-            let registers = builder.modern_registers(stream, pc, aa, range)?;
+            let regs = if range {
+                (stream[pc + 2]..stream[pc + 2] + aa).collect()
+            } else {
+                let word = stream[pc + 2];
+                [
+                    word & 0xf,
+                    (word >> 4) & 0xf,
+                    (word >> 8) & 0xf,
+                    word >> 12,
+                    aa & 0xf,
+                ][..(aa >> 4) as usize]
+                    .to_vec()
+            };
+            let registers = RegisterListId(builder.registers_slice(&regs)?);
             let proto = ProtoId(stream[pc + 3] as u32);
             let aux = builder.payload(Payload::InvokePolymorphic { proto, registers });
-            return Ok(insn(Op::InvokePolymorphic, range as u16, method, aux.0));
+            return Ok((insn(Op::InvokePolymorphic, range as u16, method, aux.0), 4));
         }
         0xfc | 0xfd => {
             let range = op_byte == 0xfd;
             let site = stream[pc + 1] as u32;
-            let aux = builder.modern_registers(stream, pc, aa, range)?;
-            return Ok(insn(Op::InvokeCustom, range as u16, site, aux.0));
+            let regs = if range {
+                (stream[pc + 2]..stream[pc + 2] + aa).collect()
+            } else {
+                let word = stream[pc + 2];
+                [
+                    word & 0xf,
+                    (word >> 4) & 0xf,
+                    (word >> 8) & 0xf,
+                    word >> 12,
+                    aa & 0xf,
+                ][..(aa >> 4) as usize]
+                    .to_vec()
+            };
+            let aux = builder.registers_slice(&regs)?;
+            return Ok((insn(Op::InvokeCustom, range as u16, site, aux), 3));
         }
-        0xfe => return Ok(insn(Op::ConstMethodHandle, aa, stream[pc + 1] as u32, 0)),
-        0xff => return Ok(insn(Op::ConstMethodType, aa, stream[pc + 1] as u32, 0)),
+        0xfe => return Ok((insn(Op::ConstMethodHandle, aa, stream[pc + 1] as u32, 0), 2)),
+        0xff => return Ok((insn(Op::ConstMethodType, aa, stream[pc + 1] as u32, 0), 2)),
         _ => {}
     }
-    let decoded = decode_insn(stream, pc)?;
-    let (va, vb, vc) = (decoded.va, decoded.vb, decoded.vc);
-    let lit = decoded.literal;
-    let index = decoded.index;
+    // Operand extraction by dex format, the one central decode:
+    // va/vb/vc registers, lit literal or branch/payload offset,
+    // index pool reference, and length in u16 units.
+    let a = aa & 0xf;
+    let b = aa >> 4;
+    let unit1 = stream.get(pc + 1).copied().unwrap_or(0);
+    let unit2 = stream.get(pc + 2).copied().unwrap_or(0);
+    let (va, vb, vc, lit, index, length) = match op_byte {
+        0x00 | 0x0e => (0, 0, 0, 0, 0, 1),
+        0x01 | 0x04 | 0x07 | 0x21 | 0x7b..=0x8f | 0xb0..=0xcf => (a, b, 0, 0, 0, 1),
+        0x02 | 0x05 | 0x08 => (aa, unit1, 0, 0, 0, 2),
+        0x03 | 0x06 | 0x09 => (unit1, unit2, 0, 0, 0, 3),
+        0x0a..=0x11 | 0x1d | 0x1e | 0x27 => (aa, 0, 0, 0, 0, 1),
+        0x12 => (a, 0, 0, ((b as i32) << 28 >> 28) as i64, 0, 1),
+        0x13 | 0x16 => (aa, 0, 0, unit1 as i16 as i64, 0, 2),
+        0x14 | 0x17 => (aa, 0, 0, (unit1 as u32 | (unit2 as u32) << 16) as i32 as i64, 0, 3),
+        0x15 => (aa, 0, 0, ((unit1 as u32) << 16) as i32 as i64, 0, 2),
+        0x18 => {
+            let unit3 = stream.get(pc + 3).copied().unwrap_or(0) as u64;
+            let unit4 = stream.get(pc + 4).copied().unwrap_or(0) as u64;
+            let lit = (unit1 as u64 | (unit2 as u64) << 16 | unit3 << 32 | unit4 << 48) as i64;
+            (aa, 0, 0, lit, 0, 5)
+        }
+        0x19 => (aa, 0, 0, ((unit1 as u64) << 48) as i64, 0, 2),
+        0x1a | 0x1c | 0x1f | 0x22 | 0x60..=0x6d => (aa, 0, 0, 0, unit1 as u32, 2),
+        0x1b => (aa, 0, 0, 0, unit1 as u32 | (unit2 as u32) << 16, 3),
+        0x20 | 0x23 | 0x52..=0x5f => (a, b, 0, 0, unit1 as u32, 2),
+        0x24 | 0x25 | 0x6e..=0x72 | 0x74..=0x78 => (aa, unit2, 0, 0, unit1 as u32, 3),
+        0x26 | 0x2b | 0x2c => (aa, 0, 0, (unit1 as u32 | (unit2 as u32) << 16) as i32 as i64, 0, 3),
+        0x28 => (0, 0, 0, aa as u8 as i8 as i64, 0, 1),
+        0x29 => (0, 0, 0, unit1 as i16 as i64, 0, 2),
+        0x2a => (0, 0, 0, (unit1 as u32 | (unit2 as u32) << 16) as i32 as i64, 0, 3),
+        0x2d..=0x31 | 0x44..=0x51 | 0x90..=0xaf => (aa, unit1 & 0xff, unit1 >> 8, 0, 0, 2),
+        0x32..=0x37 => (a, b, 0, unit1 as i16 as i64, 0, 2),
+        0x38..=0x3d => (aa, 0, 0, unit1 as i16 as i64, 0, 2),
+        0xd0..=0xd7 => (a, b, 0, unit1 as i16 as i64, 0, 2),
+        0xd8..=0xe2 => (aa, unit1 & 0xff, 0, (unit1 >> 8) as u8 as i8 as i64, 0, 2),
+        _ => return Err(format!("Unknown opcode: 0x{op_byte:02x} at pc {pc}")),
+    };
     let sub_reg = |sub: u32, reg: u16| sub | ((reg as u32) << 16);
-    let branch =
-        |builder: &CodeBuilder, sub: u32, first: u16, second: u16| -> Result<Insn, String> {
-            Ok(insn(
-                Op::Branch,
-                first,
-                builder.target(pc as i64 + lit)?,
-                sub_reg(sub, second),
-            ))
+    let branch = |builder: &mut CodeBuilder, sub: u32, first: u16, second: u16| -> Insn {
+        builder.fixups.push(Fixup::Insn {
+            insn: insn_idx,
+            pc: pc as i64 + lit,
+        });
+        insn(Op::Branch, first, 0, sub_reg(sub, second))
+    };
+    let invoke = |builder: &mut CodeBuilder, kind: InvokeKind, range: bool| -> Result<Insn, String> {
+        let aux = if range {
+            builder.registers_range(vb, va)
+        } else {
+            let regs = [vb & 0xf, (vb >> 4) & 0xf, (vb >> 8) & 0xf, vb >> 12, a];
+            builder.registers_slice(&regs[..b as usize])?
         };
-    let invoke =
-        |builder: &mut CodeBuilder, kind: InvokeKind, range: bool| -> Result<Insn, String> {
-            let aux = builder.decoded_registers(&decoded, range)?;
-            Ok(insn(
-                Op::Invoke,
-                kind as u16 | if range { INVOKE_RANGE_BIT } else { 0 },
-                index,
-                aux.0,
-            ))
-        };
-    Ok(match op_byte {
+        Ok(insn(
+            Op::Invoke,
+            kind as u16 | if range { INVOKE_RANGE_BIT } else { 0 },
+            index,
+            aux,
+        ))
+    };
+    Ok((match op_byte {
         0x00 => insn(Op::Nop, 0, 0, 0),
         0x01..=0x09 => insn(Op::Move, va, vb as u32, ((op_byte - 1) / 3) as u32),
         0x0a..=0x0c => insn(Op::MoveResult, va, 0, (op_byte - 0x0a) as u32),
@@ -683,11 +980,16 @@ fn emit_insn(builder: &mut CodeBuilder, pc: usize) -> Result<Insn, String> {
         0x22 => insn(Op::NewInstance, va, index, 0),
         0x23 => insn(Op::NewArray, va, index, vb as u32),
         0x24 | 0x25 => {
-            let aux = builder.decoded_registers(&decoded, op_byte == 0x25)?;
-            insn(Op::FilledNewArray, (op_byte == 0x25) as u16, index, aux.0)
+            let aux = if op_byte == 0x25 {
+                builder.registers_range(vb, va)
+            } else {
+                let regs = [vb & 0xf, (vb >> 4) & 0xf, (vb >> 8) & 0xf, vb >> 12, a];
+                builder.registers_slice(&regs[..b as usize])?
+            };
+            insn(Op::FilledNewArray, (op_byte == 0x25) as u16, index, aux)
         }
         0x26 | 0x2b | 0x2c => {
-            let payload = emit_payload(builder, pc, lit)?;
+            let payload = emit_payload(builder, pc, lit, op_byte == 0x26);
             let aux = builder.payload(payload);
             insn(
                 if op_byte == 0x26 {
@@ -701,13 +1003,19 @@ fn emit_insn(builder: &mut CodeBuilder, pc: usize) -> Result<Insn, String> {
             )
         }
         0x27 => insn(Op::Throw, 0, va as u32, 0),
-        0x28..=0x2a => insn(Op::Goto, 0, builder.target(pc as i64 + lit)?, 0),
+        0x28..=0x2a => {
+            builder.fixups.push(Fixup::Insn {
+                insn: insn_idx,
+                pc: pc as i64 + lit,
+            });
+            insn(Op::Goto, 0, 0, 0)
+        }
         0x2d..=0x31 => {
             let sub = [1, 2, 3, 4, 0][(op_byte - 0x2d) as usize];
             insn(Op::Compare, va, vb as u32, sub_reg(sub, vc))
         }
-        0x32..=0x37 => branch(builder, (op_byte - 0x32) as u32, va, vb)?,
-        0x38..=0x3d => branch(builder, (op_byte - 0x38 + 6) as u32, va, 0)?,
+        0x32..=0x37 => branch(builder, (op_byte - 0x32) as u32, va, vb),
+        0x38..=0x3d => branch(builder, (op_byte - 0x38 + 6) as u32, va, 0),
         0x44..=0x4a => insn(
             Op::ArrayGet,
             va,
@@ -786,73 +1094,100 @@ fn emit_insn(builder: &mut CodeBuilder, pc: usize) -> Result<Insn, String> {
                 "DEX opcode {op_byte:#04x} at pc {pc} has no IR form"
             ));
         }
-    })
+    }, length))
 }
 
-fn emit_payload(builder: &CodeBuilder, pc: usize, offset: i64) -> Result<Payload, String> {
+fn emit_payload(builder: &mut CodeBuilder, pc: usize, offset: i64, fill: bool) -> Payload {
+    let empty = || {
+        if fill {
+            Payload::FillArray {
+                element_width: 0,
+                size: 0,
+                data: Box::new([]),
+            }
+        } else {
+            Payload::PackedSwitch {
+                first_key: 0,
+                targets: Box::new([]),
+            }
+        }
+    };
     let stream = &builder.code.insns;
     let at = pc as i64 + offset;
     if at < 0 || at as usize >= stream.len() {
-        return Err(format!("DEX payload pc {at} out of range"));
+        return empty();
     }
     let at = at as usize;
-    let word = |i: usize| -> Result<u32, String> {
-        stream
-            .get(at + i)
-            .map(|w| *w as u32)
-            .ok_or_else(|| "DEX payload truncated".to_string())
+    let word = |i: usize| stream.get(at + i).copied().map(|w| w as u32);
+    let i32_at = |i: usize| -> Option<i32> {
+        Some((word(i)? | (word(i + 1)? << 16)) as i32)
     };
-    let i32_at = |i: usize| -> Result<i32, String> { Ok((word(i)? | (word(i + 1)? << 16)) as i32) };
     match stream[at] {
-        0x0100 => {
-            let size = word(1)? as usize;
-            let mut targets = Vec::with_capacity(size);
+        0x0100 if !fill => {
+            let Some(size) = word(1).map(|w| w as usize) else { return empty() };
+            let mut targets = Vec::with_capacity(size.min(stream.len()));
             for i in 0..size {
-                targets.push(InsnId(
-                    builder.target(pc as i64 + i32_at(4 + i * 2)? as i64)?,
-                ));
+                let Some(offset) = i32_at(4 + i * 2) else { return empty() };
+                builder.fixups.push(Fixup::Switch {
+                    payload: builder.payloads.len(),
+                    target: i,
+                    pc: pc as i64 + offset as i64,
+                });
+                targets.push(InsnId(0));
             }
-            Ok(Payload::PackedSwitch {
-                first_key: i32_at(2)?,
+            let Some(first_key) = i32_at(2) else { return empty() };
+            Payload::PackedSwitch {
+                first_key,
                 targets: targets.into_boxed_slice(),
-            })
-        }
-        0x0200 => {
-            let size = word(1)? as usize;
-            let mut keys = Vec::with_capacity(size);
-            let mut targets = Vec::with_capacity(size);
-            for i in 0..size {
-                keys.push(i32_at(2 + i * 2)?);
-                targets.push(InsnId(
-                    builder.target(pc as i64 + i32_at(2 + size * 2 + i * 2)? as i64)?,
-                ));
             }
-            Ok(Payload::SparseSwitch {
+        }
+        0x0200 if !fill => {
+            let Some(size) = word(1).map(|w| w as usize) else { return empty() };
+            let mut keys = Vec::with_capacity(size.min(stream.len()));
+            let mut targets = Vec::with_capacity(size.min(stream.len()));
+            for i in 0..size {
+                let (Some(key), Some(offset)) =
+                    (i32_at(2 + i * 2), i32_at(2 + size * 2 + i * 2))
+                else {
+                    return empty();
+                };
+                builder.fixups.push(Fixup::Switch {
+                    payload: builder.payloads.len(),
+                    target: i,
+                    pc: pc as i64 + offset as i64,
+                });
+                keys.push(key);
+                targets.push(InsnId(0));
+            }
+            Payload::SparseSwitch {
                 keys: keys.into_boxed_slice(),
                 targets: targets.into_boxed_slice(),
-            })
-        }
-        0x0300 => {
-            let width = word(1)? as u8;
-            let size = (word(2)? | (word(3)? << 16)) as usize;
-            let byte_len = width as usize * size;
-            let mut data = Vec::with_capacity(byte_len);
-            for i in 0..byte_len {
-                let unit = word(4 + i / 2)?;
-                data.push((unit >> ((i % 2) * 8)) as u8);
             }
-            Ok(Payload::FillArray {
-                element_width: width,
-                data: data.into_boxed_slice(),
-            })
         }
-        ident => Err(format!("DEX payload ident {ident:#06x} unknown")),
+        0x0300 if fill => {
+            let (Some(width), Some(size)) = (word(1), word(2).zip(word(3)).map(|(lo, hi)| lo | hi << 16))
+            else {
+                return empty();
+            };
+            let available = stream.len().saturating_sub(at + 4) * 2;
+            let byte_len = (width as usize).saturating_mul(size as usize).min(available);
+            let mut data = Vec::with_capacity(byte_len);
+            data.extend(stream[at + 4..].iter().flat_map(|unit| unit.to_le_bytes()).take(byte_len));
+            Payload::FillArray {
+                element_width: width as u8,
+                size,
+                data: data.into_boxed_slice(),
+            }
+        }
+        _ => empty(),
     }
 }
 
-fn emit_debug(builder: &mut Builder, code_builder: &CodeBuilder) -> DebugInfo {
-    let dex = code_builder.dex;
-    let offset = code_builder.code.debug_info_off as usize;
+fn emit_debug(builder: &CodeBuilder, mut program_builder: Option<&mut Builder>) -> DebugInfo {
+    let Some(dex) = builder.dex else {
+        return DebugInfo::default();
+    };
+    let offset = builder.code.debug_info_off as usize;
     if offset == 0 || offset >= dex.raw_bytes.len() {
         return DebugInfo::default();
     }
@@ -863,11 +1198,13 @@ fn emit_debug(builder: &mut Builder, code_builder: &CodeBuilder) -> DebugInfo {
         let mut parameter_names = Vec::with_capacity(params as usize);
         for _ in 0..params {
             parameter_names.push(
-                reader
-                    .read_uleb128()?
-                    .checked_sub(1)
-                    .and_then(|index| dex.strings.get(index as usize))
-                    .map(|name| builder.string(name)),
+                reader.read_uleb128()?.checked_sub(1).and_then(|index| {
+                    let name = dex.strings.get(index as usize)?;
+                    Some(match &mut program_builder {
+                        Some(builder) => builder.string(name),
+                        None => StringId(index),
+                    })
+                }),
             );
         }
         let mut prologue_end = None;
@@ -879,7 +1216,7 @@ fn emit_debug(builder: &mut Builder, code_builder: &CodeBuilder) -> DebugInfo {
         let mut epilogue = None;
         let mut open: HashMap<u16, usize> = HashMap::new();
         let record = |lines: &mut Vec<(InsnId, u32)>, pc: i64, line: u32| {
-            if let Ok(id) = code_builder.target(pc)
+            if let Ok(id) = builder.target(pc)
                 && lines.last() != Some(&(InsnId(id), line))
             {
                 lines.push((InsnId(id), line));
@@ -903,25 +1240,35 @@ fn emit_debug(builder: &mut Builder, code_builder: &CodeBuilder) -> DebugInfo {
                     } else {
                         None
                     };
-                    let string = |builder: &mut Builder, value: u32| -> Option<StringId> {
-                        value
-                            .checked_sub(1)
-                            .and_then(|index| dex.strings.get(index as usize))
-                            .map(|value| builder.string(value))
+                    // Debug name/type are uleb128p1 pool indexes.
+                    // Full emit interns through the program builder
+                    // so duplicate pool values collapse to one id;
+                    // lazy emit has no builder and ids stay
+                    // positional over the seeded program tables.
+                    let string = |builder: &mut Option<&mut Builder>, value: u32| -> Option<StringId> {
+                        let index = value.checked_sub(1)?;
+                        let text = dex.strings.get(index as usize)?;
+                        Some(match builder {
+                            Some(builder) => builder.string(text),
+                            None => StringId(index),
+                        })
                     };
-                    let name = string(builder, name);
-                    let ty = ty
-                        .checked_sub(1)
-                        .and_then(|index| dex.type_names.get(index as usize))
-                        .map(|descriptor| builder.ty(descriptor));
-                    let signature = signature.and_then(|value| string(builder, value));
+                    let name = string(&mut program_builder, name);
+                    let ty = ty.checked_sub(1).and_then(|index| {
+                        let descriptor = dex.type_names.get(index as usize)?;
+                        Some(match &mut program_builder {
+                            Some(builder) => builder.ty(descriptor),
+                            None => TypeId(index),
+                        })
+                    });
+                    let signature = signature.and_then(|value| string(&mut program_builder, value));
                     open.insert(register, locals.len());
                     locals.push(Local {
                         name,
                         ty,
                         signature,
-                        start: InsnId(code_builder.target(pc).unwrap_or(0)),
-                        end: InsnId(code_builder.index_of.len() as u32),
+                        start: InsnId(builder.target(pc).unwrap_or(0)),
+                        end: InsnId(builder.insn_count),
                         register,
                     });
                 }
@@ -929,30 +1276,27 @@ fn emit_debug(builder: &mut Builder, code_builder: &CodeBuilder) -> DebugInfo {
                     let register = reader.read_uleb128()? as u16;
                     if op == 0x05 {
                         if let Some(index) = open.remove(&register) {
-                            locals[index].end = InsnId(
-                                code_builder
-                                    .target(pc)
-                                    .unwrap_or(code_builder.index_of.len() as u32),
-                            );
+                            locals[index].end =
+                                InsnId(builder.target(pc).unwrap_or(builder.insn_count));
                         }
                     } else if let Some(index) = open.get(&register).copied() {
                         let mut local = locals[index].clone();
-                        local.start = InsnId(code_builder.target(pc).unwrap_or(0));
-                        local.end = InsnId(code_builder.index_of.len() as u32);
+                        local.start = InsnId(builder.target(pc).unwrap_or(0));
+                        local.end = InsnId(builder.insn_count);
                         open.insert(register, locals.len());
                         locals.push(local);
                     }
                 }
                 0x07 => {
-                    prologue = code_builder.target(pc).ok().map(InsnId);
+                    prologue = builder.target(pc).ok().map(InsnId);
                     prologue_end = Some(InsnId(
-                        code_builder.target(pc).unwrap_or(code_builder.index_of.len() as u32),
+                        builder.target(pc).unwrap_or(builder.insn_count),
                     ));
                 }
                 0x08 => {
-                    epilogue = code_builder.target(pc).ok().map(InsnId);
+                    epilogue = builder.target(pc).ok().map(InsnId);
                     epilogue_begin = Some(InsnId(
-                        code_builder.target(pc).unwrap_or(code_builder.index_of.len() as u32),
+                        builder.target(pc).unwrap_or(builder.insn_count),
                     ));
                 }
                 0x09 => {
@@ -1283,20 +1627,60 @@ mod tests {
             dex.type_names[ty_pool].as_str()
         );
         assert_eq!(&*program.strings[local.signature.unwrap().index()], "main");
+        // Positional ids keep every pool reference exact, so a
+        // forged duplicate pool entry stays in the program tables
+        // and validate rejects it visibly instead of collapsing
+        // tables and shifting references.
         dex.strings.insert(0, dex.strings[0].clone());
         dex.type_names.insert(0, dex.type_names[0].clone());
+        dex.types.insert(0, dex.types[0]);
+        let err = emit(&dex).unwrap_err();
+        assert!(err.contains("duplicate"), "{err}");
+    }
+
+    #[test]
+    fn nop_emits_no_ir_and_branch_to_nop_resolves_next() {
+        // nop; goto +2 (to the nop); nop; return-void
+        let code = CodeItem::new(1, 0, 0, vec![0x0000, 0x0228, 0x0000, 0x000e]);
+        let ir = emit_synthetic(&code).unwrap();
+        assert_eq!(ir.insns.len(), 2);
+        assert!(ir.insns.iter().all(|insn| insn.op != Op::Nop));
+        assert_eq!(ir.insns[0].op, Op::Goto);
+        assert_eq!(ir.insns[0].src, 1);
+        assert_eq!(ir.insns[1].op, Op::Return);
+        // goto +2 into a const/16 operand word is forged, not a nop.
+        let forged = CodeItem::new(1, 0, 0, vec![0x0228, 0x0013, 0x0000, 0x000e]);
+        assert!(emit_synthetic(&forged).is_err());
+    }
+    #[test]
+    fn dex_parameter_annotations_emit_aligned() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
+        let mut files: Vec<_> = std::fs::read_dir(dir).unwrap().filter_map(|entry| entry.ok().map(|entry| entry.path())).filter(|path| path.extension().is_some_and(|ext| ext == "dex")).collect();
+        files.sort();
+        let mut found = None;
+        for path in &files {
+            let mut dex = DexFile::parse(&std::fs::read(path).unwrap()).unwrap();
+            let target = dex.class_defs.iter().enumerate().find_map(|(class, def)| {
+                def.direct_methods.iter().chain(&def.virtual_methods).enumerate().find_map(|(pos, method)| {
+                    let parameters = dex.protos[dex.methods[method.method_idx as usize].proto_idx as usize].parameters.len();
+                    (parameters >= 2).then_some((class, pos, method.method_idx, parameters, pos < def.direct_methods.len()))
+                })
+            });
+            if let Some((class, pos, method_idx, parameters, direct)) = target {
+                let ann = |visibility| EncodedAnnotation { visibility, type_name: "Ljava/lang/Deprecated;".to_string(), elements: HashMap::new() };
+                let mut list = vec![vec![ann(1)], vec![ann(2)]];
+                list.resize_with(parameters, Vec::new);
+                dex.class_defs[class].parameter_annotations.insert(method_idx, list);
+                found = Some((dex, class, pos, parameters, direct));
+                break;
+            }
+        }
+        let (dex, class, pos, parameters, direct) = found.expect("fixture method with two parameters");
         let program = emit(&dex).unwrap();
-        let local = local_of(&program);
-        assert_eq!(
-            &*program.strings[local.name.unwrap().index()],
-            dex.strings[name_pool].as_str()
-        );
-        assert_eq!(
-            &*program.strings[program.types[local.ty.unwrap().index()].index()],
-            dex.type_names[ty_pool].as_str()
-        );
-        assert_ne!(local.name.unwrap().0, name_pool as u32);
-        assert_ne!(local.ty.unwrap().0, ty_pool as u32);
+        let method = if direct { &program.classes[class].direct_methods[pos] } else { &program.classes[class].virtual_methods[pos - dex.class_defs[class].direct_methods.len()] };
+        assert_eq!(method.parameter_annotations.len(), parameters);
+        assert_eq!((method.parameter_annotations[0][0].visibility, method.parameter_annotations[1][0].visibility), (1, 2));
+        assert!(method.parameter_annotations[2..].iter().all(|inner| inner.is_empty()));
     }
 
     #[test]
@@ -1337,34 +1721,4 @@ mod tests {
         }
     }
 
-    #[test]
-    fn dex_parameter_annotations_emit_aligned() {
-        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
-        let mut files: Vec<_> = std::fs::read_dir(dir).unwrap().filter_map(|entry| entry.ok().map(|entry| entry.path())).filter(|path| path.extension().is_some_and(|ext| ext == "dex")).collect();
-        files.sort();
-        let mut found = None;
-        for path in &files {
-            let mut dex = DexFile::parse(&std::fs::read(path).unwrap()).unwrap();
-            let target = dex.class_defs.iter().enumerate().find_map(|(class, def)| {
-                def.direct_methods.iter().chain(&def.virtual_methods).enumerate().find_map(|(pos, method)| {
-                    let parameters = dex.protos[dex.methods[method.method_idx as usize].proto_idx as usize].parameters.len();
-                    (parameters >= 2).then_some((class, pos, method.method_idx, parameters, pos < def.direct_methods.len()))
-                })
-            });
-            if let Some((class, pos, method_idx, parameters, direct)) = target {
-                let ann = |visibility| EncodedAnnotation { visibility, type_name: "Ljava/lang/Deprecated;".to_string(), elements: HashMap::new() };
-                let mut list = vec![vec![ann(1)], vec![ann(2)]];
-                list.resize_with(parameters, Vec::new);
-                dex.class_defs[class].parameter_annotations.insert(method_idx, list);
-                found = Some((dex, class, pos, parameters, direct));
-                break;
-            }
-        }
-        let (dex, class, pos, parameters, direct) = found.expect("fixture method with two parameters");
-        let program = emit(&dex).unwrap();
-        let method = if direct { &program.classes[class].direct_methods[pos] } else { &program.classes[class].virtual_methods[pos - dex.class_defs[class].direct_methods.len()] };
-        assert_eq!(method.parameter_annotations.len(), parameters);
-        assert_eq!((method.parameter_annotations[0][0].visibility, method.parameter_annotations[1][0].visibility), (1, 2));
-        assert!(method.parameter_annotations[2..].iter().all(|inner| inner.is_empty()));
-    }
 }

@@ -25,10 +25,8 @@
 //!   class, field, method, and code records. No frontend-specific
 //!   form survives into the IR.
 //!
-//! Stage 1 is spec plus types plus validation. No frontend emits
-//! IR yet and the interpreter does not read it, so performance is
-//! unchanged by construction; any later switch must prove no loss
-//! on the frozen gate before it lands.
+//! Dex frontend emits this IR and predecode reads only it; the
+//! interpreter switch must prove no loss on the frozen gate.
 
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
@@ -253,6 +251,7 @@ pub enum AuxKind {
 /// documented on Insn, the only operand-shape definition.
 /// Frontends emit from this table, validation enforces it,
 /// predecode reads it. No other place may restate operand shapes.
+#[inline]
 pub fn operand_spec(op: Op) -> (Operand, AuxKind) {
     use AuxKind as A;
     use Operand as O;
@@ -467,6 +466,11 @@ pub enum Payload {
     },
     FillArray {
         element_width: u8,
+        /// Declared element count. Data may be shorter when a
+        /// malformed dex payload is truncated in the stream; the
+        /// interpreter fills only when the bytes for the capped
+        /// count are present, matching the old stream reader.
+        size: u32,
         data: Box<[u8]>,
     },
 }
@@ -604,11 +608,11 @@ pub struct Code {
     pub ins: u16,
     pub outs: u16,
     pub insns: Box<[Insn]>,
-    pub payloads: Box<[Payload]>,
+    pub payloads: Arc<[Payload]>,
     /// Register lists for invoke and filled-new-array, indexed by
     /// `Insn::aux` for those operations.
     pub register_lists: Box<[RegisterList]>,
-    pub tries: Box<[Try]>,
+    pub tries: Arc<[Try]>,
     pub debug: DebugInfo,
 }
 
@@ -616,7 +620,7 @@ pub struct Code {
 pub struct Method {
     pub reference: MethodId,
     pub access_flags: u32,
-    pub code: Option<Code>,
+    pub code: Option<Arc<Code>>,
     pub annotations: Box<[Annotation]>,
     /// One entry per declared parameter in proto order. The
     /// receiver has no entry; an unannotated parameter is an
@@ -910,6 +914,12 @@ impl Program {
 
     fn validate_annotations(&self, annotations: &[Annotation]) -> Result<(), String> {
         for annotation in annotations {
+            if annotation.visibility > 2 {
+                return Err(format!(
+                    "annotation visibility {} invalid, expected 0 build, 1 runtime, or 2 system",
+                    annotation.visibility
+                ));
+            }
             self.check_type(annotation.ty, "annotation")?;
             for (name, value) in &annotation.elements {
                 self.check_string(*name, "annotation element")?;
@@ -1031,6 +1041,10 @@ impl Program {
         let Some(code) = &method.code else {
             return Ok(());
         };
+        self.validate_code(code, parameters)
+    }
+
+    pub(crate) fn validate_code(&self, code: &Code, parameters: usize) -> Result<(), String> {
         if code.ins > code.registers {
             return Err(format!(
                 "ins {} exceeds {} registers",
@@ -1048,7 +1062,7 @@ impl Program {
             Ok(())
         };
         let mut handler_targets = vec![false; count];
-        for item in &code.tries {
+        for item in code.tries.iter() {
             for handler in &item.handlers {
                 if handler.target.index() < count {
                     handler_targets[handler.target.index()] = true;
@@ -1270,7 +1284,7 @@ impl Program {
                 return Err(format!("insn {i} void return dst must be 0"));
             }
         }
-        for payload in &code.payloads {
+        for payload in code.payloads.iter() {
             let targets = match payload {
                 Payload::PackedSwitch { targets, .. } => targets,
                 Payload::SparseSwitch { keys, targets } => {
@@ -1287,7 +1301,7 @@ impl Program {
                 target(*id, "switch")?;
             }
         }
-        for item in &code.tries {
+        for item in code.tries.iter() {
             if item.start.index() > item.end.index() || item.end.index() > count {
                 return Err(format!(
                     "try range {}..{} out of range ({count} insns)",
@@ -1400,7 +1414,7 @@ mod tests {
                 direct_methods: vec![Method {
                     reference: MethodId(0),
                     access_flags: 0,
-                    code: Some(Code {
+                    code: Some(Arc::new(Code {
                         registers: 2,
                         ins: 0,
                         outs: 0,
@@ -1421,11 +1435,11 @@ mod tests {
                             },
                         ]
                         .into_boxed_slice(),
-                        payloads: Box::new([]),
+                        payloads: Arc::from([]),
                         register_lists: Box::new([]),
-                        tries: Box::new([]),
+                        tries: Arc::from([]),
                         debug: DebugInfo::default(),
-                    }),
+                    })),
                     annotations: Box::new([]),
                     parameter_annotations: Box::new([]),
                     annotation_default: None,
@@ -1583,12 +1597,14 @@ mod tests {
             },
         ] {
             let mut program = program(1);
-            program.classes[0].direct_methods[0]
-                .code
-                .as_mut()
-                .unwrap()
-                .debug
-                .locals = vec![local].into_boxed_slice();
+            Arc::make_mut(
+                program.classes[0].direct_methods[0]
+                    .code
+                    .as_mut()
+                    .unwrap(),
+            )
+            .debug
+            .locals = vec![local].into_boxed_slice();
             assert!(program.validate().is_err());
         }
     }
@@ -1596,7 +1612,7 @@ mod tests {
     #[test]
     fn debug_positions_allow_end_and_reject_past_end() {
         let mut valid = program(1);
-        let debug = &mut valid.classes[0].direct_methods[0].code.as_mut().unwrap().debug;
+        let debug = &mut Arc::make_mut(valid.classes[0].direct_methods[0].code.as_mut().unwrap()).debug;
         debug.lines = vec![(InsnId(2), 10)].into_boxed_slice();
         debug.prologue = Some(InsnId(0));
         debug.epilogue = Some(InsnId(2));
@@ -1607,7 +1623,7 @@ mod tests {
             |debug: &mut DebugInfo| debug.epilogue = Some(InsnId(3)),
         ] {
             let mut bad = program(1);
-            set(&mut bad.classes[0].direct_methods[0].code.as_mut().unwrap().debug);
+            set(&mut Arc::make_mut(bad.classes[0].direct_methods[0].code.as_mut().unwrap()).debug);
             assert!(bad.validate().unwrap_err().contains("out of range (2 insns)"));
         }
     }
@@ -1622,13 +1638,13 @@ mod tests {
         ];
         for insns in cases {
             let mut program = program(1);
-            let code = program.classes[0].direct_methods[0].code.as_mut().unwrap();
+            let code = Arc::make_mut(program.classes[0].direct_methods[0].code.as_mut().unwrap());
             code.insns = insns.into_boxed_slice();
             code.register_lists = vec![RegisterList::new(&[2]).unwrap()].into_boxed_slice();
             assert!(program.validate().is_err());
         }
         let mut program = program(1);
-        program.classes[0].direct_methods[0].code.as_mut().unwrap().ins = 3;
+        Arc::make_mut(program.classes[0].direct_methods[0].code.as_mut().unwrap()).ins = 3;
         assert!(program.validate().is_err());
     }
 
@@ -1658,14 +1674,14 @@ mod tests {
         ];
         for insns in cases {
             let mut program = program(1);
-            let code = program.classes[0].direct_methods[0].code.as_mut().unwrap();
+            let code = Arc::make_mut(program.classes[0].direct_methods[0].code.as_mut().unwrap());
             code.insns = insns.into_boxed_slice();
-            code.payloads = vec![Payload::WideConst(0)].into_boxed_slice();
+            code.payloads = vec![Payload::WideConst(0)].into();
             code.register_lists = vec![RegisterList::new(&[0]).unwrap()].into_boxed_slice();
             assert!(program.validate().is_err());
         }
         let mut caught = program(1);
-        let code = caught.classes[0].direct_methods[0].code.as_mut().unwrap();
+        let code = Arc::make_mut(caught.classes[0].direct_methods[0].code.as_mut().unwrap());
         code.tries = vec![Try {
             start: InsnId(0),
             end: InsnId(1),
@@ -1675,10 +1691,10 @@ mod tests {
             ]
             .into_boxed_slice(),
         }]
-        .into_boxed_slice();
+        .into();
         assert!(caught.validate().is_err());
         let mut valid = program(1);
-        let code = valid.classes[0].direct_methods[0].code.as_mut().unwrap();
+        let code = Arc::make_mut(valid.classes[0].direct_methods[0].code.as_mut().unwrap());
         code.insns = vec![
             insn(Op::Invoke, 0, 0, 0),
             insn(Op::MoveResult, 0, 0, 0),
@@ -1691,7 +1707,7 @@ mod tests {
             end: InsnId(1),
             handlers: vec![Handler { catch: None, target: InsnId(2) }].into_boxed_slice(),
         }]
-        .into_boxed_slice();
+        .into();
         valid.validate().unwrap();
     }
 
@@ -1781,11 +1797,17 @@ mod tests {
         let mut bad = program(1);
         aligned(&mut bad);
         bad.classes[0].direct_methods[0].parameter_annotations[1] = vec![Annotation {
-            visibility: 1,
-            ty: TypeId(99),
+            visibility: 3,
+            ty: TypeId(0),
             elements: Box::new([]),
         }]
         .into_boxed_slice();
+        assert_eq!(
+            bad.validate().unwrap_err(),
+            "annotation visibility 3 invalid, expected 0 build, 1 runtime, or 2 system"
+        );
+        bad.classes[0].direct_methods[0].parameter_annotations[1][0].visibility = 1;
+        bad.classes[0].direct_methods[0].parameter_annotations[1][0].ty = TypeId(99);
         assert_eq!(bad.validate().unwrap_err(), "annotation type 99 out of range");
     }
 
@@ -1873,7 +1895,7 @@ mod tests {
     fn validate_one(insn: Insn, registers: u16) -> Result<(), String> {
         let mut program = program(1);
         program.fields = vec![FieldRef { class: TypeId(0), ty: TypeId(0), name: StringId(1) }].into_boxed_slice();
-        let code = program.classes[0].direct_methods[0].code.as_mut().unwrap();
+        let code = Arc::make_mut(program.classes[0].direct_methods[0].code.as_mut().unwrap());
         code.registers = registers;
         code.insns = vec![
             insn,
