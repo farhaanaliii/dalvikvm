@@ -311,6 +311,8 @@ impl Lower<'_> {
         Ok(reg)
     }
 
+    #[cold]
+    #[cfg_attr(target_os = "linux", unsafe(link_section = "dalvikvm_cold"))]
     fn reg_list(&mut self, operands: &[String]) -> Result<(u32, bool), String> {
         let joined = operands.join(" ");
         let inner = joined
@@ -443,6 +445,8 @@ impl Lower<'_> {
         Ok(index)
     }
 
+    #[cold]
+    #[cfg_attr(target_os = "linux", unsafe(link_section = "dalvikvm_cold"))]
     fn insn(&mut self, mnemonic: &str, ops: &[String]) -> Result<Insn, String> {
         let bad = |want: &str| format!("{mnemonic} expects {want}, got {ops:?}");
         // One central operand-count table for the fixed-shape
