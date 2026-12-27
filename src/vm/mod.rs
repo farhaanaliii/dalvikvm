@@ -4838,22 +4838,6 @@ crate::interp::invoke_instance_method(self, a, METHOD_COMPARE_TO, &[b]).map(|v| 
         self.zip_dirs.len()
     }
 
-    pub fn zip_entry_meta(&mut self, path: &str, name: &str) -> Option<(bool, u64, i64)> {
-        let dir = self.get_zip_dir(path)?;
-        let meta = dir.entries.get(name)?;
-        Some((name.ends_with('/'), meta.size, meta.mod_time_ms))
-    }
-
-    pub fn zip_names(&mut self, path: &str) -> Option<Vec<String>> {
-        let dir = self.get_zip_dir(path)?;
-        Some(dir.order.clone())
-    }
-
-    pub fn zip_len(&mut self, path: &str) -> Option<usize> {
-        let dir = self.get_zip_dir(path)?;
-        Some(dir.order.len())
-    }
-
     // Streaming entry read through the central reader: bounded
     // buffer, actual-bytes budget, no materialised-size refusal.
     pub fn open_zip_entry_stream(&mut self, path: &str, name: &str) -> std::io::Result<Option<ZipEntryReader>> {

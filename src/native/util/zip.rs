@@ -197,15 +197,27 @@ fn zip_finish(ctx: &mut NativeCall, stream_id: u32) -> Result<(), String> {
     Ok(())
 }
 
-fn zip_entry_object(ctx: &mut NativeCall, name: &str, size: u64, method: i32, time: i64, crc: u64) -> u32 {
-    let name_id = ctx.vm.heap.alloc_string(name);
+// One ZipEntry object shape for every listing path. Optional
+// groups stay absent exactly where the caller never set them:
+// size/time, method/crc/compressed size, and archive path.
+fn zip_entry_object(ctx: &mut NativeCall, name_id: u32, is_dir: bool, size_time: Option<(u64, i64)>, meta: Option<(i32, u64, Option<u64>)>, path_id: Option<u32>) -> u32 {
     let mut fields = crate::hash::InternalMap::default();
     fields.insert(crate::vm::FIELD_NAME.to_string(), name_id);
-    fields.insert("is_dir".to_string(), if name.ends_with('/') { 1 } else { 0 });
-    insert_entry_long(&mut fields, "size_low", "size_high", size);
-    fields.insert(crate::vm::FIELD_METHOD.to_string(), method as u32);
-    insert_entry_long(&mut fields, "crc_low", "crc_high", crc);
-    insert_entry_time(&mut fields, time);
+    fields.insert("is_dir".to_string(), if is_dir { 1 } else { 0 });
+    if let Some((size, time)) = size_time {
+        insert_entry_long(&mut fields, "size_low", "size_high", size);
+        insert_entry_time(&mut fields, time);
+    }
+    if let Some((method, crc, compressed)) = meta {
+        fields.insert(crate::vm::FIELD_METHOD.to_string(), method as u32);
+        insert_entry_long(&mut fields, "crc_low", "crc_high", crc);
+        if let Some(compressed) = compressed {
+            insert_entry_long(&mut fields, "csize_low", "csize_high", compressed);
+        }
+    }
+    if let Some(path_id) = path_id {
+        fields.insert(crate::vm::FIELD_PATH.to_string(), path_id);
+    }
     ctx.vm.heap.alloc(DalvikObject::Instance {
         class_name: crate::vm::intern_class_name("Ljava/util/zip/ZipEntry;"),
         fields: fields.into(),
@@ -483,13 +495,9 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             };
             let entry = {
                 let mut state = state.lock().unwrap();
-                if let Some(current) = state.current.as_mut() {
-                    let remaining = current.remaining();
-                    if let Err(e) = current.skip(remaining) {
-                        return Some(Err(format!("java.util.zip.ZipException: {}", e)));
-                    }
+                if let Err(e) = state.skip_current() {
+                    return Some(Err(format!("java.util.zip.ZipException: {}", e)));
                 }
-                state.current = None;
                 let Some(name) = state.dir.order().get(state.index).cloned() else {
                     return Some(Ok(Some(0)));
                 };
@@ -503,7 +511,8 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 (name, meta)
             };
             let (name, meta) = entry;
-            let id = zip_entry_object(ctx, &name, meta.size(), meta.method() as i32, meta.mod_time_ms(), meta.crc() as u64);
+            let name_id = ctx.vm.heap.alloc_string(&name);
+            let id = zip_entry_object(ctx, name_id, name.ends_with('/'), Some((meta.size(), meta.mod_time_ms())), Some((meta.method() as i32, meta.crc() as u64, None)), None);
             Some(Ok(Some(id as u64)))
         }
 
@@ -511,14 +520,9 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             let state_id = field_u32(ctx.vm, ctx.this(), "zipInput");
             if let Some(DalvikObject::Native(NativeResource::ZipInput(state))) = ctx.vm.heap.get(state_id) {
                 let state = state.clone();
-                let mut state = state.lock().unwrap();
-                if let Some(current) = state.current.as_mut() {
-                    let remaining = current.remaining();
-                    if let Err(e) = current.skip(remaining) {
-                        return Some(Err(format!("java.util.zip.ZipException: {}", e)));
-                    }
+                if let Err(e) = state.lock().unwrap().skip_current() {
+                    return Some(Err(format!("java.util.zip.ZipException: {}", e)));
                 }
-                state.current = None;
             }
             Some(Ok(None))
         }
@@ -643,27 +647,12 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             }
 
             if let Some((is_dir, size, mod_time_ms)) = found {
-                let mut f = crate::hash::InternalMap::default();
-                f.insert(crate::vm::FIELD_NAME.to_string(), name_id);
-                f.insert("is_dir".to_string(), if is_dir { 1 } else { 0 });
-                insert_entry_long(&mut f, "size_low", "size_high", size);
-                insert_entry_time(&mut f, mod_time_ms);
-                if let Some((time, method, crc, compressed)) = archive_meta {
-                    insert_entry_time(&mut f, time);
-                    f.insert(crate::vm::FIELD_METHOD.to_string(), method as u32);
-                    insert_entry_long(&mut f, "crc_low", "crc_high", crc);
-                    insert_entry_long(&mut f, "csize_low", "csize_high", compressed);
-                }
-
-                if let Some(path_id) = get_file_path_id(ctx.vm, this_id) {
-                    f.insert(crate::vm::FIELD_PATH.to_string(), path_id);
-                }
-
-                let entry_id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                    class_name: crate::vm::intern_class_name("Ljava/util/zip/ZipEntry;"),
-                    fields: f.into(),
-                });
-
+                let (time, meta) = match archive_meta {
+                    Some((time, method, crc, compressed)) => (time, Some((method, crc, Some(compressed)))),
+                    None => (mod_time_ms, None),
+                };
+                let path_id = get_file_path_id(ctx.vm, this_id);
+                let entry_id = zip_entry_object(ctx, name_id, is_dir, Some((size, time)), meta, path_id);
                 return Some(Ok(Some(entry_id as u64)));
             }
 
@@ -742,31 +731,17 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             let path_str = get_file_path(ctx.vm, this_id).unwrap_or_default();
             let mut entry_ids = Vec::new();
 
-            if let Some(names) = ctx.vm.zip_names(&path_str) {
-                if names.len() > MAX_ZIP_ENTRIES {
+            if let Some(dir) = ctx.vm.get_zip_dir(&path_str) {
+                if dir.order.len() > MAX_ZIP_ENTRIES {
                     return Some(Err("java.util.zip.ZipException: too many entries".to_string()));
                 }
 
-                entry_ids.reserve(names.len());
+                entry_ids.reserve(dir.order.len());
                 let path_id = get_file_path_id(ctx.vm, this_id).unwrap_or(0);
-                for name in &names {
-                    let is_dir = name.ends_with('/');
+                for name in &dir.order {
                     let name_id = ctx.vm.heap.alloc_string(name);
-                    let mut f = crate::hash::InternalMap::default();
-                    f.insert(crate::vm::FIELD_NAME.to_string(), name_id);
-                    f.insert("is_dir".to_string(), if is_dir { 1 } else { 0 });
-                    f.insert(crate::vm::FIELD_PATH.to_string(), path_id);
-                    if let Some((_, size, mod_time_ms)) = ctx.vm.zip_entry_meta(&path_str, name) {
-                        insert_entry_long(&mut f, "size_low", "size_high", size);
-                        insert_entry_time(&mut f, mod_time_ms);
-                    }
-
-                    let entry_id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                        class_name: crate::vm::intern_class_name("Ljava/util/zip/ZipEntry;"),
-                        fields: f.into(),
-                    });
-
-                    entry_ids.push(entry_id);
+                    let size_time = dir.entries.get(name).map(|meta| (meta.size, meta.mod_time_ms));
+                    entry_ids.push(zip_entry_object(ctx, name_id, name.ends_with('/'), size_time, None, Some(path_id)));
                 }
             } else if let Some(archive) = ctx.vm.open_zip_archive(&path_str) {
                 let len = archive.len();
@@ -784,17 +759,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                     };
                     let is_dir = name.ends_with('/');
                     let name_id = ctx.vm.heap.alloc_string(&name);
-                    let mut f = crate::hash::InternalMap::default();
-                    f.insert(crate::vm::FIELD_NAME.to_string(), name_id);
-                    f.insert("is_dir".to_string(), if is_dir { 1 } else { 0 });
-                    f.insert(crate::vm::FIELD_PATH.to_string(), path_id);
-
-                    let entry_id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                        class_name: crate::vm::intern_class_name("Ljava/util/zip/ZipEntry;"),
-                        fields: f.into(),
-                    });
-
-                    entry_ids.push(entry_id);
+                    entry_ids.push(zip_entry_object(ctx, name_id, is_dir, None, None, Some(path_id)));
                 }
             }
 
@@ -822,8 +787,8 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             }
 
             let path_str = get_file_path(ctx.vm, this_id).unwrap_or_default();
-            if let Some(len) = ctx.vm.zip_len(&path_str) {
-                return Some(Ok(Some(len as u64)));
+            if let Some(dir) = ctx.vm.get_zip_dir(&path_str) {
+                return Some(Ok(Some(dir.order.len() as u64)));
             }
 
             if let Some(archive) = ctx.vm.open_zip_archive(&path_str) {

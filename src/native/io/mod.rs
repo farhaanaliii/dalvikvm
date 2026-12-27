@@ -258,7 +258,7 @@ pub(crate) fn read_zip_stream_chunk(vm: &Vm, id: u32, out: &mut [u8]) -> Option<
     Some(result.map_err(|e| format!("java.util.zip.ZipException: {}", e)))
 }
 
-pub(crate) fn zip_stream_remaining(vm: &Vm, id: u32) -> Option<u64> {
+fn zip_stream_remaining(vm: &Vm, id: u32) -> Option<u64> {
     Some(zip_stream_in_chain(vm, id)?.remaining())
 }
 

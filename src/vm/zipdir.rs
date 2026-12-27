@@ -278,6 +278,26 @@ impl Drop for ZipEntryReader {
     }
 }
 
+// One range read from either backing: slice bytes truncate at the
+// archive end for the header probe, exact reads error past it.
+fn read_range(file: &std::fs::File, bytes: &Option<Arc<Vec<u8>>>, offset: u64, len: usize, exact: bool, out: &mut Vec<u8>) -> std::io::Result<()> {
+    match bytes {
+        Some(bytes) => {
+            let start = offset as usize;
+            let end = (start + len).min(bytes.len());
+            if exact && end - start < len {
+                return Err(zip_error("zip local name past archive".to_string()));
+            }
+            out.extend_from_slice(&bytes[start..end]);
+        }
+        None => {
+            out.resize(len, 0);
+            file.read_exact_at(out, offset)?;
+        }
+    }
+    Ok(())
+}
+
 impl ZipEntryReader {
     pub fn open(
         path: &str,
@@ -337,17 +357,7 @@ impl ZipEntryReader {
             head_len
         };
         let mut head = take_buffer();
-        match &bytes {
-            Some(bytes) => {
-                let start = meta.local_offset as usize;
-                let end = (start + read_len).min(bytes.len());
-                head.extend_from_slice(&bytes[start..end]);
-            }
-            None => {
-                head.resize(read_len, 0);
-                file.read_exact_at(&mut head, meta.local_offset)?;
-            }
-        }
+        read_range(&file, &bytes, meta.local_offset, read_len, false, &mut head)?;
         let header: [u8; 30] = head[..30].try_into().unwrap();
         if header[0..4] != [0x50, 0x4b, 0x03, 0x04] {
             return Err(zip_error("bad zip local header".to_string()));
@@ -363,19 +373,7 @@ impl ZipEntryReader {
         let local_name: &[u8] = if 30 + name_len <= head.len() {
             &head[30..30 + name_len]
         } else {
-            match &bytes {
-                Some(bytes) => {
-                    let start = meta.local_offset as usize + 30;
-                    let Some(slice) = bytes.get(start..start + name_len) else {
-                        return Err(zip_error("zip local name past archive".to_string()));
-                    };
-                    long_name.extend_from_slice(slice);
-                }
-                None => {
-                    long_name.resize(name_len, 0);
-                    file.read_exact_at(&mut long_name, meta.local_offset + 30)?;
-                }
-            }
+            read_range(&file, &bytes, meta.local_offset + 30, name_len, true, &mut long_name)?;
             &long_name
         };
         if method != meta.method
@@ -617,10 +615,7 @@ impl ZipEntryReader {
     pub fn read_to_end_capped(&mut self) -> std::io::Result<Vec<u8>> {
         let mut out = Vec::new();
         if self.buf_pos < self.buf_len {
-            self.budget
-                .lock()
-                .unwrap()
-                .charge((self.buf_len - self.buf_pos) as u64)?;
+            self.budget.lock().unwrap().charge((self.buf_len - self.buf_pos) as u64)?;
             out.extend_from_slice(&self.buffer[self.buf_pos..self.buf_len]);
             self.buf_pos = self.buf_len;
         }
@@ -655,6 +650,19 @@ pub struct ZipInputState {
     pub index: usize,
     pub current: Option<ZipEntryReader>,
     pub budget: SharedZipBudget,
+}
+
+impl ZipInputState {
+    // Skip the unread remainder so CRC and budget settle exactly
+    // as if the caller had read it, then clear the entry.
+    pub fn skip_current(&mut self) -> std::io::Result<()> {
+        if let Some(current) = self.current.as_mut() {
+            let remaining = current.remaining();
+            current.skip(remaining)?;
+        }
+        self.current = None;
+        Ok(())
+    }
 }
 
 impl std::fmt::Debug for ZipInputState {
@@ -719,8 +727,7 @@ pub fn parse_zip_dir_file(file: &mut std::fs::File) -> Option<ZipDir> {
     let tail_len = len.min(65557);
     let tail_start = len - tail_len;
     let mut tail = vec![0u8; tail_len as usize];
-    file.seek(SeekFrom::Start(tail_start)).ok()?;
-    file.read_exact(&mut tail).ok()?;
+    file.read_exact_at(&mut tail, tail_start).ok()?;
 
     let mut eocd = None;
     let mut i = tail.len() - 22;
@@ -747,15 +754,13 @@ pub fn parse_zip_dir_file(file: &mut std::fs::File) -> Option<ZipDir> {
             return None;
         }
         let mut locator = [0u8; 20];
-        file.seek(SeekFrom::Start(eocd - 20)).ok()?;
-        file.read_exact(&mut locator).ok()?;
+        file.read_exact_at(&mut locator, eocd - 20).ok()?;
         if locator[0..4] != [0x50, 0x4b, 0x06, 0x07] {
             return None;
         }
         let z64_offset = rd64(&locator, 8)?;
         let mut record = [0u8; 56];
-        file.seek(SeekFrom::Start(z64_offset)).ok()?;
-        file.read_exact(&mut record).ok()?;
+        file.read_exact_at(&mut record, z64_offset).ok()?;
         if record[0..4] != [0x50, 0x4b, 0x06, 0x06] {
             return None;
         }
