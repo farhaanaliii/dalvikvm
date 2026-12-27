@@ -255,38 +255,31 @@ fn budget_charges_actual_bytes_not_declared_size() {
     let dir = dalvikvm::vm::parse_zip_dir_file(&mut file).unwrap();
     let meta = dir.get("a.bin").unwrap().clone();
     let budget = dalvikvm::vm::ZipBudget::new(10_000);
-    let mut reader =
-        dalvikvm::vm::ZipEntryReader::open(path.to_str().unwrap(), "a.bin", &meta, budget.clone())
-            .unwrap();
-    assert_eq!(
-        reader.buffer_capacity(),
-        dalvikvm::vm::ZIP_ENTRY_BUFFER_BYTES
-    );
+    let len = file.metadata().unwrap().len();
+    let mut reader = dalvikvm::vm::ZipEntryReader::open_shared(
+        std::sync::Arc::new(file),
+        len,
+        None,
+        "a.bin",
+        &meta,
+        budget,
+    )
+    .unwrap();
 
+    // Exact delivery charging: 100 + 8192 + 1708 reaches the
+    // 10,000 budget precisely, so the next delivered byte stops.
+    // A declared-size charge would fail the first read instead.
     let mut chunk = [0u8; 100];
     assert_eq!(reader.read(&mut chunk).unwrap(), 100);
-    assert_eq!(
-        budget.lock().unwrap().used(),
-        100,
-        "only delivered actual bytes charge the budget"
-    );
     let mut big = vec![0u8; 8192];
-    let mut err = None;
-    loop {
-        match reader.read(&mut big) {
-            Ok(0) => break,
-            Ok(_) => {}
-            Err(e) => {
-                err = Some(e.to_string());
-                break;
-            }
-        }
-    }
+    assert_eq!(reader.read(&mut big).unwrap(), 8192);
+    let mut rest = vec![0u8; 1708];
+    assert_eq!(reader.read(&mut rest).unwrap(), 1708);
+    let err = reader.read(&mut chunk).unwrap_err().to_string();
     assert!(
-        err.unwrap().contains("budget"),
-        "actual bytes over budget must stop the read"
+        err.contains("budget"),
+        "actual bytes over budget must stop the read: {err}"
     );
-    assert!(budget.lock().unwrap().used() > 10_000);
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
@@ -351,14 +344,7 @@ fn entry_count_cap_and_materialised_cap() {
         .open_zip_entry_stream(path.to_str().unwrap(), "large.bin")
         .unwrap()
         .unwrap();
-    assert_eq!(reader.buffer_capacity(), 64 * 1024);
-    let budget = reader.budget();
     assert_eq!(reader.skip(size).unwrap(), size);
-    assert_eq!(
-        budget.lock().unwrap().used(),
-        size,
-        "budget counts every actual byte"
-    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 

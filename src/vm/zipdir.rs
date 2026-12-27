@@ -42,9 +42,6 @@ impl ZipEntryMeta {
     pub fn crc(&self) -> u32 {
         self.crc
     }
-    pub fn local_offset(&self) -> u64 {
-        self.local_offset
-    }
     pub fn mod_time_ms(&self) -> i64 {
         self.mod_time_ms
     }
@@ -53,9 +50,6 @@ impl ZipEntryMeta {
 impl ZipDir {
     pub fn order(&self) -> &[String] {
         &self.order
-    }
-    pub fn entries(&self) -> &InternalMap<String, ZipEntryMeta> {
-        &self.entries
     }
     pub fn get(&self, name: &str) -> Option<&ZipEntryMeta> {
         self.entries.get(name)
@@ -78,12 +72,6 @@ impl ZipBudget {
     }
     pub fn streaming() -> SharedZipBudget {
         Self::new(MAX_ZIP_STREAM_EXPANDED_BYTES)
-    }
-    pub fn used(&self) -> u64 {
-        self.used
-    }
-    pub fn limit(&self) -> u64 {
-        self.limit
     }
     fn charge(&mut self, actual: u64) -> std::io::Result<()> {
         self.used = self.used.saturating_add(actual);
@@ -299,25 +287,6 @@ fn read_range(file: &std::fs::File, bytes: &Option<Arc<Vec<u8>>>, offset: u64, l
 }
 
 impl ZipEntryReader {
-    pub fn open(
-        path: &str,
-        name: &str,
-        meta: &ZipEntryMeta,
-        budget: SharedZipBudget,
-    ) -> std::io::Result<Self> {
-        Self::open_file(std::fs::File::open(path)?, name, meta, budget)
-    }
-
-    pub fn open_file(
-        file: std::fs::File,
-        name: &str,
-        meta: &ZipEntryMeta,
-        budget: SharedZipBudget,
-    ) -> std::io::Result<Self> {
-        let len = file.metadata()?.len();
-        Self::open_shared(Arc::new(file), len, None, name, meta, budget)
-    }
-
     pub fn open_shared(
         file: Arc<std::fs::File>,
         file_len: u64,
@@ -453,17 +422,8 @@ impl ZipEntryReader {
     pub fn size(&self) -> u64 {
         self.size
     }
-    pub fn actual(&self) -> u64 {
-        self.actual
-    }
     pub fn remaining(&self) -> u64 {
         self.size.saturating_sub(self.actual) + (self.buf_len - self.buf_pos) as u64
-    }
-    pub fn buffer_capacity(&self) -> usize {
-        self.size.min(ZIP_ENTRY_BUFFER_BYTES as u64).max(1) as usize
-    }
-    pub fn budget(&self) -> SharedZipBudget {
-        self.budget.clone()
     }
 
     // Decoder state and the entry buffer are the large allocations
@@ -511,7 +471,7 @@ impl ZipEntryReader {
     fn fill(&mut self) -> std::io::Result<()> {
         if self.buffer.is_empty() {
             self.buffer = take_buffer();
-            self.buffer.resize(self.buffer_capacity(), 0);
+            self.buffer.resize(self.size.min(ZIP_ENTRY_BUFFER_BYTES as u64).max(1) as usize, 0);
         }
         // One byte past the declared size is enough to prove the
         // decoder overproduces; never decode unbounded output.
