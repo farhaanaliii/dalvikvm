@@ -1,87 +1,214 @@
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Token {
-    pub text: String,
+//! Smali lexer: one token authority. Every token carries its
+//! classification and source span; literal grammar (numbers,
+//! string escapes, char literals) lives here, the parser owns
+//! grammar, lowering owns IR. Strict by name: malformed numbers,
+//! unterminated or badly escaped string/char literals, and raw
+//! control characters fail at the exact span, never mislex.
+
+/// Source span: 1-based line and character columns, end column
+/// exclusive, plus byte offsets into the source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Span {
     pub line: u32,
     pub col: u32,
+    pub end_col: u32,
+    pub start: usize,
+    pub end: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenKind {
+    Directive,
+    Label,
+    Register,
+    String,
+    Char,
+    Integer,
+    Float,
+    Descriptor,
+    Reference,
+    Word,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Token {
+    pub kind: TokenKind,
+    pub text: String,
+    pub span: Span,
+}
+
+impl Token {
+    /// Token rebuilt by the parser from split parts; classification
+    /// still comes from the one central table.
+    pub fn synthetic(text: String, line: u32) -> Token {
+        let kind = classify(&text);
+        Token { kind, text, span: Span { line, col: 0, end_col: 0, start: 0, end: 0 } }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LexError {
-    pub line: u32,
-    pub col: u32,
+    pub span: Span,
     pub message: String,
 }
 
-pub fn lex(source: &str) -> Result<Vec<Vec<Token>>, LexError> {
-    let mut lines = Vec::new();
+/// Number grammar, the only definition: optional sign, hex or
+/// decimal integer with optional t/s/c/L/l suffix, decimal float
+/// with optional f/F suffix, Infinity and NaN. Returns the kind
+/// for a well-formed number, None for a non-number, and Err for a
+/// numeric-looking token that breaks the grammar.
+pub(super) fn number_kind(text: &str) -> Result<Option<TokenKind>, ()> {
+    let core = text.strip_prefix(['-', '+']).unwrap_or(text);
+    if matches!(core, "Infinity" | "NaN" | "Infinityf" | "InfinityF" | "NaNf" | "NaNF") { return Ok(Some(TokenKind::Float)); }
+    let digit_start = core.as_bytes().first().is_some_and(u8::is_ascii_digit)
+        || (core.starts_with('.') && core.as_bytes().get(1).is_some_and(u8::is_ascii_digit));
+    if !digit_start { return Ok(None); }
+    let (body, suffix) = match core.chars().last() {
+        Some(last @ ('t' | 's' | 'c' | 'L' | 'l' | 'f' | 'F')) if !core.starts_with("0x") || !matches!(last, 'f' | 'F') => (&core[..core.len() - 1], Some(last)),
+        _ => (core, None),
+    };
+    if let Some(hex) = body.strip_prefix("0x") {
+        let ok = !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit());
+        return if ok && !matches!(suffix, Some('f' | 'F')) { Ok(Some(TokenKind::Integer)) } else { Err(()) };
+    }
+    let (mantissa, exponent) = match body.find(['e', 'E']) {
+        Some(at) => (&body[..at], Some(&body[at + 1..])),
+        None => (body, None),
+    };
+    let exponent_ok = exponent.is_none_or(|exp| {
+        let digits = exp.strip_prefix(['-', '+']).unwrap_or(exp);
+        !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+    });
+    let (whole, fraction) = match mantissa.split_once('.') {
+        Some((whole, fraction)) => (whole, Some(fraction)),
+        None => (mantissa, None),
+    };
+    let digits = |part: &str| part.bytes().all(|b| b.is_ascii_digit());
+    let mantissa_ok = digits(whole) && fraction.is_none_or(digits)
+        && !(whole.is_empty() && fraction.is_none_or(str::is_empty));
+    if !mantissa_ok || !exponent_ok { return Err(()); }
+    let float_shape = fraction.is_some() || exponent.is_some();
+    match suffix {
+        Some('f' | 'F') => Ok(Some(TokenKind::Float)),
+        Some(_) if float_shape => Err(()),
+        _ if float_shape => Ok(Some(TokenKind::Float)),
+        _ => Ok(Some(TokenKind::Integer)),
+    }
+}
 
-    for (index, raw) in source.lines().enumerate() {
-        let line_no = index as u32 + 1;
-        let mut tokens = Vec::new();
-        let mut chars = raw.char_indices().peekable();
+/// One classification table for every token shape the parser and
+/// lowering consume. Shape only: the parser still validates
+/// descriptors, references, and registers strictly by context.
+pub fn classify(text: &str) -> TokenKind {
+    if text.len() >= 2 && text.starts_with('"') && text.ends_with('"') { return TokenKind::String; }
+    if text.len() >= 2 && text.starts_with('\'') && text.ends_with('\'') { return TokenKind::Char; }
+    if let Ok(Some(kind)) = number_kind(text) { return kind; }
+    if text.starts_with('.') && text.as_bytes().get(1).is_some_and(u8::is_ascii_alphabetic) { return TokenKind::Directive; }
+    if text.len() > 1 && text.starts_with(':') && !text.contains([';', '/', '(', ')']) { return TokenKind::Label; }
+    if text.len() > 1 && matches!(text.as_bytes()[0], b'v' | b'p') && text[1..].bytes().all(|b| b.is_ascii_digit()) { return TokenKind::Register; }
+    if text.contains(";->") { return TokenKind::Reference; }
+    if (text.starts_with('L') && text.ends_with(';')) || text.starts_with('[') { return TokenKind::Descriptor; }
+    TokenKind::Word
+}
 
-        while let Some((col, ch)) = chars.next() {
-            if ch.is_whitespace() || ch == ',' {
-                continue;
-            }
+struct Scanner<'a> {
+    chars: std::iter::Peekable<std::str::CharIndices<'a>>,
+    source: &'a str,
+    line: u32,
+    col: u32,
+}
 
-            if ch == '#' {
-                break;
-            }
-
-            if ch == '"' {
-                let mut text = String::from("\"");
-                let mut closed = false;
-
-                while let Some((_, inner)) = chars.next() {
-                    text.push(inner);
-                    if inner == '\\' {
-                        if let Some((_, escaped)) = chars.next() {
-                            text.push(escaped);
-                        }
-                    } else if inner == '"' {
-                        closed = true;
-                        break;
-                    }
-                }
-
-                if !closed {
-                    return Err(LexError {
-                        line: line_no,
-                        col: col as u32 + 1,
-                        message: "unterminated string".into(),
-                    });
-                }
-
-                tokens.push(Token {
-                    text,
-                    line: line_no,
-                    col: col as u32 + 1,
-                });
-                continue;
-            }
-
-            let mut text = String::from(ch);
-            while let Some(&(_, next)) = chars.peek() {
-                if next.is_whitespace() || next == ',' || next == '#' {
-                    break;
-                }
-                text.push(next);
-                chars.next();
-            }
-
-            tokens.push(Token {
-                text,
-                line: line_no,
-                col: col as u32 + 1,
-            });
-        }
-
-        if !tokens.is_empty() {
-            lines.push(tokens);
-        }
+impl Scanner<'_> {
+    fn bump(&mut self) -> Option<(usize, char)> {
+        let (at, ch) = self.chars.next()?;
+        if ch == '\n' || ch == '\r' { self.line += 1; self.col = 1; } else { self.col += 1; }
+        Some((at, ch))
     }
 
+    fn span(&self, line: u32, col: u32, start: usize, end: usize) -> Span {
+        Span { line, col, end_col: self.col, start, end }
+    }
+
+    fn error(&self, line: u32, col: u32, start: usize, end: usize, message: String) -> LexError {
+        LexError { span: self.span(line, col, start, end), message }
+    }
+}
+
+pub fn lex(source: &str) -> Result<Vec<Vec<Token>>, LexError> {
+    let mut scanner = Scanner { chars: source.char_indices().peekable(), source, line: 1, col: 1 };
+    if source.starts_with('\u{feff}') { scanner.bump(); }
+    let mut lines = Vec::new();
+    let mut tokens = Vec::new();
+    while let Some(&(at, ch)) = scanner.chars.peek() {
+        let (line, col) = (scanner.line, scanner.col);
+        match ch {
+            '\n' | '\r' => {
+                scanner.bump();
+                if ch == '\r' && scanner.chars.peek().is_some_and(|&(_, next)| next == '\n') { scanner.chars.next(); }
+                if !tokens.is_empty() { lines.push(std::mem::take(&mut tokens)); }
+            }
+            ' ' | '\t' | '\x0c' | ',' => { scanner.bump(); }
+            '#' => {
+                while let Some(&(_, next)) = scanner.chars.peek() {
+                    if next == '\n' || next == '\r' { break; }
+                    if next.is_control() && next != '\t' {
+                        return Err(scanner.error(line, col, at, at + next.len_utf8(), format!("control character U+{:04X} in smali source", next as u32)));
+                    }
+                    scanner.bump();
+                }
+            }
+            '"' | '\'' => {
+                let quote = ch;
+                scanner.bump();
+                let mut closed = false;
+                while let Some(&(_, inner)) = scanner.chars.peek() {
+                    if inner == '\n' || inner == '\r' { break; }
+                    scanner.bump();
+                    if inner == '\\' {
+                        match scanner.chars.peek() {
+                            Some(&(_, escaped)) if escaped != '\n' && escaped != '\r' => { scanner.bump(); }
+                            _ => break,
+                        }
+                    } else if inner == quote {
+                        closed = true;
+                        break;
+                    } else if inner.is_control() && inner != '\t' {
+                        return Err(scanner.error(line, col, at, at + inner.len_utf8(), format!("control character U+{:04X} in smali source", inner as u32)));
+                    }
+                }
+                let end = scanner.chars.peek().map_or(source.len(), |&(next, _)| next);
+                let text = &source[at..end];
+                if !closed {
+                    let what = if quote == '"' { "string" } else { "char literal" };
+                    return Err(scanner.error(line, col, at, end, format!("unterminated {what}")));
+                }
+                let valid = if quote == '"' { unescape(text).map(|_| ()).map_err(|e| format!("malformed string escape in {text}: {e}")) } else { char_literal(text).map(|_| ()) };
+                if let Err(message) = valid {
+                    return Err(scanner.error(line, col, at, end, message));
+                }
+                tokens.push(Token { kind: classify(text), text: text.to_string(), span: scanner.span(line, col, at, end) });
+            }
+            _ if ch.is_control() => {
+                return Err(scanner.error(line, col, at, at + ch.len_utf8(), format!("control character U+{:04X} in smali source", ch as u32)));
+            }
+            _ => {
+                while let Some(&(_, next)) = scanner.chars.peek() {
+                    if matches!(next, ' ' | '\t' | '\x0c' | ',' | '#' | '\n' | '\r') { break; }
+                    if next.is_control() {
+                        return Err(scanner.error(line, col, at, at + next.len_utf8(), format!("control character U+{:04X} in smali source", next as u32)));
+                    }
+                    scanner.bump();
+                }
+                let end = scanner.chars.peek().map_or(source.len(), |&(next, _)| next);
+                let text = &source[at..end];
+                if number_kind(text).is_err() {
+                    return Err(scanner.error(line, col, at, end, format!("malformed number '{text}'")));
+                }
+                tokens.push(Token { kind: classify(text), text: text.to_string(), span: scanner.span(line, col, at, end) });
+            }
+        }
+    }
+    if !tokens.is_empty() { lines.push(tokens); }
     Ok(lines)
 }
 
@@ -178,11 +305,72 @@ mod tests {
     fn comments_commas_and_strings() {
         let lines = lex("const-string v0, \"a # b\" # note\nreturn-void\n").unwrap();
         assert_eq!(lines[0][2].text, "\"a # b\"");
-        assert_eq!(lines[1][0].line, 2);
+        assert_eq!(lines[0][2].kind, TokenKind::String);
+        assert_eq!(lines[1][0].span.line, 2);
     }
 
     #[test]
-    fn unterminated_string_is_error() {
-        assert_eq!(lex("const-string v0, \"x").unwrap_err().line, 1);
+    fn classification_is_central() {
+        for (text, kind) in [
+            (".class", TokenKind::Directive), (":cond_0", TokenKind::Label), ("v12", TokenKind::Register),
+            ("p0", TokenKind::Register), ("\"hi\"", TokenKind::String), ("'a'", TokenKind::Char),
+            ("0x7f", TokenKind::Integer), ("-42L", TokenKind::Integer), ("97c", TokenKind::Integer),
+            ("1.5f", TokenKind::Float), ("1e3", TokenKind::Float), (".5", TokenKind::Float),
+            ("-Infinity", TokenKind::Float), ("NaN", TokenKind::Float),
+            ("Ljava/lang/String;", TokenKind::Descriptor), ("[I", TokenKind::Descriptor),
+            ("Lx;->m()V", TokenKind::Reference), ("const/4", TokenKind::Word), ("{v0", TokenKind::Word),
+            ("..", TokenKind::Word), ("->", TokenKind::Word), (":Ljava/lang/String;", TokenKind::Word),
+        ] {
+            assert_eq!(classify(text), kind, "{text}");
+        }
+    }
+
+    #[test]
+    fn spans_are_exact() {
+        let source = "\u{feff}.class public Lx;\r\n    const-string v0, \"é\"\rreturn-void";
+        let lines = lex(source).unwrap();
+        assert_eq!(lines[0][0].span, Span { line: 1, col: 2, end_col: 8, start: 3, end: 9 });
+        let string = &lines[1][2];
+        assert_eq!((string.span.line, string.span.col, string.span.end_col), (2, 22, 25));
+        assert_eq!(&source[string.span.start..string.span.end], "\"é\"");
+        assert_eq!(lines[2][0].span.line, 3);
+    }
+
+    #[test]
+    fn char_literals_lex_whole() {
+        let lines = lex("const/4 v0, ' ' # note\nconst/4 v1, ','\nconst/4 v2, '#'\nconst/4 v3, '\\''\n").unwrap();
+        let chars: Vec<&str> = lines.iter().map(|line| line[2].text.as_str()).collect();
+        assert_eq!(chars, ["' '", "','", "'#'", "'\\''"]);
+        assert!(lines.iter().all(|line| line[2].kind == TokenKind::Char));
+    }
+
+    #[test]
+    fn malformed_literals_fail_at_span() {
+        for (source, needle) in [
+            ("const-string v0, \"x", "unterminated string"),
+            ("const/4 v0, 'x", "unterminated char literal"),
+            ("const/4 v0, 'ab'", "bad char literal"),
+            ("const-string v0, \"\\q\"", "bad escape"),
+            ("const/4 v0, 0x", "malformed number '0x'"),
+            ("const/4 v0, 1.2.3", "malformed number '1.2.3'"),
+            ("const/4 v0, 12abc", "malformed number '12abc'"),
+            ("const/4 v0, 1e", "malformed number '1e'"),
+            ("const/4 v0, 0b10", "malformed number '0b10'"),
+            ("const/4 v0, 1_000", "malformed number '1_000'"),
+            (".class public Lx;\u{0}", "control character U+0000"),
+        ] {
+            let error = lex(source).unwrap_err();
+            assert!(error.message.contains(needle), "{source}: {}", error.message);
+            assert_eq!(error.span.line, 1, "{source}");
+            assert!(error.span.col > 1, "{source}");
+        }
+    }
+
+    #[test]
+    fn adjacency_keeps_both_tokens() {
+        let lines = lex(".local v0, \"name\":Ljava/lang/String;\n").unwrap();
+        let texts: Vec<&str> = lines[0].iter().map(|token| token.text.as_str()).collect();
+        assert_eq!(texts, [".local", "v0", "\"name\"", ":Ljava/lang/String;"]);
+        assert_eq!(lines[0][2].span.end, lines[0][3].span.start);
     }
 }

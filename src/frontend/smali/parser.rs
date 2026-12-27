@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use super::lexer::{Token, annotation_int, char_literal, lex, parse_double, parse_float, unescape};
+use super::lexer::{Token, TokenKind, annotation_int, char_literal, classify, lex, parse_double, parse_float, unescape};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Insn {
@@ -214,7 +214,7 @@ fn resolve_tries(method: &mut Method, pending: Vec<PendingHandler>) -> Result<()
 fn annotation_tokens(tokens: &[Token]) -> Vec<String> {
     let mut out = Vec::new();
     for token in tokens {
-        if token.text.starts_with('"') { out.push(token.text.clone()); continue; }
+        if token.kind == TokenKind::String { out.push(token.text.clone()); continue; }
         let mut current = String::new();
         for ch in token.text.chars() {
             if ch == '{' || ch == '}' {
@@ -304,7 +304,7 @@ fn annotation_start(head: &str, tokens: &[Token], line: u32, target: Option<Anno
 
 fn subannotation_child(parts: &[String], line: u32, pending: PendingDest) -> Result<AnnotationBuilder, ParseError> {
     if parts.iter().any(|part| part == "}") { return Err(err(line, "malformed .subannotation in annotation array, expected .end subannotation before }")); }
-    let tokens: Vec<Token> = parts.iter().map(|text| Token { text: text.clone(), line, col: 0 }).collect();
+    let tokens: Vec<Token> = parts.iter().map(|text| Token::synthetic(text.clone(), line)).collect();
     let mut child = annotation_start(".subannotation", &tokens, line, None)?;
     child.pending = Some(pending);
     Ok(child)
@@ -313,7 +313,7 @@ fn subannotation_child(parts: &[String], line: u32, pending: PendingDest) -> Res
 fn annotation_element(builder: &mut AnnotationBuilder, tokens: &[Token], line: u32) -> Result<Option<AnnotationBuilder>, ParseError> {
     let parts = annotation_tokens(tokens);
     if builder.array.is_some() && parts.first().is_some_and(|part| part == ".subannotation") {
-        let tokens: Vec<Token> = parts.iter().map(|text| Token { text: text.clone(), line, col: 0 }).collect();
+        let tokens: Vec<Token> = parts.iter().map(|text| Token::synthetic(text.clone(), line)).collect();
         let mut child = annotation_start(".subannotation", &tokens, line, None)?;
         child.pending = Some(PendingDest::Array);
         return Ok(Some(child));
@@ -516,8 +516,8 @@ fn check_reference(head: &str, text: &str, line: u32, enum_only: bool) -> Result
 
 fn check_operand_descriptors(mnemonic: &str, operands: &[String], line: u32) -> Result<(), ParseError> {
     for operand in operands {
-        if operand.starts_with('"') { check_string_token(operand, line)?; continue; }
-        if operand.contains("->") { check_reference(mnemonic, operand.split_once('@').map_or(operand, |(_, reference)| reference), line, false)?; }
+        if classify(operand) == TokenKind::String { check_string_token(operand, line)?; continue; }
+        if classify(operand) == TokenKind::Reference { check_reference(mnemonic, operand.split_once('@').map_or(operand, |(_, reference)| reference), line, false)?; }
         else if operand.starts_with('L') || operand.starts_with('[') { check_descriptor(mnemonic, operand, line, false)?; }
     }
     Ok(())
@@ -639,7 +639,7 @@ pub fn parse_all(source: &str) -> Result<Vec<Class>, ParseError> {
 }
 
 pub fn parse_all_charged(source: &str, charged: &mut u64, budget: u64) -> Result<Vec<Class>, ParseError> {
-    let lines = lex(source).map_err(|e| err(e.line, &e.message))?;
+    let lines = lex(source).map_err(|e| err(e.span.line, &format!("{} at column {}", e.message, e.span.col)))?;
     let mut classes: Vec<Class> = Vec::new();
     let mut seen: HashSet<&str> = HashSet::new();
     let mut class = Class::default();
@@ -654,7 +654,7 @@ pub fn parse_all_charged(source: &str, charged: &mut u64, budget: u64) -> Result
 
     for tokens in &lines {
         let head = tokens[0].text.as_str();
-        let line = tokens[0].line;
+        let line = tokens[0].span.line;
 
         if !annotations.is_empty() {
             if head == ".end" && tokens.get(1).is_some_and(|t| matches!(t.text.as_str(), "annotation" | "subannotation")) {
@@ -912,7 +912,7 @@ pub fn parse_all_charged(source: &str, charged: &mut u64, budget: u64) -> Result
     }
     if method.is_some() {
         return Err(err(
-            lines.last().map_or(1, |t| t[0].line),
+            lines.last().map_or(1, |t| t[0].span.line),
             "unterminated .method",
         ));
     }
