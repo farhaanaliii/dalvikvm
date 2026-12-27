@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use super::lexer::{annotation_int, char_literal, parse_double, parse_float, unescape};
+use super::lexer::{TokenKind, annotation_int, char_literal, classify, parse_double, parse_float, unescape};
 use super::parser::{
     ACCESS_FLAGS, annotation_value as parse_value, descriptor_end, Annotation as AstAnnotation, AnnotationValue as AstValue, Class as AstClass,
     Local as AstLocal, Method as AstMethod, Param as AstParam, Payload as AstPayload,
@@ -602,7 +602,7 @@ impl Lower<'_> {
             if ops.len() != 3 {
                 return Err(bad("destination, source, literal"));
             }
-            let literal = if ops[2].starts_with('\'') { i64::from(char_literal(&ops[2])?) } else { parse_int(&ops[2])? };
+            let literal = if classify(&ops[2]) == TokenKind::Char { i64::from(char_literal(&ops[2])?) } else { parse_int(&ops[2])? };
             let fits = if subop < 8 {
                 i16::try_from(literal).is_ok()
             } else {
@@ -823,7 +823,7 @@ impl Lower<'_> {
 }
 
 fn const_literal(text: &str, wide: bool, mnemonic: &str) -> Result<i64, String> {
-    if text.starts_with('\'') { return char_literal(text).map(i64::from); }
+    if classify(text) == TokenKind::Char { return char_literal(text).map(i64::from); }
     let unsigned = text.strip_prefix(['-', '+']).unwrap_or(text);
     if unsigned.starts_with("0x") { return parse_int(text); }
     if let Some(core) = text.strip_suffix(['f', 'F']) {

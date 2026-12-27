@@ -228,7 +228,7 @@ fn annotation_tokens(tokens: &[Token]) -> Vec<String> {
 }
 
 fn check_string_token(text: &str, line: u32) -> Result<(), ParseError> {
-    if !(text.starts_with('"') && text.ends_with('"') && text.len() >= 2) { return Err(err(line, &format!("malformed string {text}, expected a quoted string"))); }
+    if classify(text) != TokenKind::String { return Err(err(line, &format!("malformed string {text}, expected a quoted string"))); }
     unescape(text).map(|_| ()).map_err(|e| err(line, &format!("malformed string escape in {text}: {e}")))
 }
 
@@ -259,8 +259,8 @@ pub(super) fn annotation_value(parts: &[String], index: &mut usize, line: u32) -
         ".subannotation" => return Err(err(line, "malformed .subannotation in inline annotation array, expected it as a multiline array element")),
         _ => {}
     }
-    if text.starts_with('"') { check_string_token(&text, line)?; return Ok(AnnotationValue::String(text)); }
-    if text.starts_with('\'') { return char_literal(&text).map(AnnotationValue::Char).map_err(|message| err(line, &message)); }
+    if classify(&text) == TokenKind::String { check_string_token(&text, line)?; return Ok(AnnotationValue::String(text)); }
+    if classify(&text) == TokenKind::Char { return char_literal(&text).map(AnnotationValue::Char).map_err(|message| err(line, &message)); }
     if text.contains('@') {
         if !text.contains("->") { return Err(err(line, &format!("unknown annotation value '{text}'"))); }
         return Ok(AnnotationValue::MethodHandle(text));
@@ -584,7 +584,7 @@ fn parse_param(tokens: &[Token], line: u32, method: &Method) -> Result<Param, Pa
     let parts = texts(&tokens[1..]);
     let (register, name) = match parts.as_slice() {
         [register] => (register, None),
-        [register, name] if name.starts_with('"') && name.ends_with('"') && name.len() >= 2 => (register, Some(name.clone())),
+        [register, name] if classify(name) == TokenKind::String => (register, Some(name.clone())),
         _ => return Err(err(line, &format!("malformed .param, expected .param p<N> or .param p<N>, \"name\", got '{}'", parts.join(" ")))),
     };
     let number = register.strip_prefix('p').and_then(|rest| rest.parse::<u16>().ok());
@@ -616,10 +616,10 @@ fn parse_local(tokens: &[Token], line: u32, method: &Method) -> Result<Local, Pa
         [register, name, ty, signature] if ty.starts_with(':') => (register, Some(name.clone()), Some(ty[1..].to_string()), Some(signature.clone())),
         _ => return Err(err(line, &format!("malformed .local, expected .local v<N>, \"name\":<type>, got '{}'", parts.join(" ")))),
     };
-    if name.as_ref().is_some_and(|name| !(name.starts_with('"') && name.ends_with('"') && name.len() >= 2)) { return Err(err(line, &format!("malformed .local name '{}', expected a quoted string", name.unwrap()))); }
+    if name.as_ref().is_some_and(|name| classify(name) != TokenKind::String) { return Err(err(line, &format!("malformed .local name '{}', expected a quoted string", name.unwrap()))); }
     if let Some(name) = &name { check_string_token(name, line)?; }
     if let Some(ty) = &ty { check_descriptor(".local", ty, line, false)?; }
-    if signature.as_ref().is_some_and(|signature| !(signature.starts_with('"') && signature.ends_with('"') && signature.len() >= 2)) { return Err(err(line, &format!("malformed .local signature '{}', expected a quoted string", signature.unwrap()))); }
+    if signature.as_ref().is_some_and(|signature| classify(signature) != TokenKind::String) { return Err(err(line, &format!("malformed .local signature '{}', expected a quoted string", signature.unwrap()))); }
     if let Some(signature) = &signature { check_string_token(signature, line)?; }
     Ok(Local { name, ty, signature, start: method.insns.len(), end: method.insns.len(), register: debug_register(register, line, ".local")?, line })
 }
@@ -845,7 +845,7 @@ pub fn parse_all_charged(source: &str, charged: &mut u64, budget: u64) -> Result
                 if slot.is_some() { return Err(err(line, &format!("duplicate {head} in this file"))); }
                 if tokens.len() != 2 { return Err(err(line, &format!("malformed {head}, expected {head} <{}>, got '{}'", if head == ".super" { "type" } else { "name" }, texts(&tokens[1..]).join(" ")))); }
                 if head == ".super" { check_descriptor(head, &tokens[1].text, line, true)?; }
-                if head == ".source" && tokens[1].text.starts_with('"') { check_string_token(&tokens[1].text, line)?; }
+                if head == ".source" && tokens[1].kind == TokenKind::String { check_string_token(&tokens[1].text, line)?; }
                 *slot = Some(tokens[1].text.clone());
             }
             ".implements" => {

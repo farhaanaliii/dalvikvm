@@ -1,0 +1,3 @@
+category bad-escape
+defect const-string literal carries an unknown escape
+expected clean error naming the defect, no panic, no partial Program

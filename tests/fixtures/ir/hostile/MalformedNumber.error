@@ -1,0 +1,3 @@
+category malformed-number
+defect const integer literal 0x has no hex digits
+expected clean error naming the defect, no panic, no partial Program

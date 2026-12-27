@@ -1,0 +1,3 @@
+category unterminated-char
+defect const char literal has no closing quote
+expected clean error naming the defect, no panic, no partial Program
