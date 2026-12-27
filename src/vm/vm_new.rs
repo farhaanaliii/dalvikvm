@@ -432,6 +432,8 @@ impl Vm {
             zip_dirs: InternalMap::default(),
             zip_entry_cache: InternalMap::default(),
             zip_entry_cache_bytes: 0,
+            zip_fallback_cache: InternalMap::default(),
+            zip_fallback_cache_bytes: 0,
             profiling: env_flag("DALVIKVM_PROFILE"),
             report_unimplemented: env_flag("DALVIKVM_REPORT_UNIMPLEMENTED"),
             profiler: VmProfiler::default(),

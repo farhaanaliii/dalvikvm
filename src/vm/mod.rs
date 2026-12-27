@@ -3105,6 +3105,8 @@ pub struct Vm {
     pub(crate) zip_dirs: InternalMap<String, Option<ZipArchiveCache>>,
     pub(crate) zip_entry_cache: InternalMap<String, Arc<Vec<u8>>>,
     pub(crate) zip_entry_cache_bytes: usize,
+    pub(crate) zip_fallback_cache: InternalMap<String, Arc<Vec<u8>>>,
+    pub(crate) zip_fallback_cache_bytes: usize,
     pub profiling: bool,
     pub report_unimplemented: bool,
     pub(crate) profiler: VmProfiler,
@@ -4896,16 +4898,35 @@ crate::interp::invoke_instance_method(self, a, METHOD_COMPARE_TO, &[b]).map(|v| 
     }
 
     // Fallback for archives the central directory parser rejects
-    // (encrypted entries and the like). Whole-archive bytes sit in
-    // RAM here, so this path is capped at the cache size; normal
-    // archives of any size go through the streaming reader.
+    // (encrypted entries, self-extracting prefixes, and the like).
+    // Whole-archive bytes sit in RAM here, so this path is capped
+    // at the cache size; normal archives of any size go through
+    // the streaming reader. Successful bytes are cached under the
+    // old whole-archive caps, one snapshot per path, so repeated
+    // fallback calls never re-read the archive; failures are not
+    // cached, so a repaired file retries on the next call.
     pub fn open_zip_archive(&mut self, path: &str) -> Option<zip::ZipArchive<std::io::Cursor<SharedBytes>>> {
+        if let Some(bytes) = self.zip_fallback_cache.get(path) {
+            return zip::ZipArchive::new(std::io::Cursor::new(SharedBytes(bytes.clone()))).ok();
+        }
         let len = std::fs::metadata(path).ok()?.len();
         if len > MAX_ZIP_CACHE_BYTES as u64 {
             return None;
         }
-        let bytes = SharedBytes(Arc::new(std::fs::read(path).ok()?));
-        zip::ZipArchive::new(std::io::Cursor::new(bytes)).ok()
+        let bytes = Arc::new(std::fs::read(path).ok()?);
+        if bytes.len() > MAX_ZIP_CACHE_BYTES {
+            return None;
+        }
+        let archive = zip::ZipArchive::new(std::io::Cursor::new(SharedBytes(bytes.clone()))).ok()?;
+        if self.zip_fallback_cache.len() >= MAX_ZIP_CACHE_ENTRIES
+            || self.zip_fallback_cache_bytes + bytes.len() > MAX_ZIP_CACHE_BYTES
+        {
+            self.zip_fallback_cache.clear();
+            self.zip_fallback_cache_bytes = 0;
+        }
+        self.zip_fallback_cache_bytes += bytes.len();
+        self.zip_fallback_cache.insert(path.to_string(), bytes);
+        Some(archive)
     }
 
     #[inline]

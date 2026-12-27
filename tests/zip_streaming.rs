@@ -669,3 +669,79 @@ fn hybrid_small_archive_slice_large_archive_streaming() {
     assert_eq!(reader.read(&mut buf).unwrap(), 16);
     assert!(buf.iter().all(|&b| b == 0));
 }
+
+fn zip_file(vm: &mut Vm, path: &std::path::Path) -> u32 {
+    let zip_id = instance(vm, "Ljava/util/zip/ZipFile;");
+    let path_id = vm.heap.alloc_string(&path.to_string_lossy());
+    invoke_native(vm, "java/util/zip/ZipFile", "<init>", "VL", None, false, &[zip_id, path_id]).unwrap();
+    zip_id
+}
+
+fn zip_get_entry(vm: &mut Vm, zip_id: u32, name: &str) -> u32 {
+    let name_id = vm.heap.alloc_string(name);
+    invoke_native(vm, "java/util/zip/ZipFile", "getEntry", "LL", None, false, &[zip_id, name_id]).unwrap().unwrap() as u32
+}
+
+fn zip_entry_names(vm: &mut Vm, zip_id: u32) -> Vec<String> {
+    let enum_id = invoke_native(vm, "java/util/zip/ZipFile", "entries", "L", None, false, &[zip_id]).unwrap().unwrap() as u32;
+    let mut names = Vec::new();
+    loop {
+        let more = invoke_native(vm, "java/util/zip/ZipFile$ZipFileEnumeration", "hasMoreElements", "Z", None, false, &[enum_id]).unwrap().unwrap();
+        if more == 0 {
+            break;
+        }
+        let entry_id = invoke_native(vm, "java/util/zip/ZipFile$ZipFileEnumeration", "nextElement", "L", None, false, &[enum_id]).unwrap().unwrap() as u32;
+        let name_id = invoke_native(vm, "java/util/zip/ZipEntry", "getName", "L", None, false, &[entry_id]).unwrap().unwrap() as u32;
+        names.push(vm.heap.get_string(name_id).unwrap().to_string());
+    }
+    names
+}
+
+// A parsed central directory is the authority for its archive:
+// a getEntry miss must not fall back to re-reading the whole
+// archive, which also mixed a fresh file snapshot into a cached
+// directory. Replacing the file after open proves the miss stays
+// a miss and the cached directory keeps serving its own entries.
+#[test]
+fn zip_get_entry_miss_does_not_fall_back_when_dir_parsed() {
+    let path = temp_zip("dir-authority", &stored_zip_bytes(&[("a.txt", b"alpha")]));
+    let mut vm = Vm::new();
+    let zip_id = zip_file(&mut vm, &path);
+    assert_ne!(zip_get_entry(&mut vm, zip_id, "a.txt"), 0);
+
+    std::fs::write(&path, stored_zip_bytes(&[("b.txt", b"beta"), ("c.txt", b"gamma")])).unwrap();
+    assert_eq!(zip_get_entry(&mut vm, zip_id, "b.txt"), 0, "dir miss must not re-read the archive");
+    assert_ne!(zip_get_entry(&mut vm, zip_id, "a.txt"), 0);
+    assert_eq!(zip_entry_names(&mut vm, zip_id), vec!["a.txt".to_string()]);
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+// Archives the central parser rejects (here a self-extracting
+// prefix shifting every offset) go through the zip-crate
+// fallback. Its bytes are cached under the old cache cap, so
+// repeated fallback calls serve one snapshot instead of
+// re-reading and re-parsing the whole archive per call.
+#[test]
+fn zip_fallback_bytes_cached_as_one_snapshot() {
+    let mut first = b"self-extracting prefix".to_vec();
+    first.extend_from_slice(&stored_zip_bytes(&[("one.txt", b"first")]));
+    let path = temp_zip("fallback-cached", &first);
+    let mut file = std::fs::File::open(&path).unwrap();
+    assert!(dalvikvm::vm::parse_zip_dir_file(&mut file).is_none(), "prefix must reject the central parser");
+    drop(file);
+
+    let mut vm = Vm::new();
+    let zip_id = zip_file(&mut vm, &path);
+    assert_eq!(zip_entry_names(&mut vm, zip_id), vec!["one.txt".to_string()]);
+    assert_ne!(zip_get_entry(&mut vm, zip_id, "one.txt"), 0);
+
+    let mut second = b"self-extracting prefix".to_vec();
+    second.extend_from_slice(&stored_zip_bytes(&[("two.txt", b"second"), ("three.txt", b"third")]));
+    std::fs::write(&path, second).unwrap();
+    assert_eq!(zip_entry_names(&mut vm, zip_id), vec!["one.txt".to_string()], "fallback must serve cached bytes");
+    assert_eq!(zip_get_entry(&mut vm, zip_id, "two.txt"), 0);
+    assert_ne!(zip_get_entry(&mut vm, zip_id, "one.txt"), 0);
+    assert_eq!(vm.read_zip_entry(path.to_str().unwrap(), "one.txt").unwrap(), b"first");
+    assert!(vm.read_zip_entry(path.to_str().unwrap(), "two.txt").is_none());
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}

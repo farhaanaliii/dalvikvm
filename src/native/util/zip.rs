@@ -629,11 +629,17 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             let name = ctx.vm.heap.get_string(name_id).unwrap_or("").to_string();
             let clean_name = clean_entry_name(&name);
             let path_str = get_file_path(ctx.vm, this_id).unwrap_or_default();
-            let dir_meta = ctx.vm.get_zip_dir(&path_str).and_then(|dir| dir.get(&clean_name).cloned());
+            let dir = ctx.vm.get_zip_dir(&path_str);
+            let dir_meta = dir.as_ref().and_then(|dir| dir.get(&clean_name).cloned());
             let mut found = dir_meta.as_ref().map(|meta| (clean_name.ends_with('/'), meta.size(), meta.mod_time_ms()));
             let mut archive_meta: Option<(i64, i32, u64, u64)> = dir_meta.as_ref().map(|meta| (meta.mod_time_ms(), meta.method() as i32, meta.crc() as u64, meta.comp_size()));
 
+            // A parsed central directory is the authority: a miss
+            // is a miss. The whole-archive fallback runs only
+            // when the parser rejected the archive, never per
+            // classpath miss against a directory that parsed.
             if found.is_none()
+                && dir.is_none()
                 && let Some(mut archive) = ctx.vm.open_zip_archive(&path_str)
                 && let Ok(zf) = archive.by_name(&clean_name) {
                 found = Some((zf.is_dir(), zf.size(), -1));
