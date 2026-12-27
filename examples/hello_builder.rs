@@ -39,7 +39,7 @@ fn main() {
         element_type: intern_class_name("Ljava/lang/String;"),
         data: ArrayData::Object(Vec::new()),
     });
-    if let Err(err) = execute_method(&mut vm, &dex, "LHello;", "main", &proto,
+    if let Err(err) = execute_method(&mut vm, &dex, "LHello;", "main", proto,
                                      method.code.as_ref().expect("main has code"), &[args]) {
         eprintln!("Exception in thread \"main\" {err}");
         process::exit(1);

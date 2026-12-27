@@ -39,7 +39,7 @@ fn hello_builds_validates_and_runs_from_program() {
         element_type: intern_class_name("Ljava/lang/String;"),
         data: ArrayData::Object(Vec::new()),
     });
-    execute_method(&mut vm, &dex, "LHello;", "main", &proto.clone(), method.code.as_ref().unwrap(), &[args])
+    execute_method(&mut vm, &dex, "LHello;", "main", proto, method.code.as_ref().unwrap(), &[args])
         .unwrap();
 }
 
@@ -77,7 +77,7 @@ fn locals_params_wide_and_labels_execute() {
     let (_, _, proto) = dex.get_method(method.method_idx).unwrap();
     let mut vm = Vm::new();
     vm.add_dex(Arc::clone(&dex));
-    let result = execute_method(&mut vm, &dex, "LCalc;", "sum", &proto.clone(),
+    let result = execute_method(&mut vm, &dex, "LCalc;", "sum", proto,
                                  method.code.as_ref().unwrap(), &[10]).unwrap();
     assert_eq!(result, 55 + 41);
 }
