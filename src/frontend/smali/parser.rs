@@ -154,8 +154,6 @@ pub struct ParseError {
     pub message: String,
 }
 
-#[cold]
-#[cfg_attr(target_os = "linux", unsafe(link_section = "dalvikvm_cold"))]
 fn err(line: u32, message: &str) -> ParseError {
     ParseError {
         line,
@@ -163,36 +161,26 @@ fn err(line: u32, message: &str) -> ParseError {
     }
 }
 
-#[cold]
-#[cfg_attr(target_os = "linux", unsafe(link_section = "dalvikvm_cold"))]
 fn texts(tokens: &[Token]) -> Vec<String> {
     tokens.iter().map(|token| token.text.clone()).collect()
 }
 
-#[cold]
-#[cfg_attr(target_os = "linux", unsafe(link_section = "dalvikvm_cold"))]
 fn stray_end_error(tokens: &[Token], line: u32) -> ParseError {
     let Some(kind) = tokens.get(1).map(|token| token.text.as_str()) else { return err(line, "malformed .end, expected .end <kind>"); };
     if tokens.len() != 2 { return err(line, &format!("malformed .end {kind}, expected .end {kind} with no arguments, got '{}'", texts(&tokens[2..]).join(" "))); }
     err(line, &format!(".end {kind} without a preceding .{kind}"))
 }
 
-#[cold]
-#[cfg_attr(target_os = "linux", unsafe(link_section = "dalvikvm_cold"))]
 fn label_name(text: &str, line: u32, what: &str) -> Result<String, ParseError> {
     text.strip_prefix(':').filter(|name| !name.is_empty()).map(str::to_string).ok_or_else(|| err(line, &format!("{what} needs a :label, got '{text}'")))
 }
 
-#[cold]
-#[cfg_attr(target_os = "linux", unsafe(link_section = "dalvikvm_cold"))]
 fn add_label(method: &mut Method, name: String, line: u32) -> Result<(), ParseError> {
     if method.labels.iter().any(|(label, _)| label == &name) { return Err(err(line, &format!("duplicate label ':{name}' in this method"))); }
     method.labels.push((name, method.insns.len()));
     Ok(())
 }
 
-#[cold]
-#[cfg_attr(target_os = "linux", unsafe(link_section = "dalvikvm_cold"))]
 fn parse_catch(head: &str, tokens: &[Token], line: u32) -> Result<PendingHandler, ParseError> {
     let parts = texts(&tokens[1..]);
     let (catch, rest) = if head == ".catch" {
@@ -208,8 +196,6 @@ fn parse_catch(head: &str, tokens: &[Token], line: u32) -> Result<PendingHandler
     Ok(PendingHandler { catch, start: label_name(start.trim(), line, head)?, end: label_name(end.trim(), line, head)?, target: label_name(target.trim(), line, head)?, line })
 }
 
-#[cold]
-#[cfg_attr(target_os = "linux", unsafe(link_section = "dalvikvm_cold"))]
 fn resolve_tries(method: &mut Method, pending: Vec<PendingHandler>) -> Result<(), ParseError> {
     let at = |name: &str, line: u32| method.labels.iter().rev().find(|(label, _)| label == name).map(|(_, index)| *index).ok_or_else(|| err(line, &format!("catch label ':{name}' is not defined in this method")));
     for item in pending {
@@ -225,8 +211,6 @@ fn resolve_tries(method: &mut Method, pending: Vec<PendingHandler>) -> Result<()
     Ok(())
 }
 
-#[cold]
-#[cfg_attr(target_os = "linux", unsafe(link_section = "dalvikvm_cold"))]
 fn annotation_tokens(tokens: &[Token]) -> Vec<String> {
     let mut out = Vec::new();
     for token in tokens {
@@ -243,20 +227,14 @@ fn annotation_tokens(tokens: &[Token]) -> Vec<String> {
     out
 }
 
-#[cold]
-#[cfg_attr(target_os = "linux", unsafe(link_section = "dalvikvm_cold"))]
 pub(super) fn parse_float(core: &str) -> Option<f32> {
     match core { "Infinity" | "+Infinity" => Some(f32::INFINITY), "-Infinity" => Some(f32::NEG_INFINITY), "NaN" => Some(f32::NAN), _ => core.parse().ok() }
 }
 
-#[cold]
-#[cfg_attr(target_os = "linux", unsafe(link_section = "dalvikvm_cold"))]
 pub(super) fn parse_double(core: &str) -> Option<f64> {
     match core { "Infinity" | "+Infinity" => Some(f64::INFINITY), "-Infinity" => Some(f64::NEG_INFINITY), "NaN" => Some(f64::NAN), _ => core.parse().ok() }
 }
 
-#[cold]
-#[cfg_attr(target_os = "linux", unsafe(link_section = "dalvikvm_cold"))]
 pub(super) fn annotation_int(text: &str) -> Option<i128> {
     let (sign, digits) = match text.strip_prefix('-') { Some(rest) => (-1i128, rest), None => (1, text.strip_prefix('+').unwrap_or(text)) };
     let value = match digits.strip_prefix("0x") { Some(hex) => i128::from_str_radix(hex, 16).ok()?, None => digits.parse::<i128>().ok()? };
@@ -265,8 +243,6 @@ pub(super) fn annotation_int(text: &str) -> Option<i128> {
 
 /// One escape path for string and char literals, shared with lowering.
 /// Returns one UTF-16 code unit; string decoding joins surrogate pairs.
-#[cold]
-#[cfg_attr(target_os = "linux", unsafe(link_section = "dalvikvm_cold"))]
 fn escape_unit(chars: &mut std::str::Chars<'_>, whole: &str) -> Result<u32, String> {
     let bad = || format!("bad escape in literal {whole}");
     Ok(match chars.next().ok_or_else(bad)? {
@@ -298,8 +274,6 @@ fn escape_unit(chars: &mut std::str::Chars<'_>, whole: &str) -> Result<u32, Stri
     })
 }
 
-#[cold]
-#[cfg_attr(target_os = "linux", unsafe(link_section = "dalvikvm_cold"))]
 pub(super) fn unescape(text: &str) -> Result<String, String> {
     let inner = text.strip_prefix('"').and_then(|t| t.strip_suffix('"')).ok_or_else(|| format!("bad string literal {text}"))?;
     let mut out = String::new();
@@ -322,8 +296,6 @@ pub(super) fn unescape(text: &str) -> Result<String, String> {
     Ok(out)
 }
 
-#[cold]
-#[cfg_attr(target_os = "linux", unsafe(link_section = "dalvikvm_cold"))]
 pub(super) fn char_literal(text: &str) -> Result<u16, String> {
     let bad = || format!("bad char literal '{text}'");
     let inner = text.strip_prefix('\'').and_then(|t| t.strip_suffix('\'')).filter(|t| !t.is_empty()).ok_or_else(bad)?;
@@ -336,15 +308,11 @@ pub(super) fn char_literal(text: &str) -> Result<u16, String> {
     u16::try_from(value).map_err(|_| bad())
 }
 
-#[cold]
-#[cfg_attr(target_os = "linux", unsafe(link_section = "dalvikvm_cold"))]
 fn check_string_token(text: &str, line: u32) -> Result<(), ParseError> {
     if !(text.starts_with('"') && text.ends_with('"') && text.len() >= 2) { return Err(err(line, &format!("malformed string {text}, expected a quoted string"))); }
     unescape(text).map(|_| ()).map_err(|e| err(line, &format!("malformed string escape in {text}: {e}")))
 }
 
-#[cold]
-#[cfg_attr(target_os = "linux", unsafe(link_section = "dalvikvm_cold"))]
 pub(super) fn annotation_value(parts: &[String], index: &mut usize, line: u32) -> Result<AnnotationValue, ParseError> {
     let text = parts.get(*index).ok_or_else(|| err(line, "annotation element needs a value"))?.clone();
     *index += 1;
@@ -401,8 +369,6 @@ pub(super) fn annotation_value(parts: &[String], index: &mut usize, line: u32) -
     i32::try_from(ranged(annotation_int(&text))?).map(AnnotationValue::Int).map_err(|_| unknown())
 }
 
-#[cold]
-#[cfg_attr(target_os = "linux", unsafe(link_section = "dalvikvm_cold"))]
 fn annotation_start(head: &str, tokens: &[Token], line: u32, target: Option<AnnotationTarget>) -> Result<AnnotationBuilder, ParseError> {
     let parts = texts(&tokens[1..]);
     let (visibility, ty) = if head == ".annotation" {
@@ -417,8 +383,6 @@ fn annotation_start(head: &str, tokens: &[Token], line: u32, target: Option<Anno
     Ok(AnnotationBuilder { annotation: Annotation { visibility, ty, elements: Vec::new(), line }, target, array: None, pending: None })
 }
 
-#[cold]
-#[cfg_attr(target_os = "linux", unsafe(link_section = "dalvikvm_cold"))]
 fn subannotation_child(parts: &[String], line: u32, pending: PendingDest) -> Result<AnnotationBuilder, ParseError> {
     if parts.iter().any(|part| part == "}") { return Err(err(line, "malformed .subannotation in annotation array, expected .end subannotation before }")); }
     let tokens: Vec<Token> = parts.iter().map(|text| Token { text: text.clone(), line, col: 0 }).collect();
@@ -427,8 +391,6 @@ fn subannotation_child(parts: &[String], line: u32, pending: PendingDest) -> Res
     Ok(child)
 }
 
-#[cold]
-#[cfg_attr(target_os = "linux", unsafe(link_section = "dalvikvm_cold"))]
 fn annotation_element(builder: &mut AnnotationBuilder, tokens: &[Token], line: u32) -> Result<Option<AnnotationBuilder>, ParseError> {
     let parts = annotation_tokens(tokens);
     if builder.array.is_some() && parts.first().is_some_and(|part| part == ".subannotation") {
@@ -477,8 +439,6 @@ fn annotation_element(builder: &mut AnnotationBuilder, tokens: &[Token], line: u
     annotation_assign(builder, name, parts[index..].to_vec(), line)
 }
 
-#[cold]
-#[cfg_attr(target_os = "linux", unsafe(link_section = "dalvikvm_cold"))]
 fn annotation_assign(builder: &mut AnnotationBuilder, name: String, parts: Vec<String>, line: u32) -> Result<Option<AnnotationBuilder>, ParseError> {
     if parts.first().is_some_and(|part| part == ".subannotation") { return Ok(Some(subannotation_child(&parts, line, PendingDest::Element(name))?)); }
     let mut index = 0;
@@ -502,8 +462,6 @@ fn annotation_assign(builder: &mut AnnotationBuilder, name: String, parts: Vec<S
     Ok(None)
 }
 
-#[cold]
-#[cfg_attr(target_os = "linux", unsafe(link_section = "dalvikvm_cold"))]
 fn payload_start(head: &str, tokens: &[Token], line: u32, method: &Method) -> Result<PendingPayload, ParseError> {
     let label = method.labels.last().filter(|(_, index)| *index == method.insns.len()).map(|(name, _)| name.clone()).ok_or_else(|| err(line, &format!("payload {head} needs a preceding :label at the payload")))?;
     let parts = texts(&tokens[1..]);
@@ -526,8 +484,6 @@ fn payload_start(head: &str, tokens: &[Token], line: u32, method: &Method) -> Re
     Ok(PendingPayload { label, kind, line })
 }
 
-#[cold]
-#[cfg_attr(target_os = "linux", unsafe(link_section = "dalvikvm_cold"))]
 fn payload_entry(payload: &mut PendingPayload, tokens: &[Token], line: u32) -> Result<(), ParseError> {
     let parts = texts(tokens);
     match &mut payload.kind {
@@ -565,8 +521,6 @@ fn payload_entry(payload: &mut PendingPayload, tokens: &[Token], line: u32) -> R
     Ok(())
 }
 
-#[cold]
-#[cfg_attr(target_os = "linux", unsafe(link_section = "dalvikvm_cold"))]
 fn payload_finish(payload: PendingPayload, method: &mut Method) -> Result<(), ParseError> {
     let at = |name: &str, line: u32| method.labels.iter().rev().find(|(label, _)| label == name).map(|(_, index)| *index).filter(|index| *index < method.insns.len()).ok_or_else(|| err(line, &format!("switch target label ':{name}' is not defined in this method")));
     let kind = match payload.kind {
@@ -589,8 +543,6 @@ fn payload_finish(payload: PendingPayload, method: &mut Method) -> Result<(), Pa
 }
 
 
-#[cold]
-#[cfg_attr(target_os = "linux", unsafe(link_section = "dalvikvm_cold"))]
 pub(super) fn descriptor_end(text: &str, allow_void: bool) -> Option<usize> {
     let bytes = text.as_bytes();
     let mut at = 0;
@@ -609,15 +561,11 @@ pub(super) fn descriptor_end(text: &str, allow_void: bool) -> Option<usize> {
     }
 }
 
-#[cold]
-#[cfg_attr(target_os = "linux", unsafe(link_section = "dalvikvm_cold"))]
 fn check_descriptor(head: &str, text: &str, line: u32, class_only: bool) -> Result<(), ParseError> {
     let valid = descriptor_end(text, false) == Some(text.len()) && (!class_only || text.starts_with('L'));
     if valid { Ok(()) } else { Err(err(line, &format!("malformed {head} descriptor '{text}', expected {}", if class_only { "a class descriptor like Lpackage/Name;" } else { "a type descriptor" }))) }
 }
 
-#[cold]
-#[cfg_attr(target_os = "linux", unsafe(link_section = "dalvikvm_cold"))]
 fn check_method_signature(head: &str, signature: &str, line: u32) -> Result<(), ParseError> {
     let malformed = || err(line, &format!("malformed {head} descriptor '{signature}', expected name(<parameter types>)<return type>"));
     let open = signature.find('(').ok_or_else(malformed)?;
@@ -633,8 +581,6 @@ fn check_method_signature(head: &str, signature: &str, line: u32) -> Result<(), 
     Ok(())
 }
 
-#[cold]
-#[cfg_attr(target_os = "linux", unsafe(link_section = "dalvikvm_cold"))]
 fn check_reference(head: &str, text: &str, line: u32, enum_only: bool) -> Result<(), ParseError> {
     let malformed = || err(line, &format!("malformed {head} reference '{text}', expected Lowner;->name:type or Lowner;->name(<parameter types>)<return type>"));
     let (owner, member) = text.split_once("->").ok_or_else(malformed)?;
@@ -649,8 +595,6 @@ fn check_reference(head: &str, text: &str, line: u32, enum_only: bool) -> Result
     Ok(())
 }
 
-#[cold]
-#[cfg_attr(target_os = "linux", unsafe(link_section = "dalvikvm_cold"))]
 fn check_operand_descriptors(mnemonic: &str, operands: &[String], line: u32) -> Result<(), ParseError> {
     for operand in operands {
         if operand.starts_with('"') { check_string_token(operand, line)?; continue; }
@@ -674,8 +618,6 @@ pub(super) const ACCESS_FLAGS: &[(&str, u32, u8, bool)] = &[
     ("greylist-max-r", 6 << 19, 6, true), ("core-platform-api", 8 << 19, 6, false), ("test-api", 16 << 19, 6, false),
 ];
 
-#[cold]
-#[cfg_attr(target_os = "linux", unsafe(link_section = "dalvikvm_cold"))]
 fn check_access(head: &str, access: &[String], line: u32) -> Result<(), ParseError> {
     let context = match head { ".class" => 1, ".field" => 2, _ => 4 };
     for (at, word) in access.iter().enumerate() {
@@ -701,15 +643,11 @@ fn check_access(head: &str, access: &[String], line: u32) -> Result<(), ParseErr
     Ok(())
 }
 
-#[cold]
-#[cfg_attr(target_os = "linux", unsafe(link_section = "dalvikvm_cold"))]
 fn field_signature(parts: &[String]) -> Option<&str> {
     let end = parts.iter().position(|part| part == "=").unwrap_or(parts.len());
     parts[..end].last().map(String::as_str).filter(|signature| signature.contains(':'))
 }
 
-#[cold]
-#[cfg_attr(target_os = "linux", unsafe(link_section = "dalvikvm_cold"))]
 fn parse_field_initial(tokens: &[Token], line: u32) -> Result<Option<AnnotationValue>, ParseError> {
     let parts = annotation_tokens(&tokens[1..]);
     let Some(at) = parts.iter().position(|part| part == "=") else { return Ok(None) };
@@ -722,8 +660,6 @@ fn parse_field_initial(tokens: &[Token], line: u32) -> Result<Option<AnnotationV
     Ok(Some(value))
 }
 
-#[cold]
-#[cfg_attr(target_os = "linux", unsafe(link_section = "dalvikvm_cold"))]
 fn parse_param(tokens: &[Token], line: u32, method: &Method) -> Result<Param, ParseError> {
     if !method.insns.is_empty() { return Err(err(line, ".param must come before the first instruction")); }
     let parts = texts(&tokens[1..]);
@@ -740,15 +676,11 @@ fn parse_param(tokens: &[Token], line: u32, method: &Method) -> Result<Param, Pa
 }
 
 
-#[cold]
-#[cfg_attr(target_os = "linux", unsafe(link_section = "dalvikvm_cold"))]
 fn debug_register(text: &str, line: u32, head: &str) -> Result<String, ParseError> {
     let valid = text.len() > 1 && matches!(text.as_bytes()[0], b'v' | b'p') && text[1..].parse::<u16>().is_ok();
     if valid { Ok(text.to_string()) } else { Err(err(line, &format!("malformed {head} register '{text}', expected v<N> or p<N>"))) }
 }
 
-#[cold]
-#[cfg_attr(target_os = "linux", unsafe(link_section = "dalvikvm_cold"))]
 fn parse_local(tokens: &[Token], line: u32, method: &Method) -> Result<Local, ParseError> {
     let parts = texts(&tokens[1..]);
     let (register, name, ty, signature) = match parts.as_slice() {
@@ -782,15 +714,11 @@ pub const CLASS_MATERIALIZED_BYTES: u64 = 896;
 
 pub fn amplification_budget(loaded_bytes: u64) -> u64 { loaded_bytes.saturating_mul(32).saturating_add(16 * 1024 * 1024) }
 
-#[cold]
-#[cfg_attr(target_os = "linux", unsafe(link_section = "dalvikvm_cold"))]
 pub fn parse_all(source: &str) -> Result<Vec<Class>, ParseError> {
     let mut charged = 0;
     parse_all_charged(source, &mut charged, amplification_budget(source.len() as u64))
 }
 
-#[cold]
-#[cfg_attr(target_os = "linux", unsafe(link_section = "dalvikvm_cold"))]
 pub fn parse_all_charged(source: &str, charged: &mut u64, budget: u64) -> Result<Vec<Class>, ParseError> {
     let lines = lex(source).map_err(|e| err(e.line, &e.message))?;
     let mut classes: Vec<Class> = Vec::new();

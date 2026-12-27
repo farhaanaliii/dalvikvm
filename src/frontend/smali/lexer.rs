@@ -12,8 +12,6 @@ pub struct LexError {
     pub message: String,
 }
 
-#[cold]
-#[cfg_attr(target_os = "linux", unsafe(link_section = "dalvikvm_cold"))]
 pub fn lex(source: &str) -> Result<Vec<Vec<Token>>, LexError> {
     let mut lines = Vec::new();
 

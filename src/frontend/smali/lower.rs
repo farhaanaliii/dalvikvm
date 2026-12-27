@@ -311,8 +311,6 @@ impl Lower<'_> {
         Ok(reg)
     }
 
-    #[cold]
-    #[cfg_attr(target_os = "linux", unsafe(link_section = "dalvikvm_cold"))]
     fn reg_list(&mut self, operands: &[String]) -> Result<(u32, bool), String> {
         let joined = operands.join(" ");
         let inner = joined
@@ -445,8 +443,6 @@ impl Lower<'_> {
         Ok(index)
     }
 
-    #[cold]
-    #[cfg_attr(target_os = "linux", unsafe(link_section = "dalvikvm_cold"))]
     fn insn(&mut self, mnemonic: &str, ops: &[String]) -> Result<Insn, String> {
         let bad = |want: &str| format!("{mnemonic} expects {want}, got {ops:?}");
         // One central operand-count table for the fixed-shape
@@ -1091,8 +1087,6 @@ fn lower_method(
     })
 }
 
-#[cold]
-#[cfg_attr(target_os = "linux", unsafe(link_section = "dalvikvm_cold"))]
 fn lower_class(builder: &mut Builder, class: &AstClass) -> Result<Class, String> {
     let ty = builder.ty(&class.name);
     let superclass = match class.superclass.as_deref() {
@@ -1189,8 +1183,6 @@ fn lower_class(builder: &mut Builder, class: &AstClass) -> Result<Class, String>
     })
 }
 
-#[cold]
-#[cfg_attr(target_os = "linux", unsafe(link_section = "dalvikvm_cold"))]
 pub fn lower(classes: &[AstClass]) -> Result<Program, String> {
     if classes.is_empty() { return Err("no classes to lower".into()); }
     let mut builder = Builder::default();

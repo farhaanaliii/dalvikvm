@@ -1115,7 +1115,6 @@ impl DexFile {
     /// stream is encoded anywhere. Tables stay positional over
     /// the program ids, exactly as the dex frontend emits them.
     #[cold]
-    #[cfg_attr(target_os = "linux", unsafe(link_section = "dalvikvm_cold"))]
     pub fn from_program(program: &crate::ir::Program) -> Result<Self, String> {
         program.validate()?;
         fn index16(what: &str, value: u32) -> Result<u16, String> {
