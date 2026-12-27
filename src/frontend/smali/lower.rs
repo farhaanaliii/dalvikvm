@@ -926,7 +926,7 @@ fn lower_method(
     class_name: &str,
     method: &AstMethod,
     annotation_default: Option<&AstValue>,
-) -> Result<Method, String> {
+) -> Result<MethodDef, String> {
     let open = method
         .signature
         .find('(')
@@ -1078,9 +1078,9 @@ fn lower_method(
             debug,
         }))
     };
-    Ok(Method {
+    Ok(MethodDef {
         reference,
-        access_flags: flags,
+        access: Access(flags),
         code,
         annotations,
         parameter_annotations: parameter_annotations.into_iter().map(Vec::into_boxed_slice).collect(),
@@ -1088,7 +1088,7 @@ fn lower_method(
     })
 }
 
-fn lower_class(builder: &mut Builder, class: &AstClass) -> Result<Class, String> {
+fn lower_class(builder: &mut Builder, class: &AstClass) -> Result<ClassDef, String> {
     let ty = builder.ty(&class.name);
     let superclass = match class.superclass.as_deref() {
         Some(superclass) => Some(builder.ty(superclass)),
@@ -1130,7 +1130,7 @@ fn lower_class(builder: &mut Builder, class: &AstClass) -> Result<Class, String>
         let initial_value = class.field_initial_values[index].as_ref().map(|value| builder.ast_value(value)).transpose()?;
         let field = Field {
             reference,
-            access_flags: flags,
+            access: Access(flags),
             annotations: builder.annotations(&class.field_annotations[index])?,
             initial_value,
         };
@@ -1158,7 +1158,7 @@ fn lower_class(builder: &mut Builder, class: &AstClass) -> Result<Class, String>
             method,
             defaults.get(name).copied(),
         )?;
-        if lowered.access_flags & 0xa != 0 || name.starts_with('<') {
+        if lowered.access.intersects(Access::PRIVATE | Access::STATIC) || name.starts_with('<') {
             direct_methods.push(lowered);
         } else {
             virtual_methods.push(lowered);
@@ -1170,9 +1170,9 @@ fn lower_class(builder: &mut Builder, class: &AstClass) -> Result<Class, String>
             return Err(format!("duplicate interface {interface} in class {}", class.name));
         }
     }
-    Ok(Class {
+    Ok(ClassDef {
         ty,
-        access_flags: access_flags(&class.access)?,
+        access: Access(access_flags(&class.access)?),
         superclass,
         interfaces: interfaces.into_boxed_slice(),
         source_file,
@@ -1817,9 +1817,9 @@ mod tests {
         assert_eq!(access_flags(&["bogus".to_string()]).unwrap_err(), "unknown access flag 'bogus'");
         let program = lower(&parse_all(".class public interface abstract annotation LMeta;\n.super Ljava/lang/Object;\n.field public static final enum FAST:LKind;\n.method public varargs bridge g([I)V\n.registers 2\nreturn-void\n.end method\n.method public constructor <init>()V\n.registers 1\nreturn-void\n.end method\n.method public synchronized declared-synchronized h()V\n.registers 1\nreturn-void\n.end method\n").unwrap()).unwrap();
         let class = &program.classes[0];
-        assert_eq!(class.access_flags, 0x1 | 0x200 | 0x400 | 0x2000);
-        assert_eq!(class.static_fields[0].access_flags, 0x1 | 0x8 | 0x10 | 0x4000);
-        let bits: Vec<u32> = class.direct_methods.iter().chain(&class.virtual_methods).map(|m| m.access_flags).collect();
+        assert_eq!(class.access.bits(), 0x1 | 0x200 | 0x400 | 0x2000);
+        assert_eq!(class.static_fields[0].access.bits(), 0x1 | 0x8 | 0x10 | 0x4000);
+        let bits: Vec<u32> = class.direct_methods.iter().chain(&class.virtual_methods).map(|m| m.access.bits()).collect();
         assert!(bits.contains(&(0x1 | 0x80 | 0x40)), "{bits:x?}");
         assert!(bits.contains(&(0x1 | 0x10000)), "{bits:x?}");
         assert!(bits.contains(&(0x1 | 0x20 | 0x20000)), "{bits:x?}");
@@ -1976,9 +1976,9 @@ mod tests {
         let class = parse_all(".class Lx;\n.super Ljava/lang/Object;\n.field public blacklist count:I\n.method public greylist-max-q core-platform-api f()V\n.registers 4\nconst v0, 'a'\nconst v1, 1.5f\nconst-wide v2, 2.5\nreturn-void\n.end method\n").unwrap();
         let program = lower(&class).unwrap();
         let class = &program.classes[0];
-        assert_eq!(class.instance_fields[0].access_flags, 0x1 | (2 << 19));
+        assert_eq!(class.instance_fields[0].access.bits(), 0x1 | (2 << 19));
         let method = &class.virtual_methods[0];
-        assert_eq!(method.access_flags, 0x1 | (5 << 19) | (8 << 19));
+        assert_eq!(method.access.bits(), 0x1 | (5 << 19) | (8 << 19));
         let insns = &method.code.as_ref().unwrap().insns;
         assert_eq!(insns[0].src, 97);
         assert_eq!(insns[1].src, 1.5f32.to_bits());

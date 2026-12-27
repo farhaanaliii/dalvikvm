@@ -1,9 +1,14 @@
 //! dalvikvm library surface.
 //!
-//! The supported embedding API is `dex`, `vm`, and `interp`: parse a
-//! dex, build a `Vm`, execute methods. Every other module is an
-//! implementation detail whose types carry invariants safe code must
-//! not forge (baked cache cells, register slices, native dispatch);
+//! The supported embedding API is `dex`, `vm`, `interp`, and `ir`:
+//! parse a dex, build a `Vm`, execute methods, or construct an
+//! `ir::Program` directly from its public structs (`ClassDef`,
+//! `MethodDef`, `Insn`, `Op`, `Access`) and hand it to
+//! `dex::DexFile::from_program`, which validates the whole program
+//! centrally and rejects invalid definitions by name. Every other
+//! module is an implementation detail whose types carry invariants
+//! safe code must not forge (baked cache cells, register slices,
+//! native dispatch);
 //! they are `doc(hidden)` or crate-private and may change or break
 //! without notice. Do not construct their types directly.
 //!

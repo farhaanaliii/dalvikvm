@@ -1244,7 +1244,7 @@ impl DexFile {
                     .iter()
                     .map(|f| EncodedField {
                         field_idx: f.reference.0,
-                        access_flags: f.access_flags,
+                        access_flags: f.access.bits(),
                     })
                     .collect::<Vec<_>>()
             };
@@ -1260,7 +1260,7 @@ impl DexFile {
                 .collect();
             let mut method_annotations = HashMap::new();
             let mut parameter_annotations = HashMap::new();
-            let mut convert_methods = |methods: &[crate::ir::Method]| -> Vec<EncodedMethod> {
+            let mut convert_methods = |methods: &[crate::ir::MethodDef]| -> Vec<EncodedMethod> {
                 methods
                     .iter()
                     .map(|method| {
@@ -1299,7 +1299,7 @@ impl DexFile {
                         });
                         EncodedMethod {
                             method_idx: method.reference.0,
-                            access_flags: method.access_flags,
+                            access_flags: method.access.bits(),
                             code,
                         }
                     })
@@ -1314,7 +1314,7 @@ impl DexFile {
             let virtual_methods = convert_methods(&class.virtual_methods);
             class_defs.push(ClassDef {
                 class_idx: class.ty.0,
-                access_flags: class.access_flags,
+                access_flags: class.access.bits(),
                 superclass_idx: class.superclass.map_or(NO_INDEX, |s| s.0),
                 interfaces: class.interfaces.iter().map(|i| index16("interface type", i.0)).collect::<Result<Vec<_>, _>>()?,
                 source_file_idx: class.source_file.map_or(NO_INDEX, |s| s.0),
@@ -1959,11 +1959,11 @@ mod tests {
             methods: [MethodRef { class: TypeId(0), proto: ProtoId(0), name: StringId(3) }].into(),
             method_handles: Box::new([]),
             call_sites: Box::new([]),
-            classes: [Class {
-                ty: TypeId(0), access_flags: 1, superclass: Some(TypeId(1)), interfaces: Box::new([]),
+            classes: [ClassDef {
+                ty: TypeId(0), access: Access::PUBLIC, superclass: Some(TypeId(1)), interfaces: Box::new([]),
                 source_file: None, static_fields: Box::new([]), instance_fields: Box::new([]),
-                direct_methods: [Method {
-                    reference: MethodId(0), access_flags: 9,
+                direct_methods: [MethodDef {
+                    reference: MethodId(0), access: Access::PUBLIC | Access::STATIC,
                     code: Some(Arc::new(Code { registers: 2, ins: 0, outs: 0, insns: [ret].into(), payloads: Arc::from([]), register_lists: Box::new([]), tries: Arc::from([]), debug: DebugInfo::default() })),
                     annotations: Box::new([]), parameter_annotations: Box::new([]), annotation_default: None,
                 }].into(),

@@ -370,7 +370,7 @@ fn emit_class(
     def: &crate::dex::ClassDef,
     builder: &mut Builder,
     with_code: bool,
-) -> Result<Class, String> {
+) -> Result<ClassDef, String> {
     let initials = if with_code { static_initial_values(dex, def)? } else { Vec::new() };
     let fields = |list: &[crate::dex::EncodedField],
                   initials: &[Option<AnnotationValue>],
@@ -382,7 +382,7 @@ fn emit_class(
                 let name = &dex.strings[dex.fields[field.field_idx as usize].name_idx as usize];
                 Field {
                     reference: FieldId(field.field_idx),
-                    access_flags: field.access_flags,
+                    access: Access(field.access_flags),
                     annotations: if with_code {
                         def.field_annotations
                             .get(name)
@@ -399,12 +399,12 @@ fn emit_class(
     };
     let methods = |list: &[crate::dex::EncodedMethod],
                    builder: &mut Builder|
-     -> Result<Vec<Method>, String> {
+     -> Result<Vec<MethodDef>, String> {
         list.iter()
             .map(|method| {
-                Ok(Method {
+                Ok(MethodDef {
                     reference: MethodId(method.method_idx),
-                    access_flags: method.access_flags,
+                    access: Access(method.access_flags),
                     code: match (&method.code, with_code) {
                         (Some(code), true) => Some(Arc::new(emit_code(Some(dex), code, true, Some(builder))?)),
                         _ => None,
@@ -435,9 +435,9 @@ fn emit_class(
             })
             .collect()
     };
-    Ok(Class {
+    Ok(ClassDef {
         ty: TypeId(def.class_idx),
-        access_flags: def.access_flags,
+        access: Access(def.access_flags),
         superclass: (def.superclass_idx != u32::MAX).then_some(TypeId(def.superclass_idx)),
         interfaces: def.interfaces.iter().map(|i| TypeId(*i as u32)).collect(),
         source_file: (def.source_file_idx != u32::MAX).then_some(StringId(def.source_file_idx)),

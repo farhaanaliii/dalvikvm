@@ -585,10 +585,67 @@ pub struct Annotation {
     pub elements: Box<[(StringId, AnnotationValue)]>,
 }
 
+/// Access flags for a class, field, or method definition.
+/// One typed home for the dex bit numbering: direct construction
+/// combines named constants (`Access::PUBLIC | Access::STATIC`),
+/// frontends wrap their raw word once, and validation rejects
+/// unknown bits and conflicting combinations by name. The high
+/// hidden-api restriction and platform bits ride through as raw
+/// bits inside the known mask; they have no named constants here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct Access(pub u32);
+
+impl Access {
+    pub const NONE: Self = Self(0);
+    pub const PUBLIC: Self = Self(0x1);
+    pub const PRIVATE: Self = Self(0x2);
+    pub const PROTECTED: Self = Self(0x4);
+    pub const STATIC: Self = Self(0x8);
+    pub const FINAL: Self = Self(0x10);
+    pub const SYNCHRONIZED: Self = Self(0x20);
+    pub const VOLATILE: Self = Self(0x40);
+    pub const BRIDGE: Self = Self(0x40);
+    pub const TRANSIENT: Self = Self(0x80);
+    pub const VARARGS: Self = Self(0x80);
+    pub const NATIVE: Self = Self(0x100);
+    pub const INTERFACE: Self = Self(0x200);
+    pub const ABSTRACT: Self = Self(0x400);
+    pub const STRICT: Self = Self(0x800);
+    pub const SYNTHETIC: Self = Self(0x1000);
+    pub const ANNOTATION: Self = Self(0x2000);
+    pub const ENUM: Self = Self(0x4000);
+    pub const CONSTRUCTOR: Self = Self(0x10000);
+    pub const DECLARED_SYNCHRONIZED: Self = Self(0x20000);
+
+    /// Every bit validation accepts: the named flags plus the
+    /// hidden-api restriction field and platform bits above them.
+    pub const KNOWN: u32 = 0x3_ffff | (0x1f << 19);
+
+    pub fn bits(self) -> u32 {
+        self.0
+    }
+
+    pub fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    pub fn intersects(self, other: Self) -> bool {
+        self.0 & other.0 != 0
+    }
+}
+
+impl std::ops::BitOr for Access {
+    type Output = Self;
+
+    fn bitor(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Field {
     pub reference: FieldId,
-    pub access_flags: u32,
+    pub access: Access,
     pub annotations: Box<[Annotation]>,
     /// Static initial value, same encoded-value tree as
     /// annotation values. `None` on instance fields and on
@@ -654,9 +711,9 @@ pub struct Code {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct Method {
+pub struct MethodDef {
     pub reference: MethodId,
-    pub access_flags: u32,
+    pub access: Access,
     pub code: Option<Arc<Code>>,
     pub annotations: Box<[Annotation]>,
     /// One entry per declared parameter in proto order. The
@@ -674,16 +731,16 @@ pub fn empty_parameter_annotations(parameters: usize) -> Box<[Box<[Annotation]>]
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct Class {
+pub struct ClassDef {
     pub ty: TypeId,
-    pub access_flags: u32,
+    pub access: Access,
     pub superclass: Option<TypeId>,
     pub interfaces: Box<[TypeId]>,
     pub source_file: Option<StringId>,
     pub static_fields: Box<[Field]>,
     pub instance_fields: Box<[Field]>,
-    pub direct_methods: Box<[Method]>,
-    pub virtual_methods: Box<[Method]>,
+    pub direct_methods: Box<[MethodDef]>,
+    pub virtual_methods: Box<[MethodDef]>,
     pub annotations: Box<[Annotation]>,
 }
 
@@ -701,7 +758,7 @@ pub struct Program {
     pub methods: Box<[MethodRef]>,
     pub method_handles: Box<[MethodHandle]>,
     pub call_sites: Box<[CallSite]>,
-    pub classes: Box<[Class]>,
+    pub classes: Box<[ClassDef]>,
 }
 
 pub type SharedProgram = Arc<Program>;
@@ -897,7 +954,7 @@ impl Program {
         Ok(())
     }
 
-    fn validate_class(&self, class: &Class) -> Result<(), String> {
+    fn validate_class(&self, class: &ClassDef) -> Result<(), String> {
         check_unique(class.interfaces.iter().copied(), "interface")?;
         check_unique(
             class
@@ -1071,7 +1128,7 @@ impl Program {
         Ok(())
     }
 
-    fn validate_method(&self, method: &Method, class: TypeId) -> Result<(), String> {
+    fn validate_method(&self, method: &MethodDef, class: TypeId) -> Result<(), String> {
         if method.reference.index() >= self.methods.len() {
             return Err(format!("method {} out of range", method.reference.0));
         }
@@ -1100,7 +1157,7 @@ impl Program {
         let Some(code) = &method.code else {
             return Ok(());
         };
-        if method.access_flags & 0x500 != 0 {
+        if method.access.intersects(Access::ABSTRACT | Access::NATIVE) {
             return Err("abstract/native method has code".to_string());
         }
         self.validate_code(code, parameters)
@@ -1535,17 +1592,17 @@ mod tests {
             .into_boxed_slice(),
             method_handles: Box::new([]),
             call_sites: Box::new([]),
-            classes: vec![Class {
+            classes: vec![ClassDef {
                 ty: TypeId(0),
-                access_flags: 0,
+                access: Access::NONE,
                 superclass: None,
                 interfaces: Box::new([]),
                 source_file: None,
                 static_fields: Box::new([]),
                 instance_fields: Box::new([]),
-                direct_methods: vec![Method {
+                direct_methods: vec![MethodDef {
                     reference: MethodId(0),
-                    access_flags: 0,
+                    access: Access::NONE,
                     code: Some(Arc::new(Code {
                         registers: 2,
                         ins: 0,
@@ -1871,7 +1928,7 @@ mod tests {
             Box::new(|p| p.classes[0].interfaces = vec![TypeId(0), TypeId(0)].into_boxed_slice()),
             Box::new(move |p| {
                 p.fields = vec![field].into_boxed_slice();
-                let member = Field { reference: FieldId(0), access_flags: 0, annotations: Box::new([]), initial_value: None };
+                let member = Field { reference: FieldId(0), access: Access::NONE, annotations: Box::new([]), initial_value: None };
                 p.classes[0].static_fields = vec![member.clone()].into_boxed_slice();
                 p.classes[0].instance_fields = vec![member].into_boxed_slice();
             }),
@@ -1912,7 +1969,7 @@ mod tests {
             aligned(&mut program);
             program.strings[1] = Arc::from(name);
             let method = &mut program.classes[0].direct_methods[0];
-            method.access_flags = flags;
+            method.access = Access(flags);
             if flags & 0x500 != 0 {
                 method.code = None;
             }
@@ -1961,7 +2018,7 @@ mod tests {
             .into_boxed_slice();
         field_mismatch.classes[0].static_fields = vec![Field {
             reference: FieldId(0),
-            access_flags: 0,
+            access: Access::NONE,
             annotations: Box::new([]),
             initial_value: None,
         }]
