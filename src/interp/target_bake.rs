@@ -5,15 +5,11 @@ pub(super) struct TargetCall<'a> {
     pub(super) frame: &'a CallFrame<'a>,
 }
 #[cold]
-pub(super) fn redirect_idx(pre: &crate::opcode::PredecodedCode, code: &CodeItem, target_pc: usize) -> Result<usize, VmError> {
-    if target_pc >= code.insns.len() {
-        return Ok(pre.insns.len());
+pub(super) fn redirect_idx(pre: &crate::opcode::PredecodedCode, _code: &CodeItem, target_idx: usize) -> Result<usize, VmError> {
+    if target_idx > pre.insns.len() {
+        return Err(format!("instruction index out of bounds: {}", target_idx).into());
     }
-    let idx = pre.pc_to_idx.get(target_pc).copied().unwrap_or(u32::MAX) as usize;
-    if idx >= pre.insns.len() {
-        return Err(format!("PC out of bounds or invalid: {}", target_pc).into());
-    }
-    Ok(idx)
+    Ok(target_idx)
 }
 #[cold]
 #[inline(never)]
@@ -59,7 +55,7 @@ pub(super) fn native_error_target(vm: &mut Vm, call: &TargetCall, err: String, r
 
     vm.caught_exception = Some(ex_id);
     let invoke_pc = call.frame.pc;
-    if let Some(target_pc) = find_catch_handler(vm, call.dex, call.frame.code, invoke_pc, &dex_name) {
+    if let Some(target_pc) = find_catch_handler(vm, call.dex, call.caller_pre, invoke_pc, &dex_name) {
         return Ok(Some(redirect_idx(call.caller_pre, call.frame.code, target_pc)?));
     }
     if !record_before_catch {
@@ -228,7 +224,7 @@ pub(super) fn dex_error_redirect(vm: &mut Vm, call: &TargetCall, err: VmError) -
         _ => crate::vm::intern_class_name("Ljava/lang/Throwable;"),
     };
     let invoke_pc = call.frame.pc;
-    if let Some(target_pc) = find_catch_handler(vm, call.dex, call.frame.code, invoke_pc, ex_class) {
+    if let Some(target_pc) = find_catch_handler(vm, call.dex, call.caller_pre, invoke_pc, ex_class) {
         return Ok(Some(redirect_idx(call.caller_pre, call.frame.code, target_pc)?));
     }
     Err(err)

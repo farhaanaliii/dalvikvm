@@ -31,7 +31,7 @@ impl Vm {
         for dex in &self.dex_files {
             if let Some(src) = dex.get_source_file(class_name) {
                 let line = if debug_info_off != 0 {
-                    dex.get_line_number(debug_info_off, pc)
+                    dex.line_number(debug_info_off, pc)
                 } else {
                     None
                 };

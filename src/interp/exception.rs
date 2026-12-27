@@ -25,9 +25,8 @@ pub(super) fn throw_pending_oom(
     vm.caught_exception = Some(ex_id);
     vm.record_exception_trace(ex_id);
 
-    if let Some(target_pc) = find_catch_handler(vm, dex, frame.code, pc_before, "Ljava/lang/OutOfMemoryError;") {
-        let idx = pre.pc_to_idx.get(target_pc).copied().unwrap_or(u32::MAX) as usize;
-        frame.pc = pre.insn_pcs.get(idx).copied().unwrap_or(target_pc as u32) as usize;
+    if let Some(idx) = find_catch_handler(vm, dex, pre, pc_before, "Ljava/lang/OutOfMemoryError;") {
+        frame.pc = idx;
         return Some(Ok(idx));
     }
 
@@ -66,9 +65,8 @@ pub(super) fn throw_new_exception(
     vm.caught_exception = Some(ex_id);
     vm.record_exception_trace(ex_id);
 
-    if let Some(target_pc) = find_catch_handler(vm, dex, frame.code, pc_before, ex_desc) {
-        let idx = pre.pc_to_idx.get(target_pc).copied().unwrap_or(u32::MAX) as usize;
-        frame.pc = pre.insn_pcs.get(idx).copied().unwrap_or(target_pc as u32) as usize;
+    if let Some(idx) = find_catch_handler(vm, dex, pre, pc_before, ex_desc) {
+        frame.pc = idx;
         return Ok(idx);
     }
 
@@ -83,26 +81,25 @@ pub(super) fn throw_new_exception(
 pub(super) fn find_catch_handler(
     vm: &Vm,
     dex: &DexFile,
-    code: &CodeItem,
-    pc: usize,
+    pre: &crate::opcode::PredecodedCode,
+    insn_idx: usize,
     ex_class: &str,
 ) -> Option<usize> {
-    let pc_u32 = pc as u32;
-    for try_item in &code.tries {
-        if pc_u32 >= try_item.start_addr && pc_u32 < try_item.start_addr + (try_item.insn_count as u32)
-            && let Some(handler) = code.handlers.iter().find(|h| h.offset == try_item.handler_off) {
-            for &(type_idx, addr) in &handler.pairs {
-                if let Some(type_name) = dex.get_type_name(type_idx)
-                    && (is_type_compatible(vm, ex_class, type_name) || is_exception_subclass(ex_class, type_name)) {
-                    return Some(addr as usize);
+    for item in pre.tries.iter() {
+        if insn_idx >= item.start.index() && insn_idx < item.end.index() {
+            for handler in &item.handlers {
+                match handler.catch {
+                    Some(catch) => {
+                        if let Some(type_name) = dex.get_type_name(catch.0)
+                            && (is_type_compatible(vm, ex_class, type_name) || is_exception_subclass(ex_class, type_name)) {
+                            return Some(handler.target.index());
+                        }
+                    }
+                    None => return Some(handler.target.index()),
                 }
-            }
-            if let Some(addr) = handler.catch_all_addr {
-                return Some(addr as usize);
             }
         }
     }
-
     None
 }
 

@@ -81,147 +81,59 @@ pub(super) fn iput_wide_fallback_cold(vm: &mut Vm, dex: &DexFile, obj_id: u32, i
     }
 }
 
-// Payload pseudo-instructions are guest-controlled: the offset, ident,
-// declared size, and every word read from the payload are bounds-checked
-// against the code item before use. Malformed payloads fall through /
-// no-op instead of panicking the host.
-pub(super) fn payload_pc(frame: &CallFrame, pre: &crate::opcode::PredecodedCode, insn_idx: usize, insn: &DecodedInsn, ident: u16) -> Option<usize> {
-    let pc = pre.insn_pcs.get(insn_idx).copied()? as i64 + insn.literal;
-    let pc = usize::try_from(pc).ok()?;
-    if frame.code.insns.get(pc) == Some(&ident) {
-        Some(pc)
-    } else {
-        None
-    }
-}
-
-pub(super) fn payload_i32(insns: &[u16], pc: usize) -> Option<i32> {
-    let low = *insns.get(pc)? as u32;
-    let high = *insns.get(pc + 1)? as u32;
-    Some((low | (high << 16)) as i32)
-}
-
-pub(super) fn switch_target_idx(frame: &CallFrame, pre: &crate::opcode::PredecodedCode, insn_idx: usize, target_offset: i32) -> Option<usize> {
-    if target_offset == 0 {
-        return None;
-    }
-
-    let target_pc = usize::try_from(pre.insn_pcs.get(insn_idx).copied()? as i64 + target_offset as i64).ok()?;
-    let idx = pre.pc_to_idx.get(target_pc).copied()? as usize;
-    if idx < pre.insns.len() && target_pc < frame.code.insns.len() {
-        Some(idx)
-    } else {
-        None
-    }
-}
-
+// Payloads arrive validated in the IR side table; targets are
+// instruction indexes and fill data is plain bytes.
 #[cold]
 #[inline(never)]
-pub(super) fn fill_array_data_cold(vm: &mut Vm, frame: &CallFrame, pre: &crate::opcode::PredecodedCode, insn_idx: usize, insn: &DecodedInsn) {
+pub(super) fn fill_array_data_cold(vm: &mut Vm, frame: &CallFrame, pre: &crate::opcode::PredecodedCode, _insn_idx: usize, insn: &DecodedInsn) {
     let arr_id = frame.get_reg(insn.va);
-    let Some(table_pc) = payload_pc(frame, pre, insn_idx, insn, 0x0300) else {
+    let Some(crate::ir::Payload::FillArray { element_width, size, data: bytes }) = pre.payloads.get(insn.index as usize) else {
         return;
     };
-    if table_pc + 4 <= frame.code.insns.len() {
-        let elem_width = frame.code.insns[table_pc + 1] as usize;
-        let size = (frame.code.insns[table_pc + 2] as u32
-            | ((frame.code.insns[table_pc + 3] as u32) << 16)) as usize;
-
-        let data_start = table_pc + 4;
-        if let Some(DalvikObject::Array { data, .. }) = vm.heap.get_mut(arr_id) {
-            let (expected_width, array_len) = match &*data {
-                ArrayData::Boolean(v) => (1, v.len()),
-                ArrayData::Byte(v) => (1, v.len()),
-                ArrayData::Char(v) => (2, v.len()),
-                ArrayData::Short(v) => (2, v.len()),
-                ArrayData::Int(v) => (4, v.len()),
-                ArrayData::Float(v) => (4, v.len()),
-                ArrayData::Long(v) => (8, v.len()),
-                ArrayData::Double(v) => (8, v.len()),
-                ArrayData::Object(_) => return,
-            };
-
-            if elem_width != expected_width {
-                return;
-            }
-
-            let effective = size.min(array_len);
-            let units_needed = if expected_width == 1 { effective.div_ceil(2) } else { effective * (expected_width / 2) };
-            if data_start + units_needed > frame.code.insns.len() {
-                return;
-            }
-            match data {
-                ArrayData::Int(v) => {
-                    for (i, item) in v.iter_mut().enumerate().take(size) {
-                        let low = frame.code.insns[data_start + i * 2] as u32;
-                        let high = frame.code.insns[data_start + i * 2 + 1] as u32;
-                        *item = (low | (high << 16)) as i32;
-                    }
-                }
-
-                ArrayData::Byte(v) => {
-                    for i in 0..size.min(v.len()) {
-                        let unit = frame.code.insns[data_start + i / 2];
-                        let byte = if i % 2 == 0 { unit & 0xff } else { unit >> 8 };
-                        if i < v.len() {
-                            v[i] = byte as u8 as i8;
-                        }
-                    }
-                }
-
-                ArrayData::Boolean(v) => {
-                    for i in 0..size.min(v.len()) {
-                        let unit = frame.code.insns[data_start + i / 2];
-                        let byte = if i % 2 == 0 { unit & 0xff } else { unit >> 8 };
-                        if i < v.len() {
-                            v[i] = byte as u8;
-                        }
-                    }
-                }
-
-                ArrayData::Char(v) => {
-                    for (i, item) in v.iter_mut().enumerate().take(size) {
-                        *item = frame.code.insns[data_start + i];
-                    }
-                }
-
-                ArrayData::Short(v) => {
-                    for (i, item) in v.iter_mut().enumerate().take(size) {
-                        *item = frame.code.insns[data_start + i] as i16;
-                    }
-                }
-
-                ArrayData::Float(v) => {
-                    for (i, item) in v.iter_mut().enumerate().take(size) {
-                        let low = frame.code.insns[data_start + i * 2] as u32;
-                        let high = frame.code.insns[data_start + i * 2 + 1] as u32;
-                        *item = f32::from_bits(low | (high << 16));
-                    }
-                }
-
-                ArrayData::Long(v) => {
-                    for (i, item) in v.iter_mut().enumerate().take(size) {
-                        let mut bits = 0u64;
-                        for k in 0..4 {
-                            bits |= (frame.code.insns[data_start + i * 4 + k] as u64) << (16 * k);
-                        }
-                        *item = bits as i64;
-                    }
-                }
-
-                ArrayData::Double(v) => {
-                    for (i, item) in v.iter_mut().enumerate().take(size) {
-                        let mut bits = 0u64;
-                        for k in 0..4 {
-                            bits |= (frame.code.insns[data_start + i * 4 + k] as u64) << (16 * k);
-                        }
-                        *item = f64::from_bits(bits);
-                    }
-                }
-
-                _ => {}
-            }
-        }
+    let Some(DalvikObject::Array { data, .. }) = vm.heap.get_mut(arr_id) else {
+        return;
+    };
+    let expected_width = match &*data {
+        ArrayData::Boolean(_) | ArrayData::Byte(_) => 1,
+        ArrayData::Char(_) | ArrayData::Short(_) => 2,
+        ArrayData::Int(_) | ArrayData::Float(_) => 4,
+        ArrayData::Long(_) | ArrayData::Double(_) => 8,
+        ArrayData::Object(_) => return,
+    };
+    if *element_width as usize != expected_width {
+        return;
+    }
+    let array_len = match &*data {
+        ArrayData::Boolean(v) => v.len(),
+        ArrayData::Byte(v) => v.len(),
+        ArrayData::Char(v) => v.len(),
+        ArrayData::Short(v) => v.len(),
+        ArrayData::Int(v) => v.len(),
+        ArrayData::Float(v) => v.len(),
+        ArrayData::Long(v) => v.len(),
+        ArrayData::Double(v) => v.len(),
+        ArrayData::Object(v) => v.len(),
+    };
+    let count = (*size as usize).min(array_len);
+    if bytes.len() < count * expected_width {
+        return;
+    }
+    let word = |i: usize| -> u64 {
+        bytes[i * expected_width..(i + 1) * expected_width]
+            .iter()
+            .enumerate()
+            .fold(0u64, |acc, (k, byte)| acc | ((*byte as u64) << (8 * k)))
+    };
+    match data {
+        ArrayData::Boolean(v) => v.iter_mut().take(count).enumerate().for_each(|(i, item)| *item = word(i) as u8),
+        ArrayData::Byte(v) => v.iter_mut().take(count).enumerate().for_each(|(i, item)| *item = word(i) as i8),
+        ArrayData::Char(v) => v.iter_mut().take(count).enumerate().for_each(|(i, item)| *item = word(i) as u16),
+        ArrayData::Short(v) => v.iter_mut().take(count).enumerate().for_each(|(i, item)| *item = word(i) as i16),
+        ArrayData::Int(v) => v.iter_mut().take(count).enumerate().for_each(|(i, item)| *item = word(i) as i32),
+        ArrayData::Float(v) => v.iter_mut().take(count).enumerate().for_each(|(i, item)| *item = f32::from_bits(word(i) as u32)),
+        ArrayData::Long(v) => v.iter_mut().take(count).enumerate().for_each(|(i, item)| *item = word(i) as i64),
+        ArrayData::Double(v) => v.iter_mut().take(count).enumerate().for_each(|(i, item)| *item = f64::from_bits(word(i))),
+        ArrayData::Object(_) => {}
     }
 }
 
@@ -230,7 +142,7 @@ pub(super) fn fill_array_data_cold(vm: &mut Vm, frame: &CallFrame, pre: &crate::
 pub(super) fn throw_cold(vm: &mut Vm, dex: &DexFile, frame: &CallFrame, pre: &crate::opcode::PredecodedCode, insn_idx: usize, insn: &DecodedInsn) -> Result<usize, VmError> {
     let thrown = frame.get_reg(insn.va);
     let ex_id = if thrown == 0 || !matches!(vm.heap.get(thrown), Some(DalvikObject::Instance { .. })) { new_exception_id(vm, "Ljava/lang/NullPointerException;", "throw with null exception") } else { thrown };
-    let pc_before = pre.insn_pcs[insn_idx] as usize;
+    let pc_before = insn_idx;
     vm.update_top_pc(pc_before);
     vm.caught_exception = Some(ex_id);
     vm.record_exception_trace(ex_id);
@@ -246,8 +158,8 @@ pub(super) fn throw_cold(vm: &mut Vm, dex: &DexFile, frame: &CallFrame, pre: &cr
         _ => (crate::vm::intern_class_name("Ljava/lang/Throwable;"), String::new()),
     };
 
-    if let Some(target_pc) = find_catch_handler(vm, dex, frame.code, pc_before, ex_class) {
-        return Ok(pre.pc_to_idx.get(target_pc).copied().unwrap_or(u32::MAX) as usize);
+    if let Some(idx) = find_catch_handler(vm, dex, pre, pc_before, ex_class) {
+        return Ok(idx);
     }
 
     let formatted = vm.format_exception(ex_id);
@@ -260,51 +172,16 @@ pub(super) fn throw_cold(vm: &mut Vm, dex: &DexFile, frame: &CallFrame, pre: &cr
 
 #[cold]
 #[inline(never)]
-pub(super) fn switch_cold(frame: &CallFrame, pre: &crate::opcode::PredecodedCode, insn_idx: usize, insn: &DecodedInsn) -> Option<usize> {
+pub(super) fn switch_cold(frame: &CallFrame, pre: &crate::opcode::PredecodedCode, _insn_idx: usize, insn: &DecodedInsn) -> Option<usize> {
     let test_val = frame.get_reg(insn.va) as i32;
-    let insns = &frame.code.insns;
-
-    if insn.opcode == Opcode::PackedSwitch {
-        let table_pc = payload_pc(frame, pre, insn_idx, insn, 0x0100)?;
-        let size = *insns.get(table_pc + 1)? as usize;
-        if table_pc.checked_add(4 + size * 2)? > insns.len() {
-            return None;
+    match pre.payloads.get(insn.index as usize)? {
+        crate::ir::Payload::PackedSwitch { first_key, targets } => {
+            let idx = (test_val as i64 - *first_key as i64) as usize;
+            targets.get(idx).map(|target| target.index())
         }
-
-        let low = payload_i32(insns, table_pc + 2)? as i64;
-        let value = test_val as i64;
-        if value < low || value >= low + size as i64 {
-            return None;
+        crate::ir::Payload::SparseSwitch { keys, targets } => {
+            keys.binary_search(&test_val).ok().map(|idx| targets[idx].index())
         }
-
-        let idx = (value - low) as usize;
-        let target_offset = payload_i32(insns, table_pc + 4 + idx * 2)?;
-        return switch_target_idx(frame, pre, insn_idx, target_offset);
+        _ => None,
     }
-
-    let table_pc = payload_pc(frame, pre, insn_idx, insn, 0x0200)?;
-    let size = *insns.get(table_pc + 1)? as usize;
-    if table_pc.checked_add(2 + size * 4)? > insns.len() {
-        return None;
-    }
-
-    let keys_start = table_pc + 2;
-    let targets_start = keys_start + size * 2;
-    let mut lo = 0usize;
-    let mut hi = size;
-    while lo < hi {
-        let mid = lo + (hi - lo) / 2;
-        let key = payload_i32(insns, keys_start + mid * 2)?;
-
-        if key == test_val {
-            let target_offset = payload_i32(insns, targets_start + mid * 2)?;
-            return switch_target_idx(frame, pre, insn_idx, target_offset);
-        } else if key < test_val {
-            lo = mid + 1;
-        } else {
-            hi = mid;
-        }
-    }
-
-    None
 }

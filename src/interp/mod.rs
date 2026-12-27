@@ -84,6 +84,39 @@ fn with_high_key<R>(field_name: &str, f: impl FnOnce(&str) -> R) -> R {
     }
 }
 
+#[inline(never)]
+fn apply_static_initials(vm: &mut Vm, desc: &str, initials: &[(u32, crate::ir::AnnotationValue, Arc<DexFile>)]) {
+    use crate::ir::AnnotationValue as V;
+    for (field_idx, value, dex) in initials {
+        let name = &dex.strings[dex.fields[*field_idx as usize].name_idx as usize];
+        let bits = match value {
+            V::Byte(v) => *v as i64 as u64,
+            V::Short(v) => *v as i64 as u64,
+            V::Char(v) => *v as u64,
+            V::Int(v) => *v as i64 as u64,
+            V::Long(v) => *v as u64,
+            V::Float(v) => v.to_bits() as u64,
+            V::Double(v) => v.to_bits(),
+            V::Boolean(v) => *v as u64,
+            V::Null => 0,
+            V::String(id) => dex.strings.get(id.index()).map(|text| vm.get_or_create_interned_string(text) as u64).unwrap_or(0),
+            V::Type(id) => dex.type_names.get(id.index()).map(|text| vm.get_or_create_class_object(text) as u64).unwrap_or(0),
+            V::Field(id) | V::Enum(id) => {
+                let Some(reference) = dex.fields.get(id.index()) else { continue };
+                let Some(decl) = dex.type_names.get(reference.class_idx as usize) else { continue };
+                let Some(field_name) = dex.strings.get(reference.name_idx as usize) else { continue };
+                let (decl, field_name) = (decl.to_string(), field_name.to_string());
+                if decl != desc {
+                    let _ = ensure_class_initialized_vm_error(vm, &decl);
+                }
+                vm.get_static_field_resolved(&decl, &field_name)
+            }
+            V::Array(_) | V::Annotation(_) => continue,
+        };
+        vm.set_static_initial(desc, name, bits);
+    }
+}
+
 #[inline]
 pub fn ensure_class_initialized(vm: &mut Vm, class_name: &str) -> Result<(), String> {
     ensure_class_initialized_vm_error(vm, class_name).map_err(|e| e.into_message())
@@ -110,7 +143,8 @@ pub(crate) fn ensure_class_initialized_vm_error(vm: &mut Vm, class_name: &str) -
     // blocked, slept, or was preempted inside <clinit>, and a failed
     // <clinit> left the class permanently "initialized". The visited
     // set keeps a hierarchy cycle terminating.
-    type ClinitChainEntry = (String, Option<(Arc<DexFile>, ProtoId, Arc<CodeItem>)>);
+    type StaticInitial = (u32, crate::ir::AnnotationValue, Arc<DexFile>);
+    type ClinitChainEntry = (String, Option<(Arc<DexFile>, ProtoId, Arc<CodeItem>)>, Vec<StaticInitial>, Option<String>);
     let mut chain: Vec<ClinitChainEntry> = Vec::new();
     let mut visited: Vec<String> = Vec::new();
     let mut current = class_name.to_string();
@@ -124,15 +158,32 @@ pub(crate) fn ensure_class_initialized_vm_error(vm: &mut Vm, class_name: &str) -
         if visited.iter().any(|seen| seen == desc.as_ref()) {
             break;
         }
+        // An initialized class implies its superclasses finished
+        // first; do not re-parse their initials or search for
+        // their <clinit> again on every subclass first touch.
+        if vm.initialized_classes.contains(desc.as_ref()) {
+            break;
+        }
         visited.push(desc.to_string());
 
         let mut super_to_init = None;
         let mut found_clinit = None;
+        let mut initials: Vec<StaticInitial> = Vec::new();
+        let mut program_error = None;
         for dex in &vm.dex_files {
             if let Some(def) = dex.find_class(desc.as_ref()) {
                 if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff
                     && let Some(super_name) = dex.get_type_name(def.superclass_idx) {
                     super_to_init = Some(super_name.to_string());
+                }
+
+                match crate::ir::dex::static_initials_for(dex, def) {
+                    Ok(values) => {
+                        for (field_idx, value) in values {
+                            initials.push((field_idx, value, Arc::clone(dex)));
+                        }
+                    }
+                    Err(err) => program_error = Some(err),
                 }
 
                 for m in &def.direct_methods {
@@ -148,7 +199,7 @@ pub(crate) fn ensure_class_initialized_vm_error(vm: &mut Vm, class_name: &str) -
             }
         }
 
-        chain.push((desc.into_owned(), found_clinit));
+        chain.push((desc.into_owned(), found_clinit, initials, program_error));
         match super_to_init {
             Some(super_name) => current = super_name,
             None => break,
@@ -161,7 +212,7 @@ pub(crate) fn ensure_class_initialized_vm_error(vm: &mut Vm, class_name: &str) -
     // from the owning thread returns immediately, per JVMS 5.5.
     let me = crate::threading::thread_key();
     let total = chain.len();
-    for (position, (desc, found_clinit)) in chain.into_iter().rev().enumerate() {
+    for (position, (desc, found_clinit, initials, program_error)) in chain.into_iter().rev().enumerate() {
         loop {
             if vm.initialized_classes.contains(desc.as_str()) {
                 break;
@@ -176,9 +227,17 @@ pub(crate) fn ensure_class_initialized_vm_error(vm: &mut Vm, class_name: &str) -
                 Some(_) => crate::threading::sleep_releasing(std::time::Duration::from_millis(1)),
                 None => {
                     vm.class_initializing.insert(desc.clone(), me);
-                    let result = match &found_clinit {
-                        Some((clinit_dex, proto, code)) => execute_method(vm, clinit_dex, &desc, "<clinit>", proto, code, &[]),
-                        None => Ok(0),
+                    let result = match &program_error {
+                        Some(err) => Err(VmError::from(err.clone())),
+                        None => {
+                            if !initials.is_empty() {
+                                apply_static_initials(vm, &desc, &initials);
+                            }
+                            match &found_clinit {
+                                Some((clinit_dex, proto, code)) => execute_method(vm, clinit_dex, &desc, "<clinit>", proto, code, &[]),
+                                None => Ok(0),
+                            }
+                        }
                     };
                     vm.class_initializing.remove(desc.as_str());
 
@@ -250,10 +309,10 @@ pub fn execute_method(
     code: &CodeItem,
     args: &[u32],
 ) -> Result<u64, VmError> {
+    let pre = code.predecoded(dex).map_err(VmError::from)?;
     crate::threading::acquire();
     crate::vm::exec_enter(vm);
 
-    let pre = code.predecoded.get_or_init(|| crate::opcode::predecode_code(&code.insns, code.registers_size));
     let layout = CalleeLayout::compute(code, pre);
     let res = execute_method_nested(vm, DexCall { dex, class_name, method_name, proto, code, pre, layout }, CallArgs::contiguous(args));
     crate::vm::exec_exit();
@@ -350,7 +409,7 @@ fn execute_method_internal<const PROFILING: bool>(vm: &mut Vm, call: DexCall<'_>
 
         macro_rules! throw_catchable {
             ($desc:expr, $msg:expr) => {{
-                match throw_new_exception(vm, dex, &mut frame, pre, pre.insn_pcs[insn_idx] as usize, $desc, $msg) {
+                match throw_new_exception(vm, dex, &mut frame, pre, insn_idx, $desc, $msg) {
                     Ok(next_idx) => {
                         insn_idx = next_idx;
                         continue;
@@ -369,7 +428,7 @@ fn execute_method_internal<const PROFILING: bool>(vm: &mut Vm, call: DexCall<'_>
         macro_rules! surface_pending_oom {
             () => {{
                 if vm.pending_oom {
-                    if let Some(res) = throw_pending_oom(vm, dex, &mut frame, pre, pre.insn_pcs[insn_idx] as usize) {
+                    if let Some(res) = throw_pending_oom(vm, dex, &mut frame, pre, insn_idx) {
                         match res {
                             Ok(next_idx) => {
                                 insn_idx = next_idx;
@@ -419,11 +478,7 @@ fn execute_method_internal<const PROFILING: bool>(vm: &mut Vm, call: DexCall<'_>
                     let val = frame.get_reg(insn.vb);
                     frame.set_reg(insn.va, val);
                 }
-                Opcode::MoveFrom16 | Opcode::MoveObjectFrom16 | Opcode::Move16 | Opcode::MoveObject16 => {
-                    let val = frame.get_reg(insn.vb);
-                    frame.set_reg(insn.va, val);
-                }
-                Opcode::MoveWide | Opcode::MoveWideFrom16 | Opcode::MoveWide16 => {
+                Opcode::MoveWide  => {
                     let val = frame.get_wide(insn.vb);
                     frame.set_wide(insn.va, val);
                 }
@@ -458,10 +513,7 @@ fn execute_method_internal<const PROFILING: bool>(vm: &mut Vm, call: DexCall<'_>
                     return Ok(val);
                 }
 
-                Opcode::Const4
-                | Opcode::Const16
-                | Opcode::Const
-                | Opcode::ConstHigh16 => {
+                Opcode::Const => {
                     frame.set_reg(insn.va, insn.literal as u32);
                 }
                 Opcode::ConstReturn => {
@@ -469,14 +521,11 @@ fn execute_method_internal<const PROFILING: bool>(vm: &mut Vm, call: DexCall<'_>
                     vm.return_val = insn.literal as u32 as u64;
                     return Ok(vm.return_val);
                 }
-                Opcode::ConstWide16
-                | Opcode::ConstWide32
-                | Opcode::ConstWide
-                | Opcode::ConstWideHigh16 => {
+                Opcode::ConstWide => {
                     frame.set_wide(insn.va, insn.literal as u64);
                 }
 
-                Opcode::ConstString | Opcode::ConstStringJumbo => {
+                Opcode::ConstString => {
                     let idx = insn.index as usize;
                     let obj_id = dex.interned_string_ids.get(idx).map(|cell| cell.load(std::sync::atomic::Ordering::Relaxed)).unwrap_or(0);
                     frame.set_reg(insn.va, if obj_id != 0 { obj_id } else { const_string_cold(vm, dex, idx, insn.index)? });
@@ -503,8 +552,8 @@ fn execute_method_internal<const PROFILING: bool>(vm: &mut Vm, call: DexCall<'_>
                     let obj_id = frame.get_reg(insn.va);
                     if obj_id != 0 {
                         let cid = vm.heap.class_id(obj_id);
-                        // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
-                        let cached = if cid != 0 { unsafe { pre.type_caches.get_unchecked(insn_idx) }.lookup(cid as u64, vm.cache_tag) } else { None };
+                        // SAFETY: Predecode builds every per-instruction cache block with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
+                        let cached = if cid != 0 { unsafe { &pre.caches.get_unchecked(insn_idx).type_cache }.lookup(cid as u64, vm.cache_tag) } else { None };
                         let ok = match cached {
                             Some(v) => v,
                             None => type_check_miss_cold(vm, dex, pre, TypeCheckMiss { insn_idx, insn, obj_id, cid, cast: true })?,
@@ -514,7 +563,7 @@ fn execute_method_internal<const PROFILING: bool>(vm: &mut Vm, call: DexCall<'_>
                             let target_type = dex.get_type_name(insn.index).unwrap_or("");
                             let message = format!("cannot be cast to {}", clean_class_name(target_type).replace('/', "."));
                             {
-                                let next_idx = throw_new_exception(vm, dex, &mut frame, pre, pre.insn_pcs[insn_idx] as usize, "Ljava/lang/ClassCastException;", &message)?;
+                                let next_idx = throw_new_exception(vm, dex, &mut frame, pre, insn_idx, "Ljava/lang/ClassCastException;", &message)?;
                                 insn_idx = next_idx;
                                 continue;
                             }
@@ -526,8 +575,8 @@ fn execute_method_internal<const PROFILING: bool>(vm: &mut Vm, call: DexCall<'_>
                     let mut is_inst = None;
                     let cid = if obj_id != 0 { vm.heap.class_id(obj_id) } else { 0 };
                     if cid != 0 {
-                        // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
-                        let cache = unsafe { pre.type_caches.get_unchecked(insn_idx) };
+                        // SAFETY: Predecode builds every per-instruction cache block with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
+                        let cache = unsafe { &pre.caches.get_unchecked(insn_idx).type_cache };
                         is_inst = cache.lookup(cid as u64, vm.cache_tag);
                     }
 
@@ -655,7 +704,7 @@ fn execute_method_internal<const PROFILING: bool>(vm: &mut Vm, call: DexCall<'_>
                     continue;
                 },
 
-                Opcode::Goto | Opcode::Goto16 | Opcode::Goto32 => {
+                Opcode::Goto => {
                     gc_poll!(insn);
                     insn_idx = insn.index as usize;
                     continue;
@@ -1122,8 +1171,8 @@ fn execute_method_internal<const PROFILING: bool>(vm: &mut Vm, call: DexCall<'_>
                 | Opcode::InvokeInterfaceRange => {
                     gc_poll!(always);
 
-                    // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
-                    frame.pc = if insn.vc != u16::MAX { insn.vc as usize } else { (unsafe { *pre.insn_pcs.get_unchecked(insn_idx) }) as usize };
+                    // SAFETY: Predecode builds every per-instruction cache block with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
+                    frame.pc = insn_idx;
                     if let Some(redirect_idx) = dispatch_invoke::<PROFILING>(vm, dex, &mut frame, pre, insn_idx, insn)? {
                         if redirect_idx >= pre.insns.len() {
                             break;
@@ -1456,183 +1505,19 @@ fn execute_method_internal<const PROFILING: bool>(vm: &mut Vm, call: DexCall<'_>
                     frame.set_wide(insn.va, (a % b).to_bits());
                 }
 
-                Opcode::AddInt2Addr => {
-                    let a = frame.get_reg(insn.va) as i32;
-                    let b = frame.get_reg(insn.vb) as i32;
-                    frame.set_reg(insn.va, a.wrapping_add(b) as u32);
-                }
-                Opcode::SubInt2Addr => {
-                    let a = frame.get_reg(insn.va) as i32;
-                    let b = frame.get_reg(insn.vb) as i32;
-                    frame.set_reg(insn.va, a.wrapping_sub(b) as u32);
-                }
-                Opcode::MulInt2Addr => {
-                    let a = frame.get_reg(insn.va) as i32;
-                    let b = frame.get_reg(insn.vb) as i32;
-                    frame.set_reg(insn.va, a.wrapping_mul(b) as u32);
-                }
 
-                Opcode::DivInt2Addr => {
-                    let a = frame.get_reg(insn.va) as i32;
-                    let b = frame.get_reg(insn.vb) as i32;
-                    if b == 0 {
-                        throw_catchable!("Ljava/lang/ArithmeticException;", "/ by zero");
-                    }
 
-                    frame.set_reg(insn.va, a.wrapping_div(b) as u32);
-                }
 
-                Opcode::RemInt2Addr => {
-                    let a = frame.get_reg(insn.va) as i32;
-                    let b = frame.get_reg(insn.vb) as i32;
-                    if b == 0 {
-                        throw_catchable!("Ljava/lang/ArithmeticException;", "/ by zero");
-                    }
 
-                    frame.set_reg(insn.va, a.wrapping_rem(b) as u32);
-                }
 
-                Opcode::AndInt2Addr => {
-                    frame.set_reg(insn.va, frame.get_reg(insn.va) & frame.get_reg(insn.vb));
-                }
-                Opcode::OrInt2Addr => {
-                    frame.set_reg(insn.va, frame.get_reg(insn.va) | frame.get_reg(insn.vb));
-                }
-                Opcode::XorInt2Addr => {
-                    frame.set_reg(insn.va, frame.get_reg(insn.va) ^ frame.get_reg(insn.vb));
-                }
 
-                Opcode::ShlInt2Addr => {
-                    let a = frame.get_reg(insn.va);
-                    let shift = frame.get_reg(insn.vb) & 0x1f;
-                    frame.set_reg(insn.va, a << shift);
-                }
-                Opcode::ShrInt2Addr => {
-                    let a = frame.get_reg(insn.va) as i32;
-                    let shift = frame.get_reg(insn.vb) & 0x1f;
-                    frame.set_reg(insn.va, (a >> shift) as u32);
-                }
-                Opcode::UshrInt2Addr => {
-                    let a = frame.get_reg(insn.va);
-                    let shift = frame.get_reg(insn.vb) & 0x1f;
-                    frame.set_reg(insn.va, a >> shift);
-                }
 
-                Opcode::AddLong2Addr => {
-                    let a = frame.get_wide(insn.va) as i64;
-                    let b = frame.get_wide(insn.vb) as i64;
-                    frame.set_wide(insn.va, a.wrapping_add(b) as u64);
-                }
-                Opcode::SubLong2Addr => {
-                    let a = frame.get_wide(insn.va) as i64;
-                    let b = frame.get_wide(insn.vb) as i64;
-                    frame.set_wide(insn.va, a.wrapping_sub(b) as u64);
-                }
-                Opcode::MulLong2Addr => {
-                    let a = frame.get_wide(insn.va) as i64;
-                    let b = frame.get_wide(insn.vb) as i64;
-                    frame.set_wide(insn.va, a.wrapping_mul(b) as u64);
-                }
 
-                Opcode::DivLong2Addr => {
-                    let a = frame.get_wide(insn.va) as i64;
-                    let b = frame.get_wide(insn.vb) as i64;
-                    if b == 0 {
-                        throw_catchable!("Ljava/lang/ArithmeticException;", "/ by zero");
-                    }
 
-                    frame.set_wide(insn.va, a.wrapping_div(b) as u64);
-                }
 
-                Opcode::RemLong2Addr => {
-                    let a = frame.get_wide(insn.va) as i64;
-                    let b = frame.get_wide(insn.vb) as i64;
-                    if b == 0 {
-                        throw_catchable!("Ljava/lang/ArithmeticException;", "/ by zero");
-                    }
 
-                    frame.set_wide(insn.va, a.wrapping_rem(b) as u64);
-                }
 
-                Opcode::AndLong2Addr => {
-                    frame.set_wide(insn.va, frame.get_wide(insn.va) & frame.get_wide(insn.vb));
-                }
-                Opcode::OrLong2Addr => {
-                    frame.set_wide(insn.va, frame.get_wide(insn.va) | frame.get_wide(insn.vb));
-                }
-                Opcode::XorLong2Addr => {
-                    frame.set_wide(insn.va, frame.get_wide(insn.va) ^ frame.get_wide(insn.vb));
-                }
 
-                Opcode::ShlLong2Addr => {
-                    let a = frame.get_wide(insn.va);
-                    let shift = frame.get_reg(insn.vb) & 0x3f;
-                    frame.set_wide(insn.va, a << shift);
-                }
-                Opcode::ShrLong2Addr => {
-                    let a = frame.get_wide(insn.va) as i64;
-                    let shift = frame.get_reg(insn.vb) & 0x3f;
-                    frame.set_wide(insn.va, (a >> shift) as u64);
-                }
-                Opcode::UshrLong2Addr => {
-                    let a = frame.get_wide(insn.va);
-                    let shift = frame.get_reg(insn.vb) & 0x3f;
-                    frame.set_wide(insn.va, a >> shift);
-                }
-
-                Opcode::AddFloat2Addr => {
-                    let a = f32::from_bits(frame.get_reg(insn.va));
-                    let b = f32::from_bits(frame.get_reg(insn.vb));
-                    frame.set_reg(insn.va, (a + b).to_bits());
-                }
-                Opcode::SubFloat2Addr => {
-                    let a = f32::from_bits(frame.get_reg(insn.va));
-                    let b = f32::from_bits(frame.get_reg(insn.vb));
-                    frame.set_reg(insn.va, (a - b).to_bits());
-                }
-                Opcode::MulFloat2Addr => {
-                    let a = f32::from_bits(frame.get_reg(insn.va));
-                    let b = f32::from_bits(frame.get_reg(insn.vb));
-                    frame.set_reg(insn.va, (a * b).to_bits());
-                }
-
-                Opcode::DivFloat2Addr => {
-                    let a = f32::from_bits(frame.get_reg(insn.va));
-                    let b = f32::from_bits(frame.get_reg(insn.vb));
-                    frame.set_reg(insn.va, (a / b).to_bits());
-                }
-                Opcode::RemFloat2Addr => {
-                    let a = f32::from_bits(frame.get_reg(insn.va));
-                    let b = f32::from_bits(frame.get_reg(insn.vb));
-                    frame.set_reg(insn.va, (a % b).to_bits());
-                }
-
-                Opcode::AddDouble2Addr => {
-                    let a = f64::from_bits(frame.get_wide(insn.va));
-                    let b = f64::from_bits(frame.get_wide(insn.vb));
-                    frame.set_wide(insn.va, (a + b).to_bits());
-                }
-                Opcode::SubDouble2Addr => {
-                    let a = f64::from_bits(frame.get_wide(insn.va));
-                    let b = f64::from_bits(frame.get_wide(insn.vb));
-                    frame.set_wide(insn.va, (a - b).to_bits());
-                }
-                Opcode::MulDouble2Addr => {
-                    let a = f64::from_bits(frame.get_wide(insn.va));
-                    let b = f64::from_bits(frame.get_wide(insn.vb));
-                    frame.set_wide(insn.va, (a * b).to_bits());
-                }
-
-                Opcode::DivDouble2Addr => {
-                    let a = f64::from_bits(frame.get_wide(insn.va));
-                    let b = f64::from_bits(frame.get_wide(insn.vb));
-                    frame.set_wide(insn.va, (a / b).to_bits());
-                }
-                Opcode::RemDouble2Addr => {
-                    let a = f64::from_bits(frame.get_wide(insn.va));
-                    let b = f64::from_bits(frame.get_wide(insn.vb));
-                    frame.set_wide(insn.va, (a % b).to_bits());
-                }
 
                 Opcode::AddLitIfEq
                 | Opcode::AddLitIfNe
@@ -1731,6 +1616,10 @@ fn execute_method_internal<const PROFILING: bool>(vm: &mut Vm, call: DexCall<'_>
                     let shift = (insn.literal as u32) & 0x1f;
                     frame.set_reg(insn.va, a >> shift);
                 }
+
+                Opcode::InvokePolymorphic | Opcode::InvokeCustom | Opcode::ConstMethodHandle | Opcode::ConstMethodType => {
+                    throw_catchable!("Ljava/lang/IncompatibleClassChangeError;", "method handle and call site execution is not implemented");
+                }
             }
 
             insn_idx += 1;
@@ -1751,7 +1640,7 @@ fn execute_method_internal<const PROFILING: bool>(vm: &mut Vm, call: DexCall<'_>
 
     let res = match result {
         Err(mut err) if !err.fault_attached() => {
-            let fault_pc = pre.insn_pcs.get(insn_idx).copied().unwrap_or(0) as usize;
+            let fault_pc = insn_idx;
             vm.update_top_pc(fault_pc);
             let report = vm.fault_report(dex, &frame, fault_pc);
             err.attach_fault(report);
@@ -1868,21 +1757,21 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, call: TinyCall<'_>, call_args
         match insn.opcode {
             Opcode::Nop => {}
 
-            Opcode::Move | Opcode::MoveObject | Opcode::MoveFrom16 | Opcode::MoveObjectFrom16 | Opcode::Move16 | Opcode::MoveObject16 => {
+            Opcode::Move | Opcode::MoveObject  => {
                 regs[(insn.va as usize) & (N - 1)] = regs[(insn.vb as usize) & (N - 1)];
             }
-            Opcode::MoveWide | Opcode::MoveWideFrom16 | Opcode::MoveWide16 => {
+            Opcode::MoveWide  => {
                 regs[(insn.va as usize) & (N - 1)] = regs[(insn.vb as usize) & (N - 1)];
                 regs[(insn.va as usize + 1) & (N - 1)] = regs[(insn.vb as usize + 1) & (N - 1)];
             }
 
-            Opcode::Const4 | Opcode::Const16 | Opcode::Const | Opcode::ConstHigh16 => {
+            Opcode::Const => {
                 regs[(insn.va as usize) & (N - 1)] = insn.literal as u32;
             }
             Opcode::ConstReturn => {
                 return Some(Ok(insn.literal as u32 as u64));
             }
-            Opcode::ConstWide16 | Opcode::ConstWide32 | Opcode::ConstWide | Opcode::ConstWideHigh16 => {
+            Opcode::ConstWide => {
                 regs[(insn.va as usize) & (N - 1)] = insn.literal as u32;
                 regs[(insn.va as usize + 1) & (N - 1)] = (insn.literal >> 32) as u32;
             }
@@ -2022,24 +1911,6 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, call: TinyCall<'_>, call_args
             Opcode::ShrInt => regs[(insn.va as usize) & (N - 1)] = ((regs[(insn.vb as usize) & (N - 1)] as i32) >> (regs[(insn.vc as usize) & (N - 1)] & 0x1f)) as u32,
             Opcode::UshrInt => regs[(insn.va as usize) & (N - 1)] = regs[(insn.vb as usize) & (N - 1)] >> (regs[(insn.vc as usize) & (N - 1)] & 0x1f),
 
-            Opcode::AddInt2Addr => regs[(insn.va as usize) & (N - 1)] = (regs[(insn.va as usize) & (N - 1)] as i32).wrapping_add(regs[(insn.vb as usize) & (N - 1)] as i32) as u32,
-            Opcode::SubInt2Addr => regs[(insn.va as usize) & (N - 1)] = (regs[(insn.va as usize) & (N - 1)] as i32).wrapping_sub(regs[(insn.vb as usize) & (N - 1)] as i32) as u32,
-            Opcode::MulInt2Addr => regs[(insn.va as usize) & (N - 1)] = (regs[(insn.va as usize) & (N - 1)] as i32).wrapping_mul(regs[(insn.vb as usize) & (N - 1)] as i32) as u32,
-            Opcode::DivInt2Addr | Opcode::RemInt2Addr => {
-                let b = regs[(insn.vb as usize) & (N - 1)] as i32;
-                if b == 0 {
-                    let ex_id = new_exception_id(vm, "Ljava/lang/ArithmeticException;", "/ by zero");
-                    return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, TinyFrame { class_name, method_name, code }, regs.as_ptr() as usize, N)));
-                }
-                let a = regs[(insn.va as usize) & (N - 1)] as i32;
-                regs[(insn.va as usize) & (N - 1)] = (if insn.opcode == Opcode::DivInt2Addr { a.wrapping_div(b) } else { a.wrapping_rem(b) }) as u32;
-            }
-            Opcode::AndInt2Addr => regs[(insn.va as usize) & (N - 1)] &= regs[(insn.vb as usize) & (N - 1)],
-            Opcode::OrInt2Addr => regs[(insn.va as usize) & (N - 1)] |= regs[(insn.vb as usize) & (N - 1)],
-            Opcode::XorInt2Addr => regs[(insn.va as usize) & (N - 1)] ^= regs[(insn.vb as usize) & (N - 1)],
-            Opcode::ShlInt2Addr => regs[(insn.va as usize) & (N - 1)] <<= regs[(insn.vb as usize) & (N - 1)] & 0x1f,
-            Opcode::ShrInt2Addr => regs[(insn.va as usize) & (N - 1)] = ((regs[(insn.va as usize) & (N - 1)] as i32) >> (regs[(insn.vb as usize) & (N - 1)] & 0x1f)) as u32,
-            Opcode::UshrInt2Addr => regs[(insn.va as usize) & (N - 1)] >>= regs[(insn.vb as usize) & (N - 1)] & 0x1f,
 
             Opcode::AddIntLit16 | Opcode::AddIntLit8 => regs[(insn.va as usize) & (N - 1)] = (regs[(insn.vb as usize) & (N - 1)] as i32).wrapping_add(insn.literal as i32) as u32,
             Opcode::RsubInt | Opcode::RsubIntLit8 => regs[(insn.va as usize) & (N - 1)] = (insn.literal as i32).wrapping_sub(regs[(insn.vb as usize) & (N - 1)] as i32) as u32,
@@ -2088,26 +1959,12 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, call: TinyCall<'_>, call_args
                 regs[(insn.va as usize) & (N - 1)] = v as u32; regs[(insn.va as usize + 1) & (N - 1)] = (v >> 32) as u32;
             }
 
-            Opcode::AddLong2Addr | Opcode::SubLong2Addr | Opcode::MulLong2Addr | Opcode::DivLong2Addr | Opcode::RemLong2Addr | Opcode::AndLong2Addr | Opcode::OrLong2Addr | Opcode::XorLong2Addr | Opcode::ShlLong2Addr | Opcode::ShrLong2Addr | Opcode::UshrLong2Addr => {
-                let a = regs[(insn.va as usize) & (N - 1)] as u64 | ((regs[(insn.va as usize + 1) & (N - 1)] as u64) << 32);
-                let b = regs[(insn.vb as usize) & (N - 1)] as u64 | ((regs[(insn.vb as usize + 1) & (N - 1)] as u64) << 32);
-                if matches!(insn.opcode, Opcode::DivLong2Addr | Opcode::RemLong2Addr) && b == 0 {
-                    let ex_id = new_exception_id(vm, "Ljava/lang/ArithmeticException;", "/ by zero");
-                    return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, TinyFrame { class_name, method_name, code }, regs.as_ptr() as usize, N)));
-                }
-                let v = match insn.opcode { Opcode::AddLong2Addr => (a as i64).wrapping_add(b as i64) as u64, Opcode::SubLong2Addr => (a as i64).wrapping_sub(b as i64) as u64, Opcode::MulLong2Addr => (a as i64).wrapping_mul(b as i64) as u64, Opcode::DivLong2Addr => (a as i64).wrapping_div(b as i64) as u64, Opcode::RemLong2Addr => (a as i64).wrapping_rem(b as i64) as u64, Opcode::AndLong2Addr => a & b, Opcode::OrLong2Addr => a | b, Opcode::XorLong2Addr => a ^ b, Opcode::ShlLong2Addr => a << (regs[(insn.vb as usize) & (N - 1)] & 0x3f), Opcode::ShrLong2Addr => ((a as i64) >> (regs[(insn.vb as usize) & (N - 1)] & 0x3f)) as u64, _ => a >> (regs[(insn.vb as usize) & (N - 1)] & 0x3f) };
-                regs[(insn.va as usize) & (N - 1)] = v as u32; regs[(insn.va as usize + 1) & (N - 1)] = (v >> 32) as u32;
-            }
 
             Opcode::AddFloat | Opcode::SubFloat | Opcode::MulFloat | Opcode::DivFloat | Opcode::RemFloat => {
                 let a = f32::from_bits(regs[(insn.vb as usize) & (N - 1)]); let b = f32::from_bits(regs[(insn.vc as usize) & (N - 1)]);
                 regs[(insn.va as usize) & (N - 1)] = (match insn.opcode { Opcode::AddFloat => a + b, Opcode::SubFloat => a - b, Opcode::MulFloat => a * b, Opcode::DivFloat => a / b, _ => a % b }).to_bits();
             }
 
-            Opcode::AddFloat2Addr | Opcode::SubFloat2Addr | Opcode::MulFloat2Addr | Opcode::DivFloat2Addr | Opcode::RemFloat2Addr => {
-                let a = f32::from_bits(regs[(insn.va as usize) & (N - 1)]); let b = f32::from_bits(regs[(insn.vb as usize) & (N - 1)]);
-                regs[(insn.va as usize) & (N - 1)] = (match insn.opcode { Opcode::AddFloat2Addr => a + b, Opcode::SubFloat2Addr => a - b, Opcode::MulFloat2Addr => a * b, Opcode::DivFloat2Addr => a / b, _ => a % b }).to_bits();
-            }
 
             Opcode::AddDouble | Opcode::SubDouble | Opcode::MulDouble | Opcode::DivDouble | Opcode::RemDouble => {
                 let a = f64::from_bits(regs[(insn.vb as usize) & (N - 1)] as u64 | ((regs[(insn.vb as usize + 1) & (N - 1)] as u64) << 32));
@@ -2116,12 +1973,6 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, call: TinyCall<'_>, call_args
                 regs[(insn.va as usize) & (N - 1)] = v as u32; regs[(insn.va as usize + 1) & (N - 1)] = (v >> 32) as u32;
             }
 
-            Opcode::AddDouble2Addr | Opcode::SubDouble2Addr | Opcode::MulDouble2Addr | Opcode::DivDouble2Addr | Opcode::RemDouble2Addr => {
-                let a = f64::from_bits(regs[(insn.va as usize) & (N - 1)] as u64 | ((regs[(insn.va as usize + 1) & (N - 1)] as u64) << 32));
-                let b = f64::from_bits(regs[(insn.vb as usize) & (N - 1)] as u64 | ((regs[(insn.vb as usize + 1) & (N - 1)] as u64) << 32));
-                let v = (match insn.opcode { Opcode::AddDouble2Addr => a + b, Opcode::SubDouble2Addr => a - b, Opcode::MulDouble2Addr => a * b, Opcode::DivDouble2Addr => a / b, _ => a % b }).to_bits();
-                regs[(insn.va as usize) & (N - 1)] = v as u32; regs[(insn.va as usize + 1) & (N - 1)] = (v >> 32) as u32;
-            }
 
             Opcode::CmpLong => {
                 let a = (regs[(insn.vb as usize) & (N - 1)] as u64 | ((regs[(insn.vb as usize + 1) & (N - 1)] as u64) << 32)) as i64;
@@ -2331,7 +2182,7 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, call: TinyCall<'_>, call_args
                 }
             }
 
-            Opcode::ConstString | Opcode::ConstStringJumbo => {
+            Opcode::ConstString => {
                 let idx = insn.index as usize;
                 let obj_id = dex.interned_string_ids.get(idx).map(|cell| cell.load(std::sync::atomic::Ordering::Relaxed)).unwrap_or(0);
                 regs[(insn.va as usize) & (N - 1)] = if obj_id != 0 { obj_id } else { match const_string_cold(vm, dex, idx, insn.index) { Ok(id) => id, Err(e) => return Some(Err(e)) } };
@@ -2347,8 +2198,8 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, call: TinyCall<'_>, call_args
                 if obj_id != 0 {
                     let cid = vm.heap.class_id(obj_id);
 
-                    // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
-                    let cached = if cid != 0 { unsafe { pre.type_caches.get_unchecked(cur_idx) }.lookup(cid as u64, vm.cache_tag) } else { None };
+                    // SAFETY: Predecode builds every per-instruction cache block with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
+                    let cached = if cid != 0 { unsafe { &pre.caches.get_unchecked(cur_idx).type_cache }.lookup(cid as u64, vm.cache_tag) } else { None };
                     let ok = match cached {
                         Some(v) => v,
                         None => {
@@ -2359,8 +2210,8 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, call: TinyCall<'_>, call_args
 
                             let result = checkcast_ok(vm, obj_id, target_type);
                             if cid != 0 {
-                                // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
-                                unsafe { pre.type_caches.get_unchecked(cur_idx) }.store(cid as u64, vm.cache_tag, result);
+                                // SAFETY: Predecode builds every per-instruction cache block with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
+                                unsafe { &pre.caches.get_unchecked(cur_idx).type_cache }.store(cid as u64, vm.cache_tag, result);
                             }
                             result
                         }
@@ -2379,8 +2230,8 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, call: TinyCall<'_>, call_args
                 let obj_id = regs[(insn.vb as usize) & (N - 1)];
                 let cid = if obj_id != 0 { vm.heap.class_id(obj_id) } else { 0 };
 
-                // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
-                let cached = if cid != 0 { unsafe { pre.type_caches.get_unchecked(cur_idx) }.lookup(cid as u64, vm.cache_tag) } else { None };
+                // SAFETY: Predecode builds every per-instruction cache block with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
+                let cached = if cid != 0 { unsafe { &pre.caches.get_unchecked(cur_idx).type_cache }.lookup(cid as u64, vm.cache_tag) } else { None };
                 let is_inst = match cached {
                     Some(v) => v,
                     None => {
@@ -2391,8 +2242,8 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, call: TinyCall<'_>, call_args
 
                         let result = is_instance_of(vm, obj_id, target_type);
                         if cid != 0 {
-                            // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
-                            unsafe { pre.type_caches.get_unchecked(cur_idx) }.store(cid as u64, vm.cache_tag, result);
+                            // SAFETY: Predecode builds every per-instruction cache block with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
+                            unsafe { &pre.caches.get_unchecked(cur_idx).type_cache }.store(cid as u64, vm.cache_tag, result);
                         }
                         result
                     }
@@ -2401,7 +2252,7 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, call: TinyCall<'_>, call_args
                 regs[(insn.va as usize) & (N - 1)] = if is_inst { 1 } else { 0 };
             }
 
-            Opcode::Goto | Opcode::Goto16 | Opcode::Goto32 => insn_idx = insn.index as usize,
+            Opcode::Goto => insn_idx = insn.index as usize,
 
             Opcode::IfEq | Opcode::IfNe | Opcode::IfLt | Opcode::IfGe | Opcode::IfGt | Opcode::IfLe => {
                 let a = regs[(insn.va as usize) & (N - 1)] as i32; let b = regs[(insn.vb as usize) & (N - 1)] as i32;
@@ -2450,8 +2301,8 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, call: TinyCall<'_>, call_args
                 let regs_slice = unsafe { crate::threading::RegSlice::from_raw(regs.as_mut_ptr(), N) };
                 let mut frame = CallFrame::new(class_name, method_name, proto, code, regs_slice);
 
-                // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
-                frame.pc = if insn.vc != u16::MAX { insn.vc as usize } else { (unsafe { *pre.insn_pcs.get_unchecked(cur_idx) }) as usize };
+                // SAFETY: Predecode builds every per-instruction cache block with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
+                frame.pc = cur_idx;
                 vm.push_frame_info(&frame_info, regs.as_ptr() as usize, N);
                 let res = if vm.profiling { dispatch_invoke::<true>(vm, dex, &mut frame, pre, cur_idx, insn) } else { dispatch_invoke::<false>(vm, dex, &mut frame, pre, cur_idx, insn) };
                 vm.pop_frame();
@@ -2492,7 +2343,7 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, call: TinyCall<'_>, call_args
             }
 
             Opcode::NewInstance => {
-                let cached = pre.alloc_caches.get(cur_idx).and_then(|cell| cell.get()).filter(|entry| entry.generation == vm.cache_tag);
+                let cached = pre.caches.get(cur_idx).and_then(|cells| cells.alloc.get()).filter(|entry| entry.generation == vm.cache_tag);
                 // Root the tiny register file during allocation: a GC
                 // triggered by the alloc must see ids held only in regs.
                 vm.push_frame_info(&frame_info, regs.as_ptr() as usize, N);
@@ -2687,8 +2538,8 @@ fn dispatch_invoke<const PROFILING: bool>(
 
     let mut callsite_checked = false;
     if !is_polymorphic {
-        // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
-        if let Some(entry) = unsafe { pre.static_targets.get_unchecked(insn_idx) }.get().filter(|entry| entry.generation == vm.cache_tag) {
+        // SAFETY: Predecode builds every per-instruction cache block with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
+        if let Some(entry) = unsafe { &pre.caches.get_unchecked(insn_idx).static_target }.get().filter(|entry| entry.generation == vm.cache_tag) {
             if PROFILING {
                 vm.profiler.method_invocations += 1;
                 vm.profiler.inline_cache_hits += 1;
@@ -2703,8 +2554,8 @@ fn dispatch_invoke<const PROFILING: bool>(
 
         if class_id != 0 && !is_annotation {
             callsite_checked = true;
-            // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
-            if let Some(entry) = unsafe { pre.mono_targets.get_unchecked(insn_idx) }.get().filter(|entry| entry.class_id == class_id && entry.generation == vm.cache_tag) {
+            // SAFETY: Predecode builds every per-instruction cache block with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
+            if let Some(entry) = unsafe { &pre.caches.get_unchecked(insn_idx).mono_target }.get().filter(|entry| entry.class_id == class_id && entry.generation == vm.cache_tag) {
                 if PROFILING {
                     vm.profiler.method_invocations += 1;
                     vm.profiler.inline_cache_hits += 1;
@@ -2712,10 +2563,10 @@ fn dispatch_invoke<const PROFILING: bool>(
 
                 return dispatch_hit::<PROFILING>(vm, dex, pre, frame, DispatchHit { kind: entry.kind, payload: entry.payload, actual_class: entry.actual_class, target_method: entry.target_method }, call_args);
             }
-            // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
-            if let Some(entry) = unsafe { pre.callsite_caches.get_unchecked(insn_idx) }.lookup(class_id, vm.cache_tag) {
-                // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
-                unsafe { pre.mono_targets.get_unchecked(insn_idx) }.store_ptr(entry);
+            // SAFETY: Predecode builds every per-instruction cache block with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
+            if let Some(entry) = unsafe { &pre.caches.get_unchecked(insn_idx).callsite }.lookup(class_id, vm.cache_tag) {
+                // SAFETY: Predecode builds every per-instruction cache block with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
+                unsafe { &pre.caches.get_unchecked(insn_idx).mono_target }.store_ptr(entry);
                 if PROFILING {
                     vm.profiler.method_invocations += 1;
                     vm.profiler.inline_cache_hits += 1;
@@ -2727,8 +2578,8 @@ fn dispatch_invoke<const PROFILING: bool>(
                 let site_key = mega_site_key(pre, insn_idx);
                 if let Some(&(stored_site, entry)) = vm.mega_cache.get(&mega_hash(site_key, class_id))
                     && stored_site == site_key && entry.class_id == class_id && entry.generation == vm.cache_tag {
-                    // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
-                    unsafe { pre.mono_targets.get_unchecked(insn_idx) }.store_ptr(entry);
+                    // SAFETY: Predecode builds every per-instruction cache block with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
+                    unsafe { &pre.caches.get_unchecked(insn_idx).mono_target }.store_ptr(entry);
                     if PROFILING {
                         vm.profiler.method_invocations += 1;
                         vm.profiler.inline_cache_hits += 1;
@@ -2802,7 +2653,7 @@ fn dispatch_invoke_miss<const PROFILING: bool>(
         });
 
         vm.caught_exception = Some(ex_id);
-        if let Some(target_pc) = find_catch_handler(vm, dex, frame.code, invoke_pc, "Ljava/lang/NullPointerException;") {
+        if let Some(target_pc) = find_catch_handler(vm, dex, pre, invoke_pc, "Ljava/lang/NullPointerException;") {
             return Ok(Some(redirect_idx(pre, frame.code, target_pc)?));
         }
 
@@ -2895,8 +2746,8 @@ fn dispatch_invoke_miss<const PROFILING: bool>(
         if let Some(ref t) = inline_target {
             let (kind, payload) = t.kind_payload();
             {
-                // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
-                let cell = unsafe { pre.static_targets.get_unchecked(insn_idx) };
+                // SAFETY: Predecode builds every per-instruction cache block with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
+                let cell = unsafe { &pre.caches.get_unchecked(insn_idx).static_target };
                 let _ = cell.store(crate::opcode::StaticEntry {
                     kind,
                     payload,
@@ -2919,8 +2770,8 @@ fn dispatch_invoke_miss<const PROFILING: bool>(
 
     if !callsite_checked {
         {
-            // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
-            let cache = unsafe { pre.callsite_caches.get_unchecked(insn_idx) };
+            // SAFETY: Predecode builds every per-instruction cache block with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
+            let cache = unsafe { &pre.caches.get_unchecked(insn_idx).callsite };
             if let Some(entry) = cache.lookup(actual_id, vm.cache_tag) {
                 if PROFILING {
                     vm.profiler.inline_cache_hits += 1;
@@ -2946,8 +2797,8 @@ fn dispatch_invoke_miss<const PROFILING: bool>(
 
     if let Some(t) = inline_target {
         let overflow = {
-            // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
-            let cache = unsafe { pre.callsite_caches.get_unchecked(insn_idx) };
+            // SAFETY: Predecode builds every per-instruction cache block with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
+            let cache = unsafe { &pre.caches.get_unchecked(insn_idx).callsite };
             !cache.has_slot(actual_id, vm.cache_tag)
         };
 
@@ -2966,8 +2817,8 @@ fn dispatch_invoke_miss<const PROFILING: bool>(
             return dispatch_hit::<PROFILING>(vm, dex, pre, frame, DispatchHit { kind: stored.kind, payload: stored.payload, actual_class, target_method }, call_args);
         }
 
-        // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
-        let cache = unsafe { pre.callsite_caches.get_unchecked(insn_idx) };
+        // SAFETY: Predecode builds every per-instruction cache block with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
+        let cache = unsafe { &pre.caches.get_unchecked(insn_idx).callsite };
         return match cache.store(entry) {
             Ok(stored) => dispatch_hit::<PROFILING>(vm, dex, pre, frame, DispatchHit { kind: stored.kind, payload: stored.payload, actual_class, target_method }, call_args),
             Err(entry) => {

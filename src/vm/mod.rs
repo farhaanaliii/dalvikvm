@@ -2,7 +2,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use crate::hash::{InternalMap, InternalSet};
 use crate::dex::{CodeItem, DexFile, ProtoId};
-use crate::opcode::{decode_insn, describe_insn};
+use crate::opcode::describe_insn;
 use crate::native::common::clean_class_name;
 mod types;
 pub use types::*;

@@ -324,7 +324,7 @@ pub(crate) fn invoke_instance_method_sig_vm_error(
 
         crate::vm::ResolvedMethodTarget::Dex { dex, code, proto } => {
             let param_slots = proto.parameters.iter().map(|&t| match dex.get_type_name(t as u32) { Some("J") | Some("D") => 2, _ => 1 }).sum::<usize>();
-            let pre = code.predecoded.get_or_init(|| crate::opcode::predecode_code(&code.insns, code.registers_size));
+            let pre = code.predecoded(&dex).map_err(|err| -> VmError { err.into() })?;
             let tiny = match bake_tiny_plan(vm, &dex, &code, pre) {
                 Ok(plan) => plan,
                 Err(_) => crate::opcode::TinyPlan { generation: vm.cache_tag, supported: false, bucket: 16, start: 0, shape: 0, slots: [u32::MAX; 32] },

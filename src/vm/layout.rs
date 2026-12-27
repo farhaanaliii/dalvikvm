@@ -317,6 +317,28 @@ impl Vm {
         self.static_fields.entry(decl_cls.to_string()).or_default().insert(field_name.to_string(), val);
     }
 
+    /// One central write for a static initial value: slot and
+    /// name map updated together, key formatted once.
+    pub fn set_static_initial(&mut self, decl_cls: &str, field_name: &str, val: u64) {
+        let slot = self.static_slot_id(decl_cls, field_name);
+        if let Some(entry) = self.static_slots.get_mut(slot as usize) {
+            *entry = val;
+        }
+        match self.static_fields.get_mut(decl_cls) {
+            Some(map) => match map.get_mut(field_name) {
+                Some(entry) => *entry = val,
+                None => {
+                    map.insert(field_name.to_string(), val);
+                }
+            },
+            None => {
+                let mut map = InternalMap::default();
+                map.insert(field_name.to_string(), val);
+                self.static_fields.insert(decl_cls.to_string(), map);
+            }
+        }
+    }
+
     pub(super) fn static_resolved_key(class_name: &str, field_name: &str) -> u64 {
         ((intern_class_id(class_name) as u64) << 32) | intern_class_id(field_name) as u64
     }

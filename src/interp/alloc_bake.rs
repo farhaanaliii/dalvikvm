@@ -13,7 +13,7 @@ pub(super) fn array_kind(type_name: &str) -> u8 {
     }
 }
 pub(super) fn bake_alloc<'a>(vm: &mut Vm, dex: &DexFile, pre: &'a crate::opcode::PredecodedCode, insn_idx: usize, insn: &DecodedInsn) -> Result<&'a crate::opcode::AllocEntry, VmError> {
-    if let Some(entry) = pre.alloc_caches.get(insn_idx).and_then(|cell| cell.get()).filter(|entry| entry.generation == vm.cache_tag) {
+    if let Some(entry) = pre.caches.get(insn_idx).and_then(|cells| cells.alloc.get()).filter(|entry| entry.generation == vm.cache_tag) {
         return Ok(entry);
     }
     let type_name = dex.get_type_name(insn.index)
@@ -40,8 +40,8 @@ pub(super) fn bake_alloc<'a>(vm: &mut Vm, dex: &DexFile, pre: &'a crate::opcode:
             array_kind: array_kind(type_name),
         }
     };
-    match pre.alloc_caches.get(insn_idx) {
-        Some(cell) => Ok(cell.store(entry)),
+    match pre.caches.get(insn_idx) {
+        Some(cells) => Ok(cells.alloc.store(entry)),
         None => Err(format!("Invalid type index {}", insn.index).into()),
     }
 }
@@ -67,8 +67,8 @@ pub(super) fn type_check_miss_cold(vm: &Vm, dex: &DexFile, pre: &crate::opcode::
         .ok_or_else(|| format!("Invalid type index {}", insn.index))?;
     let result = if cast { checkcast_ok(vm, obj_id, target_type) } else { is_instance_of(vm, obj_id, target_type) };
     if cid != 0 {
-        // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
-        unsafe { pre.type_caches.get_unchecked(insn_idx) }.store(cid as u64, vm.cache_tag, result);
+        // SAFETY: Predecode builds every per-instruction cache block with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
+        unsafe { &pre.caches.get_unchecked(insn_idx).type_cache }.store(cid as u64, vm.cache_tag, result);
     }
 
     Ok(result)

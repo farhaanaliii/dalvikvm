@@ -66,7 +66,7 @@ impl Vm {
 
                     if let Some(code) = &method.code {
                         self.has_synchronized_methods = true;
-                        let pre = code.predecoded.get_or_init(|| crate::opcode::predecode_code(&code.insns, code.registers_size));
+                        let Ok(pre) = code.predecoded(d) else { continue };
                         pre.tiny_plan.store(crate::opcode::TinyPlan {
                             generation: self.cache_tag,
                             supported: false,
@@ -128,9 +128,9 @@ impl Vm {
             frame.method_name,
             sig
         );
-        let insn_line = match decode_insn(&frame.code.insns, pc) {
-            Ok(insn) => describe_insn(dex, &insn),
-            Err(_) => "<could not decode instruction>".to_string(),
+        let insn_line = match frame.code.predecoded.get().and_then(|pre| pre.insns.get(pc)) {
+            Some(insn) => describe_insn(dex, insn),
+            None => "<could not decode instruction>".to_string(),
         };
 
         let mut out = String::new();

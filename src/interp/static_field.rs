@@ -58,8 +58,8 @@ pub(super) fn verify_field_opcode(vm: &mut Vm, dex: &DexFile, insn: &DecodedInsn
 
 #[inline(always)]
 pub(super) fn baked_field_slot(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::PredecodedCode, insn_idx: usize, insn: &DecodedInsn) -> Result<u32, VmError> {
-    // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
-    let cell = unsafe { pre.field_slots.get_unchecked(insn_idx) };
+    // SAFETY: Predecode builds every per-instruction cache block with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
+    let cell = unsafe { &pre.caches.get_unchecked(insn_idx).field_slot };
     if let Some(slot) = cell.load(vm.field_epoch) {
         return Ok(slot);
     }
@@ -71,16 +71,16 @@ pub(super) fn baked_field_slot(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::
 pub(super) fn baked_field_slot_cold(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::PredecodedCode, insn_idx: usize, insn: &DecodedInsn) -> Result<u32, VmError> {
     let slot = field_slot(vm, dex, insn.index)?;
     verify_field_opcode(vm, dex, insn, slot)?;
-    // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
-    let cell = unsafe { pre.field_slots.get_unchecked(insn_idx) };
+    // SAFETY: Predecode builds every per-instruction cache block with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
+    let cell = unsafe { &pre.caches.get_unchecked(insn_idx).field_slot };
     cell.store(vm.field_epoch, slot);
     Ok(slot)
 }
 
 #[inline(always)]
 pub(super) fn sget_value(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::PredecodedCode, insn_idx: usize, field_idx: u32) -> Result<u64, VmError> {
-    // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
-    let cell = unsafe { pre.field_slots.get_unchecked(insn_idx) };
+    // SAFETY: Predecode builds every per-instruction cache block with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
+    let cell = unsafe { &pre.caches.get_unchecked(insn_idx).field_slot };
     if let Some(slot) = cell.load(vm.field_epoch)
         && slot != u32::MAX {
         // SAFETY: The slot was stored under this Vm's field_epoch only after the slot was allocated in static_slots, which never shrinks.
@@ -95,8 +95,8 @@ pub(super) fn sget_value_cold(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::P
     if let Some(cell) = dex.static_field_slots.get(field_idx as usize) {
         let slot = cell.load(std::sync::atomic::Ordering::Relaxed);
         if slot != u32::MAX {
-            // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
-            unsafe { pre.field_slots.get_unchecked(insn_idx) }.store(vm.field_epoch, slot);
+            // SAFETY: Predecode builds every per-instruction cache block with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
+            unsafe { &pre.caches.get_unchecked(insn_idx).field_slot }.store(vm.field_epoch, slot);
             return Ok(vm.static_slots.get(slot as usize).copied().unwrap_or(0));
         }
     }
@@ -118,8 +118,8 @@ pub(super) fn sget_value_cold(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::P
             cell.store(slot, std::sync::atomic::Ordering::Relaxed);
         }
 
-        // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
-        unsafe { pre.field_slots.get_unchecked(insn_idx) }.store(vm.field_epoch, slot);
+        // SAFETY: Predecode builds every per-instruction cache block with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
+        unsafe { &pre.caches.get_unchecked(insn_idx).field_slot }.store(vm.field_epoch, slot);
     }
 
     Ok(val)
@@ -127,8 +127,8 @@ pub(super) fn sget_value_cold(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::P
 
 #[inline(always)]
 pub(super) fn sput_value(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::PredecodedCode, insn_idx: usize, field_idx: u32, val: u64) -> Result<(), VmError> {
-    // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
-    let cell = unsafe { pre.field_slots.get_unchecked(insn_idx) };
+    // SAFETY: Predecode builds every per-instruction cache block with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
+    let cell = unsafe { &pre.caches.get_unchecked(insn_idx).field_slot };
     if let Some(slot) = cell.load(vm.field_epoch)
         && slot != u32::MAX {
         // SAFETY: The slot was stored under this Vm's field_epoch only after the slot was allocated in static_slots, which never shrinks.
@@ -144,8 +144,8 @@ pub(super) fn sput_value_cold(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::P
     if let Some(cell) = dex.static_field_slots.get(field_idx as usize) {
         let slot = cell.load(std::sync::atomic::Ordering::Relaxed);
         if slot != u32::MAX {
-            // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
-            unsafe { pre.field_slots.get_unchecked(insn_idx) }.store(vm.field_epoch, slot);
+            // SAFETY: Predecode builds every per-instruction cache block with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
+            unsafe { &pre.caches.get_unchecked(insn_idx).field_slot }.store(vm.field_epoch, slot);
             if let Some(entry) = vm.static_slots.get_mut(slot as usize) {
                 *entry = val;
             }
@@ -173,7 +173,7 @@ pub(super) fn sput_value_cold(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::P
         cell.store(slot, std::sync::atomic::Ordering::Relaxed);
     }
 
-    // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
-    unsafe { pre.field_slots.get_unchecked(insn_idx) }.store(vm.field_epoch, slot);
+    // SAFETY: Predecode builds every per-instruction cache block with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
+    unsafe { &pre.caches.get_unchecked(insn_idx).field_slot }.store(vm.field_epoch, slot);
     Ok(())
 }

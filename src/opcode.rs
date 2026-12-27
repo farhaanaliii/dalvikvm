@@ -26,14 +26,8 @@ define_opcodes! {
         Nop = 0x00,
 
         Move = 0x01,
-        MoveFrom16 = 0x02,
-        Move16 = 0x03,
         MoveWide = 0x04,
-        MoveWideFrom16 = 0x05,
-        MoveWide16 = 0x06,
         MoveObject = 0x07,
-        MoveObjectFrom16 = 0x08,
-        MoveObject16 = 0x09,
 
         MoveResult = 0x0a,
         MoveResultWide = 0x0b,
@@ -45,16 +39,9 @@ define_opcodes! {
         ReturnWide = 0x10,
         ReturnObject = 0x11,
 
-        Const4 = 0x12,
-        Const16 = 0x13,
         Const = 0x14,
-        ConstHigh16 = 0x15,
-        ConstWide16 = 0x16,
-        ConstWide32 = 0x17,
         ConstWide = 0x18,
-        ConstWideHigh16 = 0x19,
         ConstString = 0x1a,
-        ConstStringJumbo = 0x1b,
         ConstClass = 0x1c,
 
         MonitorEnter = 0x1d,
@@ -72,8 +59,6 @@ define_opcodes! {
 
         Throw = 0x27,
         Goto = 0x28,
-        Goto16 = 0x29,
-        Goto32 = 0x2a,
         PackedSwitch = 0x2b,
         SparseSwitch = 0x2c,
 
@@ -215,38 +200,6 @@ define_opcodes! {
         DivDouble = 0xae,
         RemDouble = 0xaf,
 
-        AddInt2Addr = 0xb0,
-        SubInt2Addr = 0xb1,
-        MulInt2Addr = 0xb2,
-        DivInt2Addr = 0xb3,
-        RemInt2Addr = 0xb4,
-        AndInt2Addr = 0xb5,
-        OrInt2Addr = 0xb6,
-        XorInt2Addr = 0xb7,
-        ShlInt2Addr = 0xb8,
-        ShrInt2Addr = 0xb9,
-        UshrInt2Addr = 0xba,
-        AddLong2Addr = 0xbb,
-        SubLong2Addr = 0xbc,
-        MulLong2Addr = 0xbd,
-        DivLong2Addr = 0xbe,
-        RemLong2Addr = 0xbf,
-        AndLong2Addr = 0xc0,
-        OrLong2Addr = 0xc1,
-        XorLong2Addr = 0xc2,
-        ShlLong2Addr = 0xc3,
-        ShrLong2Addr = 0xc4,
-        UshrLong2Addr = 0xc5,
-        AddFloat2Addr = 0xc6,
-        SubFloat2Addr = 0xc7,
-        MulFloat2Addr = 0xc8,
-        DivFloat2Addr = 0xc9,
-        RemFloat2Addr = 0xca,
-        AddDouble2Addr = 0xcb,
-        SubDouble2Addr = 0xcc,
-        MulDouble2Addr = 0xcd,
-        DivDouble2Addr = 0xce,
-        RemDouble2Addr = 0xcf,
 
         AddIntLit16 = 0xd0,
         RsubInt = 0xd1,
@@ -293,6 +246,10 @@ define_opcodes! {
         SgetReturn = 0xf4,
 
         ConstReturn = 0xf5,
+        InvokePolymorphic = 0xf6,
+        InvokeCustom = 0xf7,
+        ConstMethodHandle = 0xf8,
+        ConstMethodType = 0xf9,
     }
 }
 
@@ -300,7 +257,6 @@ define_opcodes! {
 #[repr(C)]
 pub struct DecodedInsn {
     pub opcode: Opcode,
-    pub length: u8,
     pub arg_count: u8,
     pub result_kind: u8,
 
@@ -317,7 +273,7 @@ const _: () = assert!(std::mem::size_of::<DecodedInsn>() == 24);
 
 impl DecodedInsn {
     #[inline(always)]
-    pub fn new(opcode: Opcode, length: usize, va: u16, vb: u16, vc: u16) -> Self {
+    pub fn new(opcode: Opcode, va: u16, vb: u16, vc: u16) -> Self {
         Self {
             literal: 0,
             va,
@@ -326,7 +282,6 @@ impl DecodedInsn {
             index: 0,
             result_reg: 0,
             opcode,
-            length: length as u8,
             arg_count: 0,
             result_kind: match opcode {
                 Opcode::InvokeStatic => 4,
@@ -380,370 +335,6 @@ impl DecodedInsn {
 
     pub fn arg_list(&self) -> Vec<u32> {
         (0..self.arg_count as usize).map(|i| self.get_arg(i)).collect()
-    }
-}
-
-pub fn decode_insn(insns: &[u16], pc: usize) -> Result<DecodedInsn, String> {
-    if pc >= insns.len() {
-        return Err("PC out of bounds".to_string());
-    }
-
-    let unit0 = insns[pc];
-    let op_byte = (unit0 & 0xff) as u8;
-    let opcode = Opcode::from_u8(op_byte)
-        .ok_or_else(|| format!("Unknown opcode: 0x{:02x} at pc {}", op_byte, pc))?;
-
-    let aa = (unit0 >> 8) & 0xff;
-    let a = (unit0 >> 8) & 0x0f;
-    let b = (unit0 >> 12) & 0x0f;
-
-    match opcode {
-        Opcode::Nop => Ok(DecodedInsn::new(opcode, 1, 0, 0, 0)),
-
-        Opcode::Move
-        | Opcode::MoveWide
-        | Opcode::MoveObject
-        | Opcode::ArrayLength
-        | Opcode::NegInt
-        | Opcode::NotInt
-        | Opcode::NegLong
-        | Opcode::NotLong
-        | Opcode::NegFloat
-        | Opcode::NegDouble
-        | Opcode::IntToLong
-        | Opcode::IntToFloat
-        | Opcode::IntToDouble
-        | Opcode::LongToInt
-        | Opcode::LongToFloat
-        | Opcode::LongToDouble
-        | Opcode::FloatToInt
-        | Opcode::FloatToLong
-        | Opcode::FloatToDouble
-        | Opcode::DoubleToInt
-        | Opcode::DoubleToLong
-        | Opcode::DoubleToFloat
-        | Opcode::IntToByte
-        | Opcode::IntToChar
-        | Opcode::IntToShort
-        | Opcode::AddInt2Addr
-        | Opcode::SubInt2Addr
-        | Opcode::MulInt2Addr
-        | Opcode::DivInt2Addr
-        | Opcode::RemInt2Addr
-        | Opcode::AndInt2Addr
-        | Opcode::OrInt2Addr
-        | Opcode::XorInt2Addr
-        | Opcode::ShlInt2Addr
-        | Opcode::ShrInt2Addr
-        | Opcode::UshrInt2Addr
-        | Opcode::AddLong2Addr
-        | Opcode::SubLong2Addr
-        | Opcode::MulLong2Addr
-        | Opcode::DivLong2Addr
-        | Opcode::RemLong2Addr
-        | Opcode::AndLong2Addr
-        | Opcode::OrLong2Addr
-        | Opcode::XorLong2Addr
-        | Opcode::ShlLong2Addr
-        | Opcode::ShrLong2Addr
-        | Opcode::UshrLong2Addr
-        | Opcode::AddFloat2Addr
-        | Opcode::SubFloat2Addr
-        | Opcode::MulFloat2Addr
-        | Opcode::DivFloat2Addr
-        | Opcode::RemFloat2Addr
-        | Opcode::AddDouble2Addr
-        | Opcode::SubDouble2Addr
-        | Opcode::MulDouble2Addr
-        | Opcode::DivDouble2Addr
-        | Opcode::RemDouble2Addr => Ok(DecodedInsn::new(opcode, 1, a, b, 0)),
-
-        Opcode::MoveFrom16
-        | Opcode::MoveWideFrom16
-        | Opcode::MoveObjectFrom16 => {
-            let unit1 = insns.get(pc + 1).ok_or("Incomplete instruction")?;
-            Ok(DecodedInsn::new(opcode, 2, aa, *unit1, 0))
-        }
-
-        Opcode::Move16 | Opcode::MoveWide16 | Opcode::MoveObject16 => {
-            let unit1 = insns.get(pc + 1).ok_or("Incomplete instruction")?;
-            let unit2 = insns.get(pc + 2).ok_or("Incomplete instruction")?;
-            Ok(DecodedInsn::new(opcode, 3, *unit1, *unit2, 0))
-        }
-
-        Opcode::MoveResult
-        | Opcode::MoveResultWide
-        | Opcode::MoveResultObject
-        | Opcode::MoveException
-        | Opcode::Return
-        | Opcode::ReturnWide
-        | Opcode::ReturnObject
-        | Opcode::MonitorEnter
-        | Opcode::MonitorExit
-        | Opcode::Throw => Ok(DecodedInsn::new(opcode, 1, aa, 0, 0)),
-
-        Opcode::ReturnVoid => Ok(DecodedInsn::new(opcode, 1, 0, 0, 0)),
-
-        Opcode::Const4 => {
-            let mut lit = b as i32;
-            if (lit & 0x8) != 0 {
-                lit |= !0xf;
-            }
-            Ok(DecodedInsn::new(opcode, 1, a, 0, 0).with_lit(lit as i64))
-        }
-
-        Opcode::Const16 | Opcode::ConstWide16 => {
-            let unit1 = insns.get(pc + 1).ok_or("Incomplete instruction")?;
-            let lit = (*unit1 as i16) as i64;
-            Ok(DecodedInsn::new(opcode, 2, aa, 0, 0).with_lit(lit))
-        }
-
-        Opcode::Const | Opcode::ConstWide32 => {
-            let unit1 = *insns.get(pc + 1).ok_or("Incomplete instruction")? as u32;
-            let unit2 = *insns.get(pc + 2).ok_or("Incomplete instruction")? as u32;
-            let lit = (unit1 | (unit2 << 16)) as i32 as i64;
-            Ok(DecodedInsn::new(opcode, 3, aa, 0, 0).with_lit(lit))
-        }
-
-        Opcode::ConstHigh16 => {
-            let unit1 = *insns.get(pc + 1).ok_or("Incomplete instruction")? as u32;
-            let lit = (unit1 << 16) as i32 as i64;
-            Ok(DecodedInsn::new(opcode, 2, aa, 0, 0).with_lit(lit))
-        }
-
-        Opcode::ConstWide => {
-            let u1 = *insns.get(pc + 1).ok_or("Incomplete instruction")? as u64;
-            let u2 = *insns.get(pc + 2).ok_or("Incomplete instruction")? as u64;
-            let u3 = *insns.get(pc + 3).ok_or("Incomplete instruction")? as u64;
-            let u4 = *insns.get(pc + 4).ok_or("Incomplete instruction")? as u64;
-            let lit = (u1 | (u2 << 16) | (u3 << 32) | (u4 << 48)) as i64;
-            Ok(DecodedInsn::new(opcode, 5, aa, 0, 0).with_lit(lit))
-        }
-
-        Opcode::ConstWideHigh16 => {
-            let unit1 = *insns.get(pc + 1).ok_or("Incomplete instruction")? as u64;
-            let lit = (unit1 << 48) as i64;
-            Ok(DecodedInsn::new(opcode, 2, aa, 0, 0).with_lit(lit))
-        }
-
-        Opcode::ConstString
-        | Opcode::ConstClass
-        | Opcode::CheckCast
-        | Opcode::NewInstance
-        | Opcode::Sget
-        | Opcode::SgetWide
-        | Opcode::SgetObject
-        | Opcode::SgetBoolean
-        | Opcode::SgetByte
-        | Opcode::SgetChar
-        | Opcode::SgetShort
-        | Opcode::Sput
-        | Opcode::SputWide
-        | Opcode::SputObject
-        | Opcode::SputBoolean
-        | Opcode::SputByte
-        | Opcode::SputChar
-        | Opcode::SputShort => {
-            let unit1 = *insns.get(pc + 1).ok_or("Incomplete instruction")? as u32;
-            Ok(DecodedInsn::new(opcode, 2, aa, 0, 0).with_idx(unit1))
-        }
-
-        Opcode::ConstStringJumbo => {
-            let unit1 = *insns.get(pc + 1).ok_or("Incomplete instruction")? as u32;
-            let unit2 = *insns.get(pc + 2).ok_or("Incomplete instruction")? as u32;
-            let index = unit1 | (unit2 << 16);
-            Ok(DecodedInsn::new(opcode, 3, aa, 0, 0).with_idx(index))
-        }
-
-        Opcode::InstanceOf
-        | Opcode::NewArray
-        | Opcode::Iget
-        | Opcode::IgetWide
-        | Opcode::IgetObject
-        | Opcode::IgetBoolean
-        | Opcode::IgetByte
-        | Opcode::IgetChar
-        | Opcode::IgetShort
-        | Opcode::Iput
-        | Opcode::IputWide
-        | Opcode::IputObject
-        | Opcode::IputBoolean
-        | Opcode::IputByte
-        | Opcode::IputChar
-        | Opcode::IputShort => {
-            let unit1 = *insns.get(pc + 1).ok_or("Incomplete instruction")? as u32;
-            Ok(DecodedInsn::new(opcode, 2, a, b, 0).with_idx(unit1))
-        }
-
-        Opcode::Goto => {
-            let offset = (aa as u8 as i8) as i64;
-            Ok(DecodedInsn::new(opcode, 1, 0, 0, 0).with_lit(offset))
-        }
-
-        Opcode::Goto16 => {
-            let unit1 = *insns.get(pc + 1).ok_or("Incomplete instruction")? as i16;
-            Ok(DecodedInsn::new(opcode, 2, 0, 0, 0).with_lit(unit1 as i64))
-        }
-
-        Opcode::Goto32 => {
-            let unit1 = *insns.get(pc + 1).ok_or("Incomplete instruction")? as u32;
-            let unit2 = *insns.get(pc + 2).ok_or("Incomplete instruction")? as u32;
-            let offset = (unit1 | (unit2 << 16)) as i32 as i64;
-            Ok(DecodedInsn::new(opcode, 3, 0, 0, 0).with_lit(offset))
-        }
-
-        Opcode::PackedSwitch
-        | Opcode::SparseSwitch
-        | Opcode::FillArrayData => {
-            let unit1 = *insns.get(pc + 1).ok_or("Incomplete instruction")? as u32;
-            let unit2 = *insns.get(pc + 2).ok_or("Incomplete instruction")? as u32;
-            let offset = (unit1 | (unit2 << 16)) as i32 as i64;
-            Ok(DecodedInsn::new(opcode, 3, aa, 0, 0).with_lit(offset))
-        }
-
-        Opcode::IfEq
-        | Opcode::IfNe
-        | Opcode::IfLt
-        | Opcode::IfGe
-        | Opcode::IfGt
-        | Opcode::IfLe => {
-            let unit1 = *insns.get(pc + 1).ok_or("Incomplete instruction")? as i16;
-            Ok(DecodedInsn::new(opcode, 2, a, b, 0).with_lit(unit1 as i64))
-        }
-
-        Opcode::IfEqz
-        | Opcode::IfNez
-        | Opcode::IfLtz
-        | Opcode::IfGez
-        | Opcode::IfGtz
-        | Opcode::IfLez => {
-            let unit1 = *insns.get(pc + 1).ok_or("Incomplete instruction")? as i16;
-            Ok(DecodedInsn::new(opcode, 2, aa, 0, 0).with_lit(unit1 as i64))
-        }
-
-        Opcode::CmplFloat
-        | Opcode::CmpgFloat
-        | Opcode::CmplDouble
-        | Opcode::CmpgDouble
-        | Opcode::CmpLong
-        | Opcode::Aget
-        | Opcode::AgetWide
-        | Opcode::AgetObject
-        | Opcode::AgetBoolean
-        | Opcode::AgetByte
-        | Opcode::AgetChar
-        | Opcode::AgetShort
-        | Opcode::Aput
-        | Opcode::AputWide
-        | Opcode::AputObject
-        | Opcode::AputBoolean
-        | Opcode::AputByte
-        | Opcode::AputChar
-        | Opcode::AputShort
-        | Opcode::AddInt
-        | Opcode::SubInt
-        | Opcode::MulInt
-        | Opcode::DivInt
-        | Opcode::RemInt
-        | Opcode::AndInt
-        | Opcode::OrInt
-        | Opcode::XorInt
-        | Opcode::ShlInt
-        | Opcode::ShrInt
-        | Opcode::UshrInt
-        | Opcode::AddLong
-        | Opcode::SubLong
-        | Opcode::MulLong
-        | Opcode::DivLong
-        | Opcode::RemLong
-        | Opcode::AndLong
-        | Opcode::OrLong
-        | Opcode::XorLong
-        | Opcode::ShlLong
-        | Opcode::ShrLong
-        | Opcode::UshrLong
-        | Opcode::AddFloat
-        | Opcode::SubFloat
-        | Opcode::MulFloat
-        | Opcode::DivFloat
-        | Opcode::RemFloat
-        | Opcode::AddDouble
-        | Opcode::SubDouble
-        | Opcode::MulDouble
-        | Opcode::DivDouble
-        | Opcode::RemDouble => {
-            let unit1 = *insns.get(pc + 1).ok_or("Incomplete instruction")?;
-            let vb = unit1 & 0xff;
-            let vc = (unit1 >> 8) & 0xff;
-            Ok(DecodedInsn::new(opcode, 2, aa, vb, vc))
-        }
-
-        Opcode::AddIntLit16
-        | Opcode::RsubInt
-        | Opcode::MulIntLit16
-        | Opcode::DivIntLit16
-        | Opcode::RemIntLit16
-        | Opcode::AndIntLit16
-        | Opcode::OrIntLit16
-        | Opcode::XorIntLit16 => {
-            let unit1 = *insns.get(pc + 1).ok_or("Incomplete instruction")? as i16;
-            Ok(DecodedInsn::new(opcode, 2, a, b, 0).with_lit(unit1 as i64))
-        }
-
-        Opcode::AddIntLit8
-        | Opcode::RsubIntLit8
-        | Opcode::MulIntLit8
-        | Opcode::DivIntLit8
-        | Opcode::RemIntLit8
-        | Opcode::AndIntLit8
-        | Opcode::OrIntLit8
-        | Opcode::XorIntLit8
-        | Opcode::ShlIntLit8
-        | Opcode::ShrIntLit8
-        | Opcode::UshrIntLit8 => {
-            let unit1 = *insns.get(pc + 1).ok_or("Incomplete instruction")?;
-            let vb = unit1 & 0xff;
-            let lit = ((unit1 >> 8) as u8 as i8) as i64;
-            Ok(DecodedInsn::new(opcode, 2, aa, vb, 0).with_lit(lit))
-        }
-
-        Opcode::InvokeVirtual
-        | Opcode::InvokeSuper
-        | Opcode::InvokeDirect
-        | Opcode::InvokeStatic
-        | Opcode::InvokeInterface
-        | Opcode::FilledNewArray => {
-            let meth_idx = *insns.get(pc + 1).ok_or("Incomplete instruction")? as u32;
-            let unit2 = *insns.get(pc + 2).ok_or("Incomplete instruction")?;
-            let count = ((unit0 >> 12) & 0x0f) as u8;
-
-            let c = unit2 & 0x0f;
-            let d = (unit2 >> 4) & 0x0f;
-            let e = (unit2 >> 8) & 0x0f;
-            let f = (unit2 >> 12) & 0x0f;
-            let g = a;
-
-            Ok(DecodedInsn::new(opcode, 3, count as u16, 0, 0)
-                .with_idx(meth_idx)
-                .with_args(count, [c, d, e, f, g]))
-        }
-
-        Opcode::InvokeVirtualRange
-        | Opcode::InvokeSuperRange
-        | Opcode::InvokeDirectRange
-        | Opcode::InvokeStaticRange
-        | Opcode::InvokeInterfaceRange
-        | Opcode::FilledNewArrayRange => {
-            let meth_idx = *insns.get(pc + 1).ok_or("Incomplete instruction")? as u32;
-            let start_reg = *insns.get(pc + 2).ok_or("Incomplete instruction")?;
-            let count = aa as u8;
-
-            Ok(DecodedInsn::new(opcode, 3, count as u16, start_reg, 0)
-                .with_idx(meth_idx)
-                .with_range(count, start_reg))
-        }
-
-        _ => Err("fused opcode has no dex encoding".to_string()),
     }
 }
 
@@ -849,7 +440,7 @@ pub fn describe_insn(dex: &DexFile, insn: &DecodedInsn) -> String {
         | Opcode::SputChar
         | Opcode::SputShort => format!("v{}, {}", insn.va, field_target()),
 
-        Opcode::ConstString | Opcode::ConstStringJumbo => {
+        Opcode::ConstString => {
             let text = dex
                 .get_string(insn.index)
                 .map(|t| {
@@ -878,23 +469,14 @@ pub fn describe_insn(dex: &DexFile, insn: &DecodedInsn) -> String {
             format!("{{v{}..v{}}}, {}", insn.vb, last, type_target())
         }
 
-        Opcode::Const4 | Opcode::Const16 | Opcode::Const | Opcode::ConstHigh16 => {
+        Opcode::Const => {
             format!("v{}, #{}", insn.va, insn.literal)
         }
-        Opcode::ConstWide16
-        | Opcode::ConstWide32
-        | Opcode::ConstWide
-        | Opcode::ConstWideHigh16 => format!("v{}, #{}", insn.va, insn.literal),
+        Opcode::ConstWide => format!("v{}, #{}", insn.va, insn.literal),
 
-        Opcode::Move
-        | Opcode::MoveFrom16
-        | Opcode::Move16
-        | Opcode::MoveWide
-        | Opcode::MoveWideFrom16
-        | Opcode::MoveWide16
-        | Opcode::MoveObject
-        | Opcode::MoveObjectFrom16
-        | Opcode::MoveObject16 => format!("v{}, v{}", insn.va, insn.vb),
+        Opcode::Move | Opcode::MoveWide | Opcode::MoveObject => {
+            format!("v{}, v{}", insn.va, insn.vb)
+        }
 
         Opcode::MoveResult | Opcode::MoveResultWide | Opcode::MoveResultObject | Opcode::MoveException => {
             format!("v{}", insn.va)
@@ -909,7 +491,7 @@ pub fn describe_insn(dex: &DexFile, insn: &DecodedInsn) -> String {
 
         Opcode::ArrayLength => format!("v{}, v{}", insn.va, insn.vb),
 
-        Opcode::Goto | Opcode::Goto16 | Opcode::Goto32 => format!("{:+}", insn.literal),
+        Opcode::Goto => format!("{:+}", insn.literal),
         Opcode::PackedSwitch | Opcode::SparseSwitch | Opcode::FillArrayData => {
             format!("v{}, {:+}", insn.va, insn.literal)
         }
@@ -1015,38 +597,6 @@ pub fn describe_insn(dex: &DexFile, insn: &DecodedInsn) -> String {
         | Opcode::DivDouble
         | Opcode::RemDouble => format!("v{}, v{}, v{}", insn.va, insn.vb, insn.vc),
 
-        Opcode::AddInt2Addr
-        | Opcode::SubInt2Addr
-        | Opcode::MulInt2Addr
-        | Opcode::DivInt2Addr
-        | Opcode::RemInt2Addr
-        | Opcode::AndInt2Addr
-        | Opcode::OrInt2Addr
-        | Opcode::XorInt2Addr
-        | Opcode::ShlInt2Addr
-        | Opcode::ShrInt2Addr
-        | Opcode::UshrInt2Addr
-        | Opcode::AddLong2Addr
-        | Opcode::SubLong2Addr
-        | Opcode::MulLong2Addr
-        | Opcode::DivLong2Addr
-        | Opcode::RemLong2Addr
-        | Opcode::AndLong2Addr
-        | Opcode::OrLong2Addr
-        | Opcode::XorLong2Addr
-        | Opcode::ShlLong2Addr
-        | Opcode::ShrLong2Addr
-        | Opcode::UshrLong2Addr
-        | Opcode::AddFloat2Addr
-        | Opcode::SubFloat2Addr
-        | Opcode::MulFloat2Addr
-        | Opcode::DivFloat2Addr
-        | Opcode::RemFloat2Addr
-        | Opcode::AddDouble2Addr
-        | Opcode::SubDouble2Addr
-        | Opcode::MulDouble2Addr
-        | Opcode::DivDouble2Addr
-        | Opcode::RemDouble2Addr => format!("v{}, v{}", insn.va, insn.vb),
 
         Opcode::AddIntLit16
         | Opcode::RsubInt
@@ -1076,6 +626,10 @@ pub fn describe_insn(dex: &DexFile, insn: &DecodedInsn) -> String {
         Opcode::SgetIfEqz | Opcode::SgetIfNez | Opcode::SgetReturn => format!("v{}, @{}", insn.va, insn.index),
 
         Opcode::ConstReturn => format!("v{}, #{}", insn.va, insn.literal),
+        Opcode::InvokePolymorphic => format!("{{{}}}, {}", reg_list(&insn.arg_list()), method_target()),
+        Opcode::InvokeCustom => format!("{{{}}}, call-site#{}", reg_list(&insn.arg_list()), insn.index),
+        Opcode::ConstMethodHandle => format!("v{}, method-handle#{}", insn.va, insn.index),
+        Opcode::ConstMethodType => format!("v{}, proto#{}", insn.va, insn.index),
     };
     if tail.is_empty() {
         head
@@ -1156,18 +710,6 @@ pub struct CallsiteCache {
 }
 
 impl CallsiteCache {
-    fn new() -> Self {
-        Self {
-            keys: std::array::from_fn(|_| std::sync::atomic::AtomicU64::new(0)),
-            entries: [
-                std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()),
-                std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()),
-                std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()),
-                std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()),
-            ],
-        }
-    }
-
     #[inline(always)]
     pub fn lookup(&self, class_id: u32, generation: u64) -> Option<&'static CallsiteEntry> {
         let preferred = (class_id as usize) & 3;
@@ -1250,10 +792,6 @@ pub struct TypeCache {
 }
 
 impl TypeCache {
-    fn new() -> Self {
-        Self { entries: std::array::from_fn(|_| (std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicBool::new(false))) }
-    }
-
     #[inline(always)]
     pub fn lookup(&self, key: u64, generation: u64) -> Option<bool> {
         let preferred = (key as usize) & 3;
@@ -1352,236 +890,303 @@ impl std::fmt::Debug for FieldSlotCell {
     }
 }
 
+/// Every per-instruction cache cell in one block, so a method's
+/// caches are one zeroed allocation instead of six. All cells are
+/// atomics whose empty state is all zero bits.
+#[derive(Debug)]
+pub struct InsnCaches {
+    pub static_target: BakedCell<StaticEntry>,
+    pub mono_target: BakedCell<CallsiteEntry>,
+    pub callsite: CallsiteCache,
+    pub type_cache: TypeCache,
+    pub alloc: BakedCell<AllocEntry>,
+    pub field_slot: FieldSlotCell,
+}
+
+const _: () = assert!(std::mem::size_of::<InsnCaches>() == 192);
+
 #[derive(Debug)]
 pub struct PredecodedCode {
     pub insns: Vec<DecodedInsn>,
-    pub pc_to_idx: Vec<u32>,
+    pub payloads: std::sync::Arc<[crate::ir::Payload]>,
+    pub tries: std::sync::Arc<[crate::ir::Try]>,
+    pub debug: crate::ir::DebugInfo,
 
-    pub static_targets: Box<[BakedCell<StaticEntry>]>,
-    pub mono_targets: Box<[BakedCell<CallsiteEntry>]>,
-    pub callsite_caches: Box<[CallsiteCache]>,
-    pub type_caches: Box<[TypeCache]>,
-    pub alloc_caches: Box<[BakedCell<AllocEntry>]>,
-    pub field_slots: Box<[FieldSlotCell]>,
+    pub caches: Box<[InsnCaches]>,
 
-    pub insn_pcs: Box<[u32]>,
     pub max_reg: u32,
     pub tiny_plan: BakedCell<TinyPlan>,
 }
 
-pub fn predecode_code(insns: &[u16], registers_size: u16) -> PredecodedCode {
-    let mut decoded: Vec<DecodedInsn> = Vec::new();
-    let mut pc_to_idx = vec![u32::MAX; insns.len()];
-    let mut insn_pcs: Vec<u32> = Vec::new();
-    let mut pc = 0usize;
-    while pc < insns.len() {
-        match decode_insn(insns, pc) {
-            Ok(insn) => {
-                let len = insn.length as usize;
-                if matches!(insn.opcode, Opcode::Nop)
-                    && !decoded.is_empty()
-                    && decoded.last().unwrap().length as usize + len <= u8::MAX as usize
-                {
-                    pc_to_idx[pc] = decoded.len() as u32;
-                    decoded.last_mut().unwrap().length += insn.length;
-                } else {
-                    pc_to_idx[pc] = decoded.len() as u32;
-                    insn_pcs.push(pc as u32);
-                    decoded.push(insn);
-                }
+/// Predecode is the one translation out of canonical IR: the
+/// interpreter reads only this form, with the same fused shapes
+/// and cache cells the dex-stream predecode produced, so the hot
+/// loop is unchanged. Branch and payload targets arrive as
+/// instruction indexes; references arrive as interned ids.
+#[inline(never)]
+pub fn predecode_ir(code: &crate::ir::Code) -> PredecodedCode {
+    let decoded = code
+        .insns
+        .iter()
+        .map(|insn| decode_ir_insn(insn, &code.payloads, &code.register_lists))
+        .collect();
+    finish_predecode(decoded, code)
+}
 
-                pc += len.max(1);
+#[inline]
+pub(crate) fn decode_ir_insn(
+    insn: &crate::ir::Insn,
+    payloads: &[crate::ir::Payload],
+    register_lists: &[crate::ir::RegisterList],
+) -> DecodedInsn {
+    use crate::ir::{Op, Payload};
+    use Opcode as O;
+    const UNARY: [Opcode; 21] = [O::NegInt, O::NotInt, O::NegLong, O::NotLong, O::NegFloat, O::NegDouble, O::IntToLong, O::IntToFloat, O::IntToDouble, O::LongToInt, O::LongToFloat, O::LongToDouble, O::FloatToInt, O::FloatToLong, O::FloatToDouble, O::DoubleToInt, O::DoubleToLong, O::DoubleToFloat, O::IntToByte, O::IntToChar, O::IntToShort];
+    const BINARY: [Opcode; 32] = [O::AddInt, O::SubInt, O::MulInt, O::DivInt, O::RemInt, O::AndInt, O::OrInt, O::XorInt, O::ShlInt, O::ShrInt, O::UshrInt, O::AddLong, O::SubLong, O::MulLong, O::DivLong, O::RemLong, O::AndLong, O::OrLong, O::XorLong, O::ShlLong, O::ShrLong, O::UshrLong, O::AddFloat, O::SubFloat, O::MulFloat, O::DivFloat, O::RemFloat, O::AddDouble, O::SubDouble, O::MulDouble, O::DivDouble, O::RemDouble];
+    const BINARY_LIT: [Opcode; 19] = [O::AddIntLit16, O::RsubInt, O::MulIntLit16, O::DivIntLit16, O::RemIntLit16, O::AndIntLit16, O::OrIntLit16, O::XorIntLit16, O::AddIntLit8, O::RsubIntLit8, O::MulIntLit8, O::DivIntLit8, O::RemIntLit8, O::AndIntLit8, O::OrIntLit8, O::XorIntLit8, O::ShlIntLit8, O::ShrIntLit8, O::UshrIntLit8];
+    const COMPARE: [Opcode; 5] = [O::CmpLong, O::CmplFloat, O::CmpgFloat, O::CmplDouble, O::CmpgDouble];
+    const BRANCH: [Opcode; 12] = [O::IfEq, O::IfNe, O::IfLt, O::IfGe, O::IfGt, O::IfLe, O::IfEqz, O::IfNez, O::IfLtz, O::IfGez, O::IfGtz, O::IfLez];
+    const AGET: [Opcode; 7] = [O::Aget, O::AgetWide, O::AgetObject, O::AgetBoolean, O::AgetByte, O::AgetChar, O::AgetShort];
+    const APUT: [Opcode; 7] = [O::Aput, O::AputWide, O::AputObject, O::AputBoolean, O::AputByte, O::AputChar, O::AputShort];
+    const IGET: [Opcode; 7] = [O::Iget, O::IgetWide, O::IgetObject, O::IgetBoolean, O::IgetByte, O::IgetChar, O::IgetShort];
+    const IPUT: [Opcode; 7] = [O::Iput, O::IputWide, O::IputObject, O::IputBoolean, O::IputByte, O::IputChar, O::IputShort];
+    const SGET: [Opcode; 7] = [O::Sget, O::SgetWide, O::SgetObject, O::SgetBoolean, O::SgetByte, O::SgetChar, O::SgetShort];
+    const SPUT: [Opcode; 7] = [O::Sput, O::SputWide, O::SputObject, O::SputBoolean, O::SputByte, O::SputChar, O::SputShort];
+    const INVOKE: [Opcode; 5] = [O::InvokeVirtual, O::InvokeSuper, O::InvokeDirect, O::InvokeStatic, O::InvokeInterface];
+    const INVOKE_RANGE: [Opcode; 5] = [O::InvokeVirtualRange, O::InvokeSuperRange, O::InvokeDirectRange, O::InvokeStaticRange, O::InvokeInterfaceRange];
+    let pick = |table: &[Opcode], sub: u32| table[(sub as usize).min(table.len() - 1)];
+    let args = |decoded: DecodedInsn, regs: crate::ir::RegisterList, range: bool| {
+        let count = regs.len().min(u8::MAX as usize) as u8;
+        if range {
+            decoded.with_range(count, regs.first().unwrap_or(0))
+        } else {
+            let mut packed = [0u16; 5];
+            for (slot, index) in packed.iter_mut().zip(0..regs.len()) {
+                *slot = regs.get(index).unwrap_or(0).min(15);
             }
-
-            Err(_) => break,
+            decoded.with_args(count.min(5), packed)
         }
-    }
-    for (i, insn) in decoded.iter_mut().enumerate() {
-        if matches!(insn.opcode, Opcode::Goto | Opcode::Goto16 | Opcode::Goto32 | Opcode::IfEq | Opcode::IfNe | Opcode::IfLt | Opcode::IfGe | Opcode::IfGt | Opcode::IfLe | Opcode::IfEqz | Opcode::IfNez | Opcode::IfLtz | Opcode::IfGez | Opcode::IfGtz | Opcode::IfLez) {
-            let cur_pc = insn_pcs[i] as usize;
-            let target_pc = (cur_pc as i64 + insn.literal) as usize;
-            insn.index = if target_pc < pc_to_idx.len() {
-                pc_to_idx[target_pc]
-            } else {
-                u32::MAX
-            };
-            if (insn.index as usize) <= i {
-                insn.result_kind |= 32;
+    };
+    let (dst, src, aux_reg, sub) = (insn.dst, insn.src as u16, insn.aux_reg(), insn.subop());
+    match insn.op {
+            Op::Nop => DecodedInsn::new(O::Nop, 0, 0, 0),
+            Op::Move => DecodedInsn::new(pick(&[O::Move, O::MoveWide, O::MoveObject], insn.aux), dst, src, 0),
+            Op::MoveResult => DecodedInsn::new(pick(&[O::MoveResult, O::MoveResultWide, O::MoveResultObject], insn.aux), dst, 0, 0),
+            Op::MoveException => DecodedInsn::new(O::MoveException, dst, 0, 0),
+            Op::Return => DecodedInsn::new(pick(&[O::Return, O::ReturnWide, O::ReturnObject, O::ReturnVoid], insn.aux), dst, 0, 0),
+            Op::Const => match insn.const_i64(payloads) {
+                Some(value) => DecodedInsn::new(O::ConstWide, dst, 0, 0).with_lit(value),
+                None => DecodedInsn::new(O::Const, dst, 0, 0).with_lit(insn.src as i32 as i64),
+            },
+            Op::ConstString => DecodedInsn::new(O::ConstString, dst, 0, 0).with_idx(insn.src),
+            Op::ConstClass => DecodedInsn::new(O::ConstClass, dst, 0, 0).with_idx(insn.src),
+            Op::Monitor => DecodedInsn::new(pick(&[O::MonitorEnter, O::MonitorExit], sub), src, 0, 0),
+            Op::CheckCast => DecodedInsn::new(O::CheckCast, dst, 0, 0).with_idx(insn.src),
+            Op::InstanceOf => DecodedInsn::new(O::InstanceOf, dst, insn.aux as u16, 0).with_idx(insn.src),
+            Op::ArrayLength => DecodedInsn::new(O::ArrayLength, dst, src, 0),
+            Op::NewInstance => DecodedInsn::new(O::NewInstance, dst, 0, 0).with_idx(insn.src),
+            Op::NewArray => DecodedInsn::new(O::NewArray, dst, insn.aux as u16, 0).with_idx(insn.src),
+            Op::FilledNewArray => {
+                let regs = register_lists[insn.aux as usize];
+                args(DecodedInsn::new(if insn.is_range() { O::FilledNewArrayRange } else { O::FilledNewArray }, regs.len() as u16, regs.first().unwrap_or(0), 0).with_idx(insn.src), regs, insn.is_range())
             }
-        }
-    }
-
-    for i in 0..decoded.len().saturating_sub(1) {
-        let produces_result = matches!(
-            decoded[i].opcode,
-            Opcode::InvokeVirtual
-                | Opcode::InvokeSuper
-                | Opcode::InvokeDirect
-                | Opcode::InvokeStatic
-                | Opcode::InvokeInterface
-                | Opcode::InvokeVirtualRange
-                | Opcode::InvokeSuperRange
-                | Opcode::InvokeDirectRange
-                | Opcode::InvokeStaticRange
-                | Opcode::InvokeInterfaceRange
-                | Opcode::FilledNewArray
-                | Opcode::FilledNewArrayRange
-        );
-
-        if produces_result {
-            let next = decoded[i + 1];
-            decoded[i].result_kind = (decoded[i].result_kind & !3) | match next.opcode {
-                Opcode::MoveResult => 1,
-                Opcode::MoveResultObject => 2,
-                Opcode::MoveResultWide => 3,
-                _ => 0,
-            };
-
-            decoded[i].result_reg = next.va;
-            decoded[i].vc = next.length as u16;
-            if matches!(decoded[i].result_kind & 3, 1 | 2)
-                && i + 2 < decoded.len() {
-                let consumer = decoded[i + 2];
-                if consumer.va == next.va {
-                    decoded[i].result_kind |= match consumer.opcode {
-                        Opcode::IfEqz if consumer.index != u32::MAX => 32,
-                        Opcode::IfNez if consumer.index != u32::MAX => 64,
-                        Opcode::IfLtz if consumer.index != u32::MAX => 96,
-                        Opcode::Return | Opcode::ReturnObject => 128,
-                        Opcode::IfGez if consumer.index != u32::MAX => 160,
-                        Opcode::IfGtz if consumer.index != u32::MAX => 192,
-                        Opcode::IfLez if consumer.index != u32::MAX => 224,
-                        _ => 0,
-                    };
-                }
-            }
-        }
-    }
-
-    for i in 0..decoded.len().saturating_sub(1) {
-        if !matches!(decoded[i].opcode, Opcode::AddIntLit8 | Opcode::AddIntLit16) {
-            continue;
-        }
-
-        let next = decoded[i + 1];
-        if next.va != decoded[i].va || next.index == u32::MAX {
-            continue;
-        }
-
-        let fused = match next.opcode {
-            Opcode::IfEq => Opcode::AddLitIfEq,
-            Opcode::IfNe => Opcode::AddLitIfNe,
-            Opcode::IfLt => Opcode::AddLitIfLt,
-            Opcode::IfGe => Opcode::AddLitIfGe,
-            Opcode::IfGt => Opcode::AddLitIfGt,
-            Opcode::IfLe => Opcode::AddLitIfLe,
-
-            Opcode::IfEqz => Opcode::AddLitIfEqz,
-            Opcode::IfNez => Opcode::AddLitIfNez,
-            Opcode::IfLtz => Opcode::AddLitIfLtz,
-            Opcode::IfGez => Opcode::AddLitIfGez,
-            Opcode::IfGtz => Opcode::AddLitIfGtz,
-            Opcode::IfLez => Opcode::AddLitIfLez,
-
-            _ => continue,
-        };
-        decoded[i].opcode = fused;
-        decoded[i].index = next.index;
-        decoded[i].vc = next.vb;
-        decoded[i].result_kind |= next.result_kind & 32;
-    }
-
-    for i in 0..decoded.len().saturating_sub(1) {
-        let is_iget = matches!(decoded[i].opcode, Opcode::Iget | Opcode::IgetObject | Opcode::IgetBoolean | Opcode::IgetByte | Opcode::IgetChar | Opcode::IgetShort);
-        let is_sget = matches!(decoded[i].opcode, Opcode::Sget | Opcode::SgetObject | Opcode::SgetBoolean | Opcode::SgetByte | Opcode::SgetChar | Opcode::SgetShort);
-        let is_const = matches!(decoded[i].opcode, Opcode::Const4 | Opcode::Const16 | Opcode::Const | Opcode::ConstHigh16);
-        if !is_iget && !is_sget && !is_const {
-            continue;
-        }
-
-        let next = decoded[i + 1];
-        if next.va != decoded[i].va {
-            continue;
-        }
-
-        match next.opcode {
-            Opcode::IfEqz | Opcode::IfNez if next.index != u32::MAX && !is_const => {
-                decoded[i].opcode = match (is_iget, next.opcode) {
-                    (true, Opcode::IfEqz) => Opcode::IgetIfEqz,
-                    (true, _) => Opcode::IgetIfNez,
-                    (false, Opcode::IfEqz) => Opcode::SgetIfEqz,
-                    (false, _) => Opcode::SgetIfNez,
+            Op::FillArrayData => DecodedInsn::new(O::FillArrayData, dst, 0, 0).with_idx(insn.src),
+            Op::Throw => DecodedInsn::new(O::Throw, src, 0, 0),
+            Op::Goto => DecodedInsn::new(O::Goto, 0, 0, 0).with_idx(insn.src),
+            Op::Switch => {
+                let opcode = match payloads.get(insn.src as usize) {
+                    Some(Payload::SparseSwitch { .. }) => O::SparseSwitch,
+                    _ => O::PackedSwitch,
                 };
-                decoded[i].literal = next.index as i64;
-                decoded[i].result_kind |= next.result_kind & 32;
+                DecodedInsn::new(opcode, dst, 0, 0).with_idx(insn.src)
             }
-
-            Opcode::Return | Opcode::ReturnObject => {
-                decoded[i].opcode = if is_iget {
-                    Opcode::IgetReturn
-                } else if is_sget {
-                    Opcode::SgetReturn
-                } else {
-                    Opcode::ConstReturn
+            Op::Compare => DecodedInsn::new(pick(&COMPARE, sub), dst, src, aux_reg),
+            Op::Branch => DecodedInsn::new(pick(&BRANCH, sub), dst, aux_reg, 0).with_idx(insn.src),
+            Op::ArrayGet => DecodedInsn::new(pick(&AGET, sub), dst, src, aux_reg),
+            Op::ArrayPut => DecodedInsn::new(pick(&APUT, sub), dst, src, aux_reg),
+            Op::InstanceGet => DecodedInsn::new(pick(&IGET, sub), dst, aux_reg, 0).with_idx(insn.src),
+            Op::InstancePut => DecodedInsn::new(pick(&IPUT, sub), dst, aux_reg, 0).with_idx(insn.src),
+            Op::StaticGet => DecodedInsn::new(pick(&SGET, sub), dst, 0, 0).with_idx(insn.src),
+            Op::StaticPut => DecodedInsn::new(pick(&SPUT, sub), dst, 0, 0).with_idx(insn.src),
+            Op::Invoke => {
+                let regs = register_lists[insn.aux as usize];
+                let kind = insn.invoke_kind().unwrap_or(crate::ir::InvokeKind::Virtual) as usize;
+                let opcode = if insn.is_range() { INVOKE_RANGE[kind] } else { INVOKE[kind] };
+                args(DecodedInsn::new(opcode, regs.len() as u16, regs.first().unwrap_or(0), 0).with_idx(insn.src), regs, insn.is_range())
+            }
+            Op::Unary => DecodedInsn::new(pick(&UNARY, sub), dst, src, 0),
+            Op::Binary => DecodedInsn::new(pick(&BINARY, sub), dst, src, aux_reg),
+            Op::BinaryLit => DecodedInsn::new(pick(&BINARY_LIT, sub), dst, aux_reg, 0).with_lit(insn.src as i32 as i64),
+            Op::InvokePolymorphic => {
+                let regs = match payloads.get(insn.aux as usize) {
+                    Some(Payload::InvokePolymorphic { registers, .. }) => register_lists[registers.index()],
+                    _ => crate::ir::RegisterList::range(0, 0),
                 };
+                args(DecodedInsn::new(O::InvokePolymorphic, regs.len() as u16, regs.first().unwrap_or(0), 0).with_idx(insn.src), regs, insn.is_range())
             }
-
-            _ => {}
-        }
+            Op::InvokeCustom => {
+                let regs = register_lists[insn.aux as usize];
+                args(DecodedInsn::new(O::InvokeCustom, regs.len() as u16, regs.first().unwrap_or(0), 0).with_idx(insn.src), regs, insn.is_range())
+            }
+            Op::ConstMethodHandle => DecodedInsn::new(O::ConstMethodHandle, dst, 0, 0).with_idx(insn.src),
+            Op::ConstMethodType => DecodedInsn::new(O::ConstMethodType, dst, 0, 0).with_idx(insn.src),
     }
+}
 
-    // Payload data after the code decodes as fake instructions with huge
-    // register operands. Real operands stay below registers_size, so clamp
-    // there instead of sizing frames from payload words.
+pub(crate) fn finish_predecode_for(
+    decoded: Vec<DecodedInsn>,
+    code: &crate::ir::Code,
+) -> PredecodedCode {
+    finish_predecode(decoded, code)
+}
+
+fn finish_predecode(mut decoded: Vec<DecodedInsn>, code: &crate::ir::Code) -> PredecodedCode {
+    let registers_size = code.registers;
+    // One pass: backward-branch flag, result/add-lit/get fusions,
+    // operand clamp, invoke index. Fusion reads of the next
+    // instruction see it unclamped, as the separate passes did;
+    // the backward flag a fusion copies from its branch is
+    // computed from the branch target directly.
     let mut max_reg = 0u32;
-    for insn in &mut decoded {
+    for i in 0..decoded.len() {
+        let opcode = decoded[i].opcode;
+        if matches!(opcode, Opcode::Goto | Opcode::IfEq | Opcode::IfNe | Opcode::IfLt | Opcode::IfGe | Opcode::IfGt | Opcode::IfLe | Opcode::IfEqz | Opcode::IfNez | Opcode::IfLtz | Opcode::IfGez | Opcode::IfGtz | Opcode::IfLez)
+            && (decoded[i].index as usize) <= i {
+            decoded[i].result_kind |= 32;
+        }
+        if i + 1 < decoded.len() {
+            let next = decoded[i + 1];
+            let next_backward = if (next.index as usize) <= i + 1 { 32 } else { 0 };
+            if matches!(opcode, Opcode::InvokeVirtual | Opcode::InvokeSuper | Opcode::InvokeDirect | Opcode::InvokeStatic | Opcode::InvokeInterface | Opcode::InvokeVirtualRange | Opcode::InvokeSuperRange | Opcode::InvokeDirectRange | Opcode::InvokeStaticRange | Opcode::InvokeInterfaceRange | Opcode::FilledNewArray | Opcode::FilledNewArrayRange) {
+                decoded[i].result_kind = (decoded[i].result_kind & !3) | match next.opcode {
+                    Opcode::MoveResult => 1,
+                    Opcode::MoveResultObject => 2,
+                    Opcode::MoveResultWide => 3,
+                    _ => 0,
+                };
+                decoded[i].result_reg = next.va;
+                decoded[i].vc = 1;
+                if matches!(decoded[i].result_kind & 3, 1 | 2) && i + 2 < decoded.len() {
+                    let consumer = decoded[i + 2];
+                    if consumer.va == next.va {
+                        decoded[i].result_kind |= match consumer.opcode {
+                            Opcode::IfEqz if consumer.index != u32::MAX => 32,
+                            Opcode::IfNez if consumer.index != u32::MAX => 64,
+                            Opcode::IfLtz if consumer.index != u32::MAX => 96,
+                            Opcode::Return | Opcode::ReturnObject => 128,
+                            Opcode::IfGez if consumer.index != u32::MAX => 160,
+                            Opcode::IfGtz if consumer.index != u32::MAX => 192,
+                            Opcode::IfLez if consumer.index != u32::MAX => 224,
+                            _ => 0,
+                        };
+                    }
+                }
+            } else if matches!(opcode, Opcode::AddIntLit8 | Opcode::AddIntLit16) && next.va == decoded[i].va && next.index != u32::MAX {
+                let fused = match next.opcode {
+                    Opcode::IfEq => Some(Opcode::AddLitIfEq),
+                    Opcode::IfNe => Some(Opcode::AddLitIfNe),
+                    Opcode::IfLt => Some(Opcode::AddLitIfLt),
+                    Opcode::IfGe => Some(Opcode::AddLitIfGe),
+                    Opcode::IfGt => Some(Opcode::AddLitIfGt),
+                    Opcode::IfLe => Some(Opcode::AddLitIfLe),
+                    Opcode::IfEqz => Some(Opcode::AddLitIfEqz),
+                    Opcode::IfNez => Some(Opcode::AddLitIfNez),
+                    Opcode::IfLtz => Some(Opcode::AddLitIfLtz),
+                    Opcode::IfGez => Some(Opcode::AddLitIfGez),
+                    Opcode::IfGtz => Some(Opcode::AddLitIfGtz),
+                    Opcode::IfLez => Some(Opcode::AddLitIfLez),
+                    _ => None,
+                };
+                if let Some(fused) = fused {
+                    decoded[i].opcode = fused;
+                    decoded[i].index = next.index;
+                    decoded[i].vc = next.vb;
+                    decoded[i].result_kind |= next_backward;
+                }
+            } else {
+                let is_iget = matches!(opcode, Opcode::Iget | Opcode::IgetObject | Opcode::IgetBoolean | Opcode::IgetByte | Opcode::IgetChar | Opcode::IgetShort);
+                let is_sget = matches!(opcode, Opcode::Sget | Opcode::SgetObject | Opcode::SgetBoolean | Opcode::SgetByte | Opcode::SgetChar | Opcode::SgetShort);
+                let is_const = opcode == Opcode::Const;
+                if (is_iget || is_sget || is_const) && next.va == decoded[i].va {
+                    match next.opcode {
+                        Opcode::IfEqz | Opcode::IfNez if next.index != u32::MAX && !is_const => {
+                            decoded[i].opcode = match (is_iget, next.opcode) {
+                                (true, Opcode::IfEqz) => Opcode::IgetIfEqz,
+                                (true, _) => Opcode::IgetIfNez,
+                                (false, Opcode::IfEqz) => Opcode::SgetIfEqz,
+                                (false, _) => Opcode::SgetIfNez,
+                            };
+                            decoded[i].literal = next.index as i64;
+                            decoded[i].result_kind |= next_backward;
+                        }
+                        Opcode::Return | Opcode::ReturnObject => {
+                            decoded[i].opcode = if is_iget { Opcode::IgetReturn } else if is_sget { Opcode::SgetReturn } else { Opcode::ConstReturn };
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        // Guest operands are untrusted: clamp to the declared
+        // register count instead of sizing frames from forged
+        // operands.
+        let insn = &mut decoded[i];
         insn.va = insn.va.min(registers_size);
         insn.vb = insn.vb.min(registers_size);
         insn.vc = insn.vc.min(registers_size);
         insn.result_reg = insn.result_reg.min(registers_size);
-
         if insn.arg_count > 0 && insn.result_kind & 16 != 0 {
             let start = (insn.literal as u32 & 0xffff).min(registers_size as u32);
             insn.literal = start as i64;
             insn.arg_count = (insn.arg_count as u32).min((registers_size as u32).saturating_sub(start)) as u8;
         } else if insn.arg_count > 0 {
             let mut packed = 0u32;
-            for i in 0..5 {
-                let reg = ((insn.literal as u32) >> (4 * i)) & 0xf;
-                packed |= reg.min(registers_size as u32) << (4 * i);
+            for arg in 0..5 {
+                let reg = ((insn.literal as u32) >> (4 * arg)) & 0xf;
+                packed |= reg.min(registers_size as u32) << (4 * arg);
             }
             insn.literal = packed as i64;
         }
-
         max_reg = max_reg.max(insn.va as u32).max(insn.vb as u32).max(insn.vc as u32).max(insn.result_reg as u32);
-        for i in 0..insn.arg_count as usize {
-            max_reg = max_reg.max(insn.get_arg(i));
+        for arg in 0..insn.arg_count as usize {
+            max_reg = max_reg.max(insn.get_arg(arg));
         }
-    }
-
-    for (i, insn) in decoded.iter_mut().enumerate() {
-        if matches!(insn.opcode, Opcode::InvokeVirtual | Opcode::InvokeSuper | Opcode::InvokeDirect | Opcode::InvokeStatic | Opcode::InvokeInterface | Opcode::InvokeVirtualRange | Opcode::InvokeSuperRange | Opcode::InvokeDirectRange | Opcode::InvokeStaticRange | Opcode::InvokeInterfaceRange) {
-            insn.vc = if insn_pcs[i] < u16::MAX as u32 { insn_pcs[i] as u16 } else { u16::MAX };
+        if matches!(insn.opcode, Opcode::InvokeVirtual | Opcode::InvokeSuper | Opcode::InvokeDirect | Opcode::InvokeStatic | Opcode::InvokeInterface | Opcode::InvokeVirtualRange | Opcode::InvokeSuperRange | Opcode::InvokeDirectRange | Opcode::InvokeStaticRange | Opcode::InvokeInterfaceRange | Opcode::InvokePolymorphic | Opcode::InvokeCustom) {
+            insn.vc = i.min(u16::MAX as usize) as u16;
         }
     }
 
     let count = decoded.len();
-    let static_targets = (0..count).map(|_| BakedCell::new()).collect();
-    let mono_targets = (0..count).map(|_| BakedCell::new()).collect();
-    let callsite_caches = (0..count).map(|_| CallsiteCache::new()).collect();
-    let type_caches = (0..count).map(|_| TypeCache::new()).collect();
-    let alloc_caches = (0..count).map(|_| BakedCell::new()).collect();
-    let field_slots = (0..count).map(|_| FieldSlotCell::new()).collect();
+    // Every cache cell is an atomic whose empty state is all
+    // zero bits (null pointer, zero key, false), so all six
+    // caches per instruction allocate zeroed in one calloc
+    // instead of six allocations constructing and writing each
+    // cell: 192 bytes of cache per instruction otherwise memset
+    // on every method's first execution.
+    fn zeroed<T>(count: usize) -> Box<[T]> {
+        if count == 0 {
+            return Vec::new().into_boxed_slice();
+        }
+        let layout = std::alloc::Layout::array::<T>(count).expect("cache layout fits");
+        // SAFETY: layout is nonzero (count checked) and InsnCaches
+        // fields are atomics with all-zero empty states, so the
+        // zeroed allocation is a valid [InsnCaches] of count items
+        // and the box takes sole ownership of it.
+        unsafe {
+            let ptr = std::alloc::alloc_zeroed(layout) as *mut T;
+            if ptr.is_null() {
+                std::alloc::handle_alloc_error(layout);
+            }
+            Box::from_raw(std::ptr::slice_from_raw_parts_mut(ptr, count))
+        }
+    }
+    let caches: Box<[InsnCaches]> = zeroed(count);
     PredecodedCode {
         insns: decoded,
-        pc_to_idx,
-        static_targets,
-        mono_targets,
-        callsite_caches,
-        type_caches,
-        alloc_caches,
-        field_slots,
-        insn_pcs: insn_pcs.into_boxed_slice(),
+        payloads: std::sync::Arc::clone(&code.payloads),
+        tries: std::sync::Arc::clone(&code.tries),
+        debug: code.debug.clone(),
+        caches,
         max_reg: max_reg.min(registers_size as u32),
         tiny_plan: BakedCell::new(),
     }
