@@ -113,7 +113,6 @@ pub fn classify(text: &str) -> TokenKind {
 
 struct Scanner<'a> {
     chars: std::iter::Peekable<std::str::CharIndices<'a>>,
-    source: &'a str,
     line: u32,
     col: u32,
 }
@@ -135,7 +134,7 @@ impl Scanner<'_> {
 }
 
 pub fn lex(source: &str) -> Result<Vec<Vec<Token>>, LexError> {
-    let mut scanner = Scanner { chars: source.char_indices().peekable(), source, line: 1, col: 1 };
+    let mut scanner = Scanner { chars: source.char_indices().peekable(), line: 1, col: 1 };
     if source.starts_with('\u{feff}') { scanner.bump(); }
     let mut lines = Vec::new();
     let mut tokens = Vec::new();
