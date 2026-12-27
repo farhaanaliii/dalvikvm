@@ -64,6 +64,17 @@ pub fn parse_smali(source: &str) -> Result<dex::DexFile, String> {
     dex::DexFile::from_program(&smali::parse_to_ir(source)?)
 }
 
+/// Embed smali source and parse it through [`parse_smali`], so the
+/// macro adds no second parser or validation path. Errors keep the
+/// central `smali line N:` shape.
+///
+/// ```
+/// let dex = dalvikvm::smali!(".class public LHello;\n.super Ljava/lang/Object;\n").unwrap();
+/// assert!(dex.find_class("LHello;").is_some());
+/// ```
+#[macro_export]
+macro_rules! smali { ($source:literal) => { $crate::parse_smali($source) }; }
+
 /// Amplification budget for smali classes, same shape as dex:
 /// 32x loaded bytes plus 16 MiB.
 pub fn smali_amplification_budget(loaded_bytes: u64) -> u64 { smali::parser::amplification_budget(loaded_bytes) }
