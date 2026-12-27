@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Library: `dalvikvm::smali!` embeds a smali string literal
+  through the existing `parse_smali` path, with the same
+  validation and line errors. See README Use as a Library.
 - Smali input: a `.smali` file on the classpath now runs
   through a minimal smali frontend into the same canonical IR
   as dex and the same interpreter; unsupported directives and

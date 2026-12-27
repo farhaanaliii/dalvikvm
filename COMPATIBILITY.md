@@ -33,7 +33,9 @@ entries load in sorted order, duplicate classes keep the first
 definition, and loading caps (100,000 archive entries, 1,024
 loaded units, 256 MiB each, 512 MiB total) are policy limits,
 not format limits; README Command-Line Interface is the central
-statement. Smali is a minimal frontend slice: unsupported
+statement. Embedded smali via `dalvikvm::smali!` uses that same
+frontend; README Use as a Library is the central statement.
+Smali is a minimal frontend slice: unsupported
 directives and mnemonics fail by name, several classes
 per file is a local extension. Try/catch ranges, class,
 field, method, and parameter annotations, parameter
