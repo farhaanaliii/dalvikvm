@@ -1979,7 +1979,14 @@ mod tests {
                 virtual_methods: Box::new([]), annotations: Box::new([]),
             }].into(),
         };
-        wide.types = vec![StringId(2); 65537].into();
+        // Unique descriptors: validation rejects duplicate types
+        // before the u16 table checks below can name the index.
+        wide.strings = (0..65537).map(|i| Arc::from(format!("LT{i};").as_str())).collect();
+        wide.strings[0] = Arc::from("LMain;");
+        wide.strings[1] = Arc::from("Ljava/lang/Object;");
+        wide.strings[2] = Arc::from("V");
+        wide.strings[3] = Arc::from("main");
+        wide.types = (0..65537).map(StringId).collect();
         wide.protos[0].parameters = [TypeId(65536)].into();
         wide.classes[0].direct_methods[0].parameter_annotations = Box::from([Box::from([] as [Annotation; 0])]);
         let err = DexFile::from_program(&wide).err().unwrap();
