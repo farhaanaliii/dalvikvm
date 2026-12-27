@@ -156,6 +156,27 @@ enum ZipStreamRef {
     Input(std::sync::Arc<std::sync::Mutex<crate::vm::ZipInputState>>),
 }
 
+impl ZipStreamRef {
+    #[inline]
+    fn with_reader<R>(&self, f: impl FnOnce(&mut crate::vm::ZipEntryReader) -> R, none: R) -> R {
+        match self {
+            ZipStreamRef::Entry(reader) => f(&mut reader.lock().unwrap()),
+            ZipStreamRef::Input(state) => match state.lock().unwrap().current.as_mut() {
+                Some(reader) => f(reader),
+                None => none,
+            },
+        }
+    }
+    #[inline]
+    fn read(&self, out: &mut [u8]) -> std::io::Result<usize> {
+        self.with_reader(|reader| reader.read(out), Ok(0))
+    }
+    #[inline]
+    fn remaining(&self) -> u64 {
+        self.with_reader(|reader| reader.remaining(), 0)
+    }
+}
+
 fn zip_stream_ref(vm: &Vm, id: u32) -> Option<ZipStreamRef> {
     let fields = match vm.heap.get(id) {
         Some(DalvikObject::Instance { fields, .. }) => fields,
@@ -233,31 +254,16 @@ fn zip_stream_in_chain(vm: &Vm, id: u32) -> Option<ZipStreamRef> {
 }
 
 pub(crate) fn read_zip_stream_chunk(vm: &Vm, id: u32, out: &mut [u8]) -> Option<Result<usize, String>> {
-    let result = match zip_stream_in_chain(vm, id)? {
-        ZipStreamRef::Entry(reader) => reader.lock().unwrap().read(out),
-        ZipStreamRef::Input(state) => match state.lock().unwrap().current.as_mut() {
-            Some(reader) => reader.read(out),
-            None => Ok(0),
-        },
-    };
+    let result = zip_stream_in_chain(vm, id)?.read(out);
     Some(result.map_err(|e| format!("java.util.zip.ZipException: {}", e)))
 }
 
-fn zip_stream_remaining(vm: &Vm, id: u32) -> Option<u64> {
-    Some(match zip_stream_in_chain(vm, id)? {
-        ZipStreamRef::Entry(reader) => reader.lock().unwrap().remaining(),
-        ZipStreamRef::Input(state) => state.lock().unwrap().current.as_ref().map(|reader| reader.remaining()).unwrap_or(0),
-    })
+pub(crate) fn zip_stream_remaining(vm: &Vm, id: u32) -> Option<u64> {
+    Some(zip_stream_in_chain(vm, id)?.remaining())
 }
 
 fn skip_zip_stream(vm: &Vm, id: u32, count: u64) -> Option<Result<u64, String>> {
-    let result = match zip_stream_ref(vm, id)? {
-        ZipStreamRef::Entry(reader) => reader.lock().unwrap().skip(count),
-        ZipStreamRef::Input(state) => match state.lock().unwrap().current.as_mut() {
-            Some(reader) => reader.skip(count),
-            None => Ok(0),
-        },
-    };
+    let result = zip_stream_ref(vm, id)?.with_reader(|reader| reader.skip(count), Ok(0));
     Some(result.map_err(|e| format!("java.util.zip.ZipException: {}", e)))
 }
 
@@ -1498,13 +1504,7 @@ fn bulk_read_stream(ctx: &mut NativeCall, this_id: u32) -> Result<Option<u64>, S
                 // SAFETY: i8 and u8 have identical size and layout;
                 // the slice length is the checked guest range.
                 let out = unsafe { &mut *(&mut dst[off..off + len] as *mut [i8] as *mut [u8]) };
-                match stream {
-                    ZipStreamRef::Entry(reader) => reader.lock().unwrap().read(out),
-                    ZipStreamRef::Input(state) => match state.lock().unwrap().current.as_mut() {
-                        Some(reader) => reader.read(out),
-                        None => Ok(0),
-                    },
-                }
+                stream.read(out)
             }
             _ => return Err("java.lang.NullPointerException".to_string()),
         }
@@ -2299,20 +2299,11 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                 // hostile declared size cannot force a huge
                 // allocation before any byte is actually read;
                 // growth past the cap is by actual chunks.
-                let remaining = match &stream {
-                    ZipStreamRef::Entry(reader) => reader.lock().unwrap().remaining(),
-                    ZipStreamRef::Input(state) => state.lock().unwrap().current.as_ref().map(|reader| reader.remaining()).unwrap_or(0),
-                };
+                let remaining = stream.remaining();
                 let mut bytes: Vec<i8> = Vec::with_capacity(remaining.min(1024 * 1024) as usize);
                 let mut chunk = [0u8; 8192];
                 loop {
-                    let n = match &stream {
-                        ZipStreamRef::Entry(reader) => reader.lock().unwrap().read(&mut chunk),
-                        ZipStreamRef::Input(state) => match state.lock().unwrap().current.as_mut() {
-                            Some(reader) => reader.read(&mut chunk),
-                            None => Ok(0),
-                        },
-                    };
+                    let n = stream.read(&mut chunk);
                     let n = match n {
                         Ok(n) => n,
                         Err(e) => return Some(Err(format!("java.util.zip.ZipException: {}", e))),
