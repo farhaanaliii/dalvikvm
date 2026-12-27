@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use super::lexer::{TokenKind, annotation_int, char_literal, classify, parse_double, parse_float, unescape};
 use super::parser::{
-    ACCESS_FLAGS, annotation_value as parse_value, descriptor_end, Annotation as AstAnnotation, AnnotationValue as AstValue, Class as AstClass,
+    ACCESS_FLAGS, annotation_value as parse_value, Annotation as AstAnnotation, AnnotationValue as AstValue, Class as AstClass,
     Local as AstLocal, Method as AstMethod, Param as AstParam, Payload as AstPayload,
     PayloadKind as AstPayloadKind,
 };
@@ -197,36 +197,8 @@ const HANDLE_KINDS: [&str; 9] = [
 ];
 
 
-fn split_signature(signature: &str) -> Result<(Vec<&str>, &str), String> {
-    let close = signature
-        .find(')')
-        .ok_or_else(|| format!("bad signature '{signature}'"))?;
-    let mut params = Vec::new();
-    let mut rest = &signature[1..close];
-    while !rest.is_empty() {
-        let (ty, tail) = take_type(rest)?;
-        params.push(ty);
-        rest = tail;
-    }
-    let ret = &signature[close + 1..];
-    let (ret, tail) = take_type(ret)?;
-    if !tail.is_empty() || params.contains(&"V") {
-        return Err(format!("bad signature '{signature}'"));
-    }
-    Ok((params, ret))
-}
 
-fn take_type(text: &str) -> Result<(&str, &str), String> {
-    let end = descriptor_end(text, true).ok_or_else(|| format!("bad type '{text}'"))?;
-    Ok((&text[..end], &text[end..]))
-}
 
-fn shorty_of(descriptor: &str) -> char {
-    match descriptor.chars().next().unwrap() {
-        'L' | '[' => 'L',
-        other => other,
-    }
-}
 
 fn access_flags(words: &[String]) -> Result<u32, String> {
     let mut flags = 0u32;

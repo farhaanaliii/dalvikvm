@@ -34,6 +34,57 @@ use std::sync::Arc;
 
 pub mod dex;
 
+/// Central descriptor grammar: the one definition every
+/// frontend and the builder parse type and signature text with.
+pub(crate) fn descriptor_end(text: &str, allow_void: bool) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut at = 0;
+    while bytes.get(at) == Some(&b'[') { at += 1; }
+    if at > 255 { return None; }
+    match bytes.get(at) {
+        Some(b'Z' | b'B' | b'C' | b'S' | b'I' | b'J' | b'F' | b'D') => Some(at + 1),
+        Some(b'V') if allow_void && at == 0 => Some(1),
+        Some(b'L') => {
+            let end = text[at..].find(';')? + at;
+            let name = &text[at + 1..end];
+            let valid = !name.is_empty() && name.split('/').all(|part| !part.is_empty() && !part.chars().any(|ch| matches!(ch, '.' | ';' | '[' | '(' | ')' | ':') || ch.is_control()));
+            valid.then_some(end + 1)
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn split_signature(signature: &str) -> Result<(Vec<&str>, &str), String> {
+    let close = signature
+        .find(')')
+        .ok_or_else(|| format!("bad signature '{signature}'"))?;
+    let mut params = Vec::new();
+    let mut rest = &signature[1..close];
+    while !rest.is_empty() {
+        let (ty, tail) = take_type(rest)?;
+        params.push(ty);
+        rest = tail;
+    }
+    let ret = &signature[close + 1..];
+    let (ret, tail) = take_type(ret)?;
+    if !tail.is_empty() || params.contains(&"V") {
+        return Err(format!("bad signature '{signature}'"));
+    }
+    Ok((params, ret))
+}
+
+pub(crate) fn take_type(text: &str) -> Result<(&str, &str), String> {
+    let end = descriptor_end(text, true).ok_or_else(|| format!("bad type '{text}'"))?;
+    Ok((&text[..end], &text[end..]))
+}
+
+pub(crate) fn shorty_of(descriptor: &str) -> char {
+    match descriptor.chars().next().unwrap() {
+        'L' | '[' => 'L',
+        other => other,
+    }
+}
+
 macro_rules! id_type {
     ($name:ident) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]

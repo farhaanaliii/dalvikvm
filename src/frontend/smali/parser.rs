@@ -1,5 +1,7 @@
 use std::collections::HashSet;
 
+use crate::ir::descriptor_end;
+
 use super::lexer::{Token, TokenKind, annotation_int, char_literal, classify, lex, parse_double, parse_float, unescape};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -462,23 +464,6 @@ fn payload_finish(payload: PendingPayload, method: &mut Method) -> Result<(), Pa
 }
 
 
-pub(super) fn descriptor_end(text: &str, allow_void: bool) -> Option<usize> {
-    let bytes = text.as_bytes();
-    let mut at = 0;
-    while bytes.get(at) == Some(&b'[') { at += 1; }
-    if at > 255 { return None; }
-    match bytes.get(at) {
-        Some(b'Z' | b'B' | b'C' | b'S' | b'I' | b'J' | b'F' | b'D') => Some(at + 1),
-        Some(b'V') if allow_void && at == 0 => Some(1),
-        Some(b'L') => {
-            let end = text[at..].find(';')? + at;
-            let name = &text[at + 1..end];
-            let valid = !name.is_empty() && name.split('/').all(|part| !part.is_empty() && !part.chars().any(|ch| matches!(ch, '.' | ';' | '[' | '(' | ')' | ':') || ch.is_control()));
-            valid.then_some(end + 1)
-        }
-        _ => None,
-    }
-}
 
 fn check_descriptor(head: &str, text: &str, line: u32, class_only: bool) -> Result<(), ParseError> {
     let valid = descriptor_end(text, false) == Some(text.len()) && (!class_only || text.starts_with('L'));
