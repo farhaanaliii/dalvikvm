@@ -67,14 +67,16 @@ impl Kind {
         }
     }
 
-    fn initial_words(self) -> Vec<u64> {
+    // Fixed eight words, unused tail zero: compress runs per block on
+    // the sign hot path and must not allocate a fresh Vec each block.
+    fn initial_words(self) -> [u64; 8] {
         match self {
-            Self::Md5 => vec![0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476],
-            Self::Sha1 => vec![0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0],
-            Self::Sha224 => vec![0xc1059ed8, 0x367cd507, 0x3070dd17, 0xf70e5939, 0xffc00b31, 0x68581511, 0x64f98fa7, 0xbefa4fa4],
-            Self::Sha256 => vec![0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19],
-            Self::Sha384 => vec![0xcbbb9d5dc1059ed8, 0x629a292a367cd507, 0x9159015a3070dd17, 0x152fecd8f70e5939, 0x67332667ffc00b31, 0x8eb44a8768581511, 0xdb0c2e0d64f98fa7, 0x47b5481dbefa4fa4],
-            Self::Sha512 => vec![0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1, 0x510e527fade682d1, 0x9b05688c2b3e6c1f, 0x1f83d9abfb41bd6b, 0x5be0cd19137e2179],
+            Self::Md5 => [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0, 0, 0, 0],
+            Self::Sha1 => [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0, 0, 0, 0],
+            Self::Sha224 => [0xc1059ed8, 0x367cd507, 0x3070dd17, 0xf70e5939, 0xffc00b31, 0x68581511, 0x64f98fa7, 0xbefa4fa4],
+            Self::Sha256 => [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19],
+            Self::Sha384 => [0xcbbb9d5dc1059ed8, 0x629a292a367cd507, 0x9159015a3070dd17, 0x152fecd8f70e5939, 0x67332667ffc00b31, 0x8eb44a8768581511, 0xdb0c2e0d64f98fa7, 0x47b5481dbefa4fa4],
+            Self::Sha512 => [0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1, 0x510e527fade682d1, 0x9b05688c2b3e6c1f, 0x1f83d9abfb41bd6b, 0x5be0cd19137e2179],
         }
     }
 }
@@ -95,7 +97,7 @@ const MAGIC: &[u8; 5] = b"MDST1";
 pub struct DigestState {
     kind: Kind,
     total: u64,
-    words: Vec<u64>,
+    words: [u64; 8],
     partial: Vec<u8>,
 }
 
@@ -112,10 +114,10 @@ impl DigestState {
         }
 
         let total = u64::from_le_bytes(buffer[MAGIC.len()..MAGIC.len() + 8].try_into().unwrap());
-        let mut words = Vec::with_capacity(kind.word_count());
-        for i in 0..kind.word_count() {
+        let mut words = [0u64; 8];
+        for (i, word) in words.iter_mut().take(kind.word_count()).enumerate() {
             let off = MAGIC.len() + 8 + i * 8;
-            words.push(u64::from_le_bytes(buffer[off..off + 8].try_into().unwrap()));
+            *word = u64::from_le_bytes(buffer[off..off + 8].try_into().unwrap());
         }
 
         Ok(Self { kind, total, words, partial: buffer[header..].to_vec() })
@@ -125,7 +127,7 @@ impl DigestState {
         buffer.clear();
         buffer.extend_from_slice(MAGIC);
         buffer.extend_from_slice(&self.total.to_le_bytes());
-        for word in &self.words {
+        for word in &self.words[..self.kind.word_count()] {
             buffer.extend_from_slice(&word.to_le_bytes());
         }
         buffer.extend_from_slice(&self.partial);
@@ -141,13 +143,17 @@ impl DigestState {
             data = &data[take..];
             if self.partial.len() == block_size {
                 let block = std::mem::take(&mut self.partial);
-                self.compress(&block);
+                self.compress_blocks(&block);
             }
         }
 
-        while data.len() >= block_size {
-            self.compress(&data[..block_size]);
-            data = &data[block_size..];
+        // One compress call for every full block in the chunk: the
+        // per-block call, state conversion, and backend dispatch were
+        // repeated for each 64/128-byte block of a sign-sized update.
+        let full = data.len() - data.len() % block_size;
+        if full > 0 {
+            self.compress_blocks(&data[..full]);
+            data = &data[full..];
         }
         self.partial.extend_from_slice(data);
     }
@@ -169,12 +175,10 @@ impl DigestState {
         }
 
         let blocks = std::mem::take(&mut self.partial);
-        for block in blocks.chunks_exact(block_size) {
-            self.compress(block);
-        }
+        self.compress_blocks(&blocks);
 
         let mut out = Vec::with_capacity(self.kind.output_len());
-        for word in &self.words {
+        for word in &self.words[..self.kind.word_count()] {
             match self.kind {
                 Kind::Md5 => out.extend_from_slice(&(*word as u32).to_le_bytes()),
                 Kind::Sha384 | Kind::Sha512 => out.extend_from_slice(&word.to_be_bytes()),
@@ -193,25 +197,42 @@ impl DigestState {
         self.kind.block_size()
     }
 
-    fn compress(&mut self, block: &[u8]) {
-        use sha2::digest::generic_array::GenericArray;
+    // `data` length is a whole number of blocks (update and finalize
+    // both guarantee it); MD5 has no batched backend and loops.
+    fn compress_blocks(&mut self, data: &[u8]) {
+        use sha2::digest::generic_array::{GenericArray, typenum::{U64, U128}};
 
         match self.kind {
-            Kind::Md5 => compress_md5(&mut self.words, block),
+            Kind::Md5 => {
+                for block in data.as_chunks::<64>().0 {
+                    compress_md5(&mut self.words, block);
+                }
+            }
             Kind::Sha1 => {
                 let mut state: [u32; 5] = std::array::from_fn(|i| self.words[i] as u32);
-                sha1::compress(&mut state, std::slice::from_ref(GenericArray::from_slice(block)));
-                self.words = state.iter().map(|&word| word as u64).collect();
+                // SAFETY: GenericArray<u8, U64> is repr(transparent)
+                // over [u8; 64] (sha2 casts the other way on the same
+                // basis), alignment 1, and data is a multiple of 64.
+                let blocks = unsafe { std::slice::from_raw_parts(data.as_ptr() as *const GenericArray<u8, U64>, data.len() / 64) };
+                sha1::compress(&mut state, blocks);
+                for (word, next) in self.words.iter_mut().zip(state) {
+                    *word = next as u64;
+                }
             }
             Kind::Sha224 | Kind::Sha256 => {
                 let mut state: [u32; 8] = std::array::from_fn(|i| self.words[i] as u32);
-                sha2::compress256(&mut state, std::slice::from_ref(GenericArray::from_slice(block)));
-                self.words = state.iter().map(|&word| word as u64).collect();
+                // SAFETY: same layout basis as the SHA-1 arm above.
+                let blocks = unsafe { std::slice::from_raw_parts(data.as_ptr() as *const GenericArray<u8, U64>, data.len() / 64) };
+                sha2::compress256(&mut state, blocks);
+                for (word, next) in self.words.iter_mut().zip(state) {
+                    *word = next as u64;
+                }
             }
             Kind::Sha384 | Kind::Sha512 => {
-                let mut state: [u64; 8] = std::array::from_fn(|i| self.words[i]);
-                sha2::compress512(&mut state, std::slice::from_ref(GenericArray::from_slice(block)));
-                self.words = state.to_vec();
+                // SAFETY: GenericArray<u8, U128> is repr(transparent)
+                // over [u8; 128], alignment 1, data multiple of 128.
+                let blocks = unsafe { std::slice::from_raw_parts(data.as_ptr() as *const GenericArray<u8, U128>, data.len() / 128) };
+                sha2::compress512(&mut self.words, blocks);
             }
         }
     }
