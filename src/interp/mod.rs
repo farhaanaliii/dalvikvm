@@ -553,7 +553,7 @@ fn execute_method_internal<const PROFILING: bool>(vm: &mut Vm, call: DexCall<'_>
                     if obj_id != 0 {
                         let cid = vm.heap.class_id(obj_id);
                         // SAFETY: Predecode builds every per-instruction cache block with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
-                        let cached = if cid != 0 { unsafe { &pre.caches.get_unchecked(insn_idx).type_cache }.lookup(cid as u64, vm.cache_tag) } else { None };
+                        let cached = if cid != 0 { unsafe { pre.caches.type_cache_unchecked(insn_idx) }.lookup(cid as u64, vm.cache_tag) } else { None };
                         let ok = match cached {
                             Some(v) => v,
                             None => type_check_miss_cold(vm, dex, pre, TypeCheckMiss { insn_idx, insn, obj_id, cid, cast: true })?,
@@ -576,7 +576,7 @@ fn execute_method_internal<const PROFILING: bool>(vm: &mut Vm, call: DexCall<'_>
                     let cid = if obj_id != 0 { vm.heap.class_id(obj_id) } else { 0 };
                     if cid != 0 {
                         // SAFETY: Predecode builds every per-instruction cache block with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
-                        let cache = unsafe { &pre.caches.get_unchecked(insn_idx).type_cache };
+                        let cache = unsafe { pre.caches.type_cache_unchecked(insn_idx) };
                         is_inst = cache.lookup(cid as u64, vm.cache_tag);
                     }
 
@@ -2199,7 +2199,7 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, call: TinyCall<'_>, call_args
                     let cid = vm.heap.class_id(obj_id);
 
                     // SAFETY: Predecode builds every per-instruction cache block with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
-                    let cached = if cid != 0 { unsafe { &pre.caches.get_unchecked(cur_idx).type_cache }.lookup(cid as u64, vm.cache_tag) } else { None };
+                    let cached = if cid != 0 { unsafe { pre.caches.type_cache_unchecked(cur_idx) }.lookup(cid as u64, vm.cache_tag) } else { None };
                     let ok = match cached {
                         Some(v) => v,
                         None => {
@@ -2211,7 +2211,7 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, call: TinyCall<'_>, call_args
                             let result = checkcast_ok(vm, obj_id, target_type);
                             if cid != 0 {
                                 // SAFETY: Predecode builds every per-instruction cache block with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
-                                unsafe { &pre.caches.get_unchecked(cur_idx).type_cache }.store(cid as u64, vm.cache_tag, result);
+                                unsafe { pre.caches.type_cache_unchecked(cur_idx) }.store(cid as u64, vm.cache_tag, result);
                             }
                             result
                         }
@@ -2231,7 +2231,7 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, call: TinyCall<'_>, call_args
                 let cid = if obj_id != 0 { vm.heap.class_id(obj_id) } else { 0 };
 
                 // SAFETY: Predecode builds every per-instruction cache block with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
-                let cached = if cid != 0 { unsafe { &pre.caches.get_unchecked(cur_idx).type_cache }.lookup(cid as u64, vm.cache_tag) } else { None };
+                let cached = if cid != 0 { unsafe { pre.caches.type_cache_unchecked(cur_idx) }.lookup(cid as u64, vm.cache_tag) } else { None };
                 let is_inst = match cached {
                     Some(v) => v,
                     None => {
@@ -2243,7 +2243,7 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, call: TinyCall<'_>, call_args
                         let result = is_instance_of(vm, obj_id, target_type);
                         if cid != 0 {
                             // SAFETY: Predecode builds every per-instruction cache block with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
-                            unsafe { &pre.caches.get_unchecked(cur_idx).type_cache }.store(cid as u64, vm.cache_tag, result);
+                            unsafe { pre.caches.type_cache_unchecked(cur_idx) }.store(cid as u64, vm.cache_tag, result);
                         }
                         result
                     }
@@ -2343,7 +2343,7 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, call: TinyCall<'_>, call_args
             }
 
             Opcode::NewInstance => {
-                let cached = pre.caches.get(cur_idx).and_then(|cells| cells.alloc.get()).filter(|entry| entry.generation == vm.cache_tag);
+                let cached = pre.caches.alloc_get(cur_idx).and_then(|cell| cell.get()).filter(|entry| entry.generation == vm.cache_tag);
                 // Root the tiny register file during allocation: a GC
                 // triggered by the alloc must see ids held only in regs.
                 vm.push_frame_info(&frame_info, regs.as_ptr() as usize, N);
@@ -2539,7 +2539,7 @@ fn dispatch_invoke<const PROFILING: bool>(
     let mut callsite_checked = false;
     if !is_polymorphic {
         // SAFETY: Predecode builds every per-instruction cache block with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
-        if let Some(entry) = unsafe { &pre.caches.get_unchecked(insn_idx).static_target }.get().filter(|entry| entry.generation == vm.cache_tag) {
+        if let Some(entry) = unsafe { pre.caches.static_target_unchecked(insn_idx) }.get().filter(|entry| entry.generation == vm.cache_tag) {
             if PROFILING {
                 vm.profiler.method_invocations += 1;
                 vm.profiler.inline_cache_hits += 1;
@@ -2555,7 +2555,7 @@ fn dispatch_invoke<const PROFILING: bool>(
         if class_id != 0 && !is_annotation {
             callsite_checked = true;
             // SAFETY: Predecode builds every per-instruction cache block with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
-            if let Some(entry) = unsafe { &pre.caches.get_unchecked(insn_idx).mono_target }.get().filter(|entry| entry.class_id == class_id && entry.generation == vm.cache_tag) {
+            if let Some(entry) = unsafe { pre.caches.mono_target_unchecked(insn_idx) }.get().filter(|entry| entry.class_id == class_id && entry.generation == vm.cache_tag) {
                 if PROFILING {
                     vm.profiler.method_invocations += 1;
                     vm.profiler.inline_cache_hits += 1;
@@ -2564,9 +2564,9 @@ fn dispatch_invoke<const PROFILING: bool>(
                 return dispatch_hit::<PROFILING>(vm, dex, pre, frame, DispatchHit { kind: entry.kind, payload: entry.payload, actual_class: entry.actual_class, target_method: entry.target_method }, call_args);
             }
             // SAFETY: Predecode builds every per-instruction cache block with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
-            if let Some(entry) = unsafe { &pre.caches.get_unchecked(insn_idx).callsite }.lookup(class_id, vm.cache_tag) {
+            if let Some(entry) = unsafe { pre.caches.callsite_unchecked(insn_idx) }.lookup(class_id, vm.cache_tag) {
                 // SAFETY: Predecode builds every per-instruction cache block with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
-                unsafe { &pre.caches.get_unchecked(insn_idx).mono_target }.store_ptr(entry);
+                unsafe { pre.caches.mono_target_unchecked(insn_idx) }.store_ptr(entry);
                 if PROFILING {
                     vm.profiler.method_invocations += 1;
                     vm.profiler.inline_cache_hits += 1;
@@ -2579,7 +2579,7 @@ fn dispatch_invoke<const PROFILING: bool>(
                 if let Some(&(stored_site, entry)) = vm.mega_cache.get(&mega_hash(site_key, class_id))
                     && stored_site == site_key && entry.class_id == class_id && entry.generation == vm.cache_tag {
                     // SAFETY: Predecode builds every per-instruction cache block with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
-                    unsafe { &pre.caches.get_unchecked(insn_idx).mono_target }.store_ptr(entry);
+                    unsafe { pre.caches.mono_target_unchecked(insn_idx) }.store_ptr(entry);
                     if PROFILING {
                         vm.profiler.method_invocations += 1;
                         vm.profiler.inline_cache_hits += 1;
@@ -2747,7 +2747,7 @@ fn dispatch_invoke_miss<const PROFILING: bool>(
             let (kind, payload) = t.kind_payload();
             {
                 // SAFETY: Predecode builds every per-instruction cache block with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
-                let cell = unsafe { &pre.caches.get_unchecked(insn_idx).static_target };
+                let cell = unsafe { pre.caches.static_target_unchecked(insn_idx) };
                 let _ = cell.store(crate::opcode::StaticEntry {
                     kind,
                     payload,
@@ -2771,7 +2771,7 @@ fn dispatch_invoke_miss<const PROFILING: bool>(
     if !callsite_checked {
         {
             // SAFETY: Predecode builds every per-instruction cache block with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
-            let cache = unsafe { &pre.caches.get_unchecked(insn_idx).callsite };
+            let cache = unsafe { pre.caches.callsite_unchecked(insn_idx) };
             if let Some(entry) = cache.lookup(actual_id, vm.cache_tag) {
                 if PROFILING {
                     vm.profiler.inline_cache_hits += 1;
@@ -2798,7 +2798,7 @@ fn dispatch_invoke_miss<const PROFILING: bool>(
     if let Some(t) = inline_target {
         let overflow = {
             // SAFETY: Predecode builds every per-instruction cache block with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
-            let cache = unsafe { &pre.caches.get_unchecked(insn_idx).callsite };
+            let cache = unsafe { pre.caches.callsite_unchecked(insn_idx) };
             !cache.has_slot(actual_id, vm.cache_tag)
         };
 
@@ -2818,7 +2818,7 @@ fn dispatch_invoke_miss<const PROFILING: bool>(
         }
 
         // SAFETY: Predecode builds every per-instruction cache block with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
-        let cache = unsafe { &pre.caches.get_unchecked(insn_idx).callsite };
+        let cache = unsafe { pre.caches.callsite_unchecked(insn_idx) };
         return match cache.store(entry) {
             Ok(stored) => dispatch_hit::<PROFILING>(vm, dex, pre, frame, DispatchHit { kind: stored.kind, payload: stored.payload, actual_class, target_method }, call_args),
             Err(entry) => {

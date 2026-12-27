@@ -890,20 +890,143 @@ impl std::fmt::Debug for FieldSlotCell {
     }
 }
 
-/// Every per-instruction cache cell in one block, so a method's
-/// caches are one zeroed allocation instead of six. All cells are
+/// Every per-instruction cache in one zeroed allocation, laid
+/// out as six dense arrays (structure of arrays) instead of one
+/// 192-byte record per instruction. A hot mono-target hit then
+/// strides 8 bytes between neighbouring instructions, not 192,
+/// while allocation count stays one per method. All cells are
 /// atomics whose empty state is all zero bits.
-#[derive(Debug)]
 pub struct InsnCaches {
-    pub static_target: BakedCell<StaticEntry>,
-    pub mono_target: BakedCell<CallsiteEntry>,
-    pub callsite: CallsiteCache,
-    pub type_cache: TypeCache,
-    pub alloc: BakedCell<AllocEntry>,
-    pub field_slot: FieldSlotCell,
+    base: *mut u8,
+    layout: std::alloc::Layout,
+    len: usize,
+    static_target: *mut BakedCell<StaticEntry>,
+    mono_target: *mut BakedCell<CallsiteEntry>,
+    callsite: *mut CallsiteCache,
+    type_cache: *mut TypeCache,
+    alloc: *mut BakedCell<AllocEntry>,
+    field_slot: *mut FieldSlotCell,
 }
 
-const _: () = assert!(std::mem::size_of::<InsnCaches>() == 192);
+// SAFETY: every cell is atomic with an all-zero empty state, the
+// allocation is owned solely by this value, and accessors only
+// hand out shared references to those atomic cells.
+unsafe impl Send for InsnCaches {}
+unsafe impl Sync for InsnCaches {}
+
+impl std::fmt::Debug for InsnCaches {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InsnCaches").field("len", &self.len).finish()
+    }
+}
+
+impl Drop for InsnCaches {
+    fn drop(&mut self) {
+        if self.len != 0 {
+            // SAFETY: base and layout are exactly the allocation
+            // made in new, and no accessor reference can outlive
+            // this value.
+            unsafe { std::alloc::dealloc(self.base, self.layout) };
+        }
+    }
+}
+
+impl InsnCaches {
+    pub fn new(count: usize) -> Self {
+        fn place<T>(offset: &mut usize, count: usize) -> usize {
+            let align = std::mem::align_of::<T>();
+            *offset = offset.checked_add(align - 1).expect("cache layout fits") & !(align - 1);
+            let at = *offset;
+            *offset = offset.checked_add(count.checked_mul(std::mem::size_of::<T>()).expect("cache layout fits")).expect("cache layout fits");
+            at
+        }
+        let mut offset = 0usize;
+        let static_at = place::<BakedCell<StaticEntry>>(&mut offset, count);
+        let mono_at = place::<BakedCell<CallsiteEntry>>(&mut offset, count);
+        let callsite_at = place::<CallsiteCache>(&mut offset, count);
+        let type_at = place::<TypeCache>(&mut offset, count);
+        let alloc_at = place::<BakedCell<AllocEntry>>(&mut offset, count);
+        let field_at = place::<FieldSlotCell>(&mut offset, count);
+        let layout = std::alloc::Layout::from_size_align(offset.max(1), 8).expect("cache layout fits");
+        let base = if count == 0 {
+            std::ptr::NonNull::dangling().as_ptr()
+        } else {
+            // SAFETY: layout is nonzero (count checked) and every
+            // cell is an atomic with an all-zero empty state, so
+            // the zeroed allocation holds six valid dense arrays.
+            let ptr = unsafe { std::alloc::alloc_zeroed(layout) };
+            if ptr.is_null() {
+                std::alloc::handle_alloc_error(layout);
+            }
+            ptr
+        };
+        // SAFETY: each offset was placed inside the allocation
+        // with its cell alignment; for count zero the dangling
+        // base is never dereferenced because accessors require
+        // an in-range index.
+        unsafe {
+            Self {
+                base,
+                layout,
+                len: count,
+                static_target: base.add(static_at) as *mut BakedCell<StaticEntry>,
+                mono_target: base.add(mono_at) as *mut BakedCell<CallsiteEntry>,
+                callsite: base.add(callsite_at) as *mut CallsiteCache,
+                type_cache: base.add(type_at) as *mut TypeCache,
+                alloc: base.add(alloc_at) as *mut BakedCell<AllocEntry>,
+                field_slot: base.add(field_at) as *mut FieldSlotCell,
+            }
+        }
+    }
+
+    pub fn alloc_get(&self, index: usize) -> Option<&BakedCell<AllocEntry>> {
+        if index < self.len {
+            // SAFETY: index checked against the array length.
+            Some(unsafe { &*self.alloc.add(index) })
+        } else {
+            None
+        }
+    }
+
+    /// # Safety
+    /// Index must name a decoded instruction of this method.
+    #[inline(always)]
+    pub unsafe fn static_target_unchecked(&self, index: usize) -> &BakedCell<StaticEntry> {
+        unsafe { &*self.static_target.add(index) }
+    }
+
+    /// # Safety
+    /// Index must name a decoded instruction of this method.
+    #[inline(always)]
+    pub unsafe fn mono_target_unchecked(&self, index: usize) -> &BakedCell<CallsiteEntry> {
+        unsafe { &*self.mono_target.add(index) }
+    }
+
+    /// # Safety
+    /// Index must name a decoded instruction of this method.
+    #[inline(always)]
+    pub unsafe fn callsite_unchecked(&self, index: usize) -> &CallsiteCache {
+        unsafe { &*self.callsite.add(index) }
+    }
+
+    /// # Safety
+    /// Index must name a decoded instruction of this method.
+    #[inline(always)]
+    pub unsafe fn type_cache_unchecked(&self, index: usize) -> &TypeCache {
+        unsafe { &*self.type_cache.add(index) }
+    }
+
+    /// # Safety
+    /// Index must name a decoded instruction of this method.
+    #[inline(always)]
+    pub unsafe fn field_slot_unchecked(&self, index: usize) -> &FieldSlotCell {
+        unsafe { &*self.field_slot.add(index) }
+    }
+}
+
+const _: () = assert!(std::mem::size_of::<BakedCell<CallsiteEntry>>() == 8);
+const _: () = assert!(std::mem::size_of::<CallsiteCache>() == 64);
+const _: () = assert!(std::mem::size_of::<TypeCache>() == 96);
 
 #[derive(Debug)]
 pub struct PredecodedCode {
@@ -912,7 +1035,7 @@ pub struct PredecodedCode {
     pub tries: std::sync::Arc<[crate::ir::Try]>,
     pub debug: crate::ir::DebugInfo,
 
-    pub caches: Box<[InsnCaches]>,
+    pub caches: InsnCaches,
 
     pub max_reg: u32,
     pub tiny_plan: BakedCell<TinyPlan>,
@@ -1156,31 +1279,8 @@ fn finish_predecode(mut decoded: Vec<DecodedInsn>, code: &crate::ir::Code) -> Pr
         }
     }
 
-    let count = decoded.len();
-    // Every cache cell is an atomic whose empty state is all
-    // zero bits (null pointer, zero key, false), so all six
-    // caches per instruction allocate zeroed in one calloc
-    // instead of six allocations constructing and writing each
-    // cell: 192 bytes of cache per instruction otherwise memset
-    // on every method's first execution.
-    fn zeroed<T>(count: usize) -> Box<[T]> {
-        if count == 0 {
-            return Vec::new().into_boxed_slice();
-        }
-        let layout = std::alloc::Layout::array::<T>(count).expect("cache layout fits");
-        // SAFETY: layout is nonzero (count checked) and InsnCaches
-        // fields are atomics with all-zero empty states, so the
-        // zeroed allocation is a valid [InsnCaches] of count items
-        // and the box takes sole ownership of it.
-        unsafe {
-            let ptr = std::alloc::alloc_zeroed(layout) as *mut T;
-            if ptr.is_null() {
-                std::alloc::handle_alloc_error(layout);
-            }
-            Box::from_raw(std::ptr::slice_from_raw_parts_mut(ptr, count))
-        }
-    }
-    let caches: Box<[InsnCaches]> = zeroed(count);
+    // One zeroed allocation, six dense arrays: see InsnCaches.
+    let caches = InsnCaches::new(decoded.len());
     PredecodedCode {
         insns: decoded,
         payloads: std::sync::Arc::clone(&code.payloads),
