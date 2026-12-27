@@ -117,10 +117,26 @@ fn test_push_frame_truncates_names_on_char_boundary() {
 
 #[test]
 fn test_predecode_max_reg_clamped_to_registers_size() {
-    let insns = [0xffffu16; 16];
-    let pre = dalvikvm::opcode::predecode_code(&insns, 4);
+    let code = dalvikvm::ir::Code {
+        registers: 4,
+        ins: 0,
+        outs: 0,
+        insns: vec![dalvikvm::ir::Insn {
+            op: dalvikvm::ir::Op::Binary,
+            operand: dalvikvm::ir::Operand::Reg,
+            dst: u16::MAX,
+            src: u16::MAX as u32,
+            aux: (u16::MAX as u32) << 16,
+        }]
+        .into_boxed_slice(),
+        payloads: std::sync::Arc::from([]),
+        register_lists: Box::new([]),
+        tries: std::sync::Arc::from([]),
+        debug: dalvikvm::ir::DebugInfo::default(),
+    };
+    let pre = dalvikvm::opcode::predecode_ir(&code);
 
-    assert!(pre.max_reg <= 4, "payload words must not size frames, got max_reg {}", pre.max_reg);
+    assert!(pre.max_reg <= 4, "forged operands must not size frames, got max_reg {}", pre.max_reg);
 }
 
 // Malformed dex regression corpus: mutated header/table/annotation bytes

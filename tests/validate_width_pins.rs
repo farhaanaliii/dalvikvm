@@ -4,7 +4,7 @@
 //! Why dex bytes: `ir` is `pub(crate)`, so an external test cannot
 //! construct a Program or call validate directly, and the smali
 //! frontend on this base has no Unary or Binary mnemonics. The one
-//! public path into validate for these ops is DexFile::to_ir, so
+//! public path into validate for these ops is ir::dex::emit, so
 //! each case patches the main method code item of the checked-in
 //! IntegerMinMaxBehavior.dex (registers 2, ins 0, no tries, no
 //! debug) and reads the exact validate verdict back. No shadow
@@ -55,17 +55,25 @@ fn adler32(bytes: &[u8]) -> u32 {
 }
 
 /// Patch the fixture main method to `words` plus return-void in a
-/// 2-register frame, then return the validate verdict via to_ir.
+/// 2-register frame, then return the validate verdict via emit.
 fn verdict(words: &[u16]) -> Result<(), String> {
     let mut bytes = std::fs::read(FIXTURE).unwrap();
     let dex = DexFile::parse(&bytes).unwrap();
-    let code_off = dex.class_defs[0]
+    // EncodedMethod no longer carries code_off (deleted write-only
+    // dex field); locate the largest code item by its insns words,
+    // which sit 16 bytes after the code item header.
+    let code = dex.class_defs[0]
         .direct_methods
         .iter()
         .chain(&dex.class_defs[0].virtual_methods)
-        .filter_map(|method| method.code.as_ref().map(|code| (method.code_off, code.insns_size)))
-        .max_by_key(|(_, size)| *size)
-        .map(|(off, _)| off as usize)
+        .filter_map(|method| method.code.as_ref())
+        .max_by_key(|code| code.insns_size)
+        .unwrap();
+    let needle: Vec<u8> = code.insns.iter().flat_map(|word| word.to_le_bytes()).collect();
+    let code_off = bytes
+        .windows(needle.len())
+        .position(|window| window == needle.as_slice())
+        .map(|pos| pos - 16)
         .unwrap();
     let put16 = |bytes: &mut [u8], at: usize, value: u16| {
         bytes[at..at + 2].copy_from_slice(&value.to_le_bytes());
@@ -85,7 +93,7 @@ fn verdict(words: &[u16]) -> Result<(), String> {
     let checksum = adler32(&bytes[12..]);
     put32(&mut bytes, 8, checksum);
     let dex = DexFile::parse(&bytes).unwrap();
-    dex.to_ir().map(|_| ())
+    dalvikvm::ir::dex::emit(&dex).map(|_| ())
 }
 
 fn check(case: &str, words: &[u16], expected: &Result<(), String>) {

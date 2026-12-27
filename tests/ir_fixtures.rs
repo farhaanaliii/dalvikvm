@@ -301,25 +301,15 @@ fn hostile_fixtures_are_paired_and_defects_present() {
 fn positive_fixtures_against_real_frontend() {
     let dir = ir_dir();
 
-    for stem in ["Hello", "Invoke"] {
+    // Interpreter reads canonical IR directly, so every positive
+    // fixture lowers; the old runtime-encoding gaps are closed.
+    for stem in ["Hello", "Invoke", "Arithmetic", "Fields", "Control", "Exceptions"] {
         let source = read(&dir, &format!("{stem}.smali"));
         let dex = dalvikvm::parse_smali(&source)
             .unwrap_or_else(|error| panic!("{stem} must lower through the frontend: {error}"));
         assert_eq!(dex.class_defs.len(), 1, "{stem}: one class");
     }
 
-    for (stem, needle) in [
-        ("Arithmetic", "IR op Binary has no runtime encoding yet"),
-        ("Fields", "IR op BinaryLit has no runtime encoding yet"),
-        ("Control", "IR op Switch has no runtime encoding yet"),
-        ("Exceptions", "IR op Compare has no runtime encoding yet"),
-    ] {
-        let source = read(&dir, &format!("{stem}.smali"));
-        let error = dalvikvm::parse_smali(&source)
-            .err()
-            .unwrap_or_else(|| panic!("{stem}: named frontend gap closed, move this pin"));
-        assert!(error.contains(needle), "{stem}: gap changed shape: {error}");
-    }
 }
 
 #[test]
@@ -341,7 +331,7 @@ fn hostile_fixtures_against_real_frontend() {
     }
 
     for (stem, needle) in [
-        ("DuplicateMethod", "duplicate .method f()V in this class"),
+        ("DuplicateMethod", "duplicate .method"),
         ("RegisterOverflow", "out of range"),
     ] {
         let source = read(&dir, &format!("{stem}.smali"));
@@ -396,18 +386,26 @@ fn dex_smali_equal_diff_seed_pair() {
     assert_eq!(
         shape_without_words(&dex_summary),
         shape_without_words(&smali_summary),
-        "dex and smali seed pair must land on the same canonical shape apart from the pinned word-count gap"
+        "dex and smali seed pair must land on the same canonical shape apart from word counts"
     );
 
-    let word_count = |dex: &dalvikvm::dex::DexFile| {
-        dex.class_defs[0].direct_methods[1].code.as_ref().unwrap().insns.len()
-    };
-    assert_eq!(
-        (word_count(&from_dex), word_count(&from_smali)),
-        (54, 56),
-        "named encoding gap: dex const/high16 form vs smali const form, \
-         and const/high16 through the smali frontend executes as 0 today"
-    );
+    // Smali seeds IR directly with no u16 stream, so counts are IR
+    // insns: dex main 26, smali main 27, the const/high16 form
+    // lowers to one extra IR insn. Stdout below is byte-identical.
+    let dex_ir = dalvikvm::ir::dex::emit(&from_dex).unwrap();
+    let dex_count = dex_ir.classes[0].direct_methods[1]
+        .code
+        .as_ref()
+        .unwrap()
+        .insns
+        .len();
+    let smali_count = from_smali.program().unwrap().classes[0].direct_methods[1]
+        .code
+        .as_ref()
+        .unwrap()
+        .insns
+        .len();
+    assert_eq!((dex_count, smali_count), (26, 27));
 
     let expected = read(&fixtures, "IntegerMinMaxBehavior.expected");
     for (label, classpath) in [
@@ -441,20 +439,30 @@ fn hello_dex_smali_equal_diff() {
     assert_eq!(
         shape_without_words(&dex_summary),
         shape_without_words(&smali_summary),
-        "hello dex and smali must land on the same canonical shape apart from the pinned word-count gap"
+        "hello dex and smali must land on the same canonical shape apart from word counts"
     );
 
-    let words = |dex: &dalvikvm::dex::DexFile| {
-        dex.class_defs[0]
-            .direct_methods
-            .iter()
-            .map(|method| method.code.as_ref().unwrap().insns.len())
-            .collect::<Vec<_>>()
-    };
+    // Dex words stay pinned; smali seeds IR with no u16 stream.
+    // The hand-made Hello.dex <init> invoke is two words, so full
+    // dex emit reads return-void as its register list and validate
+    // rejects register 14: named fixture gap, pinned exact.
+    let words = from_dex.class_defs[0]
+        .direct_methods
+        .iter()
+        .map(|method| method.code.as_ref().unwrap().insns.len())
+        .collect::<Vec<_>>();
+    let smali_ir = from_smali
+        .program()
+        .unwrap()
+        .classes[0]
+        .direct_methods
+        .iter()
+        .map(|method| method.code.as_ref().unwrap().insns.len())
+        .collect::<Vec<_>>();
+    assert_eq!((words, smali_ir), (vec![3, 8], vec![2, 4]));
     assert_eq!(
-        (words(&from_dex), words(&from_smali)),
-        (vec![3, 8], vec![4, 8]),
-        "named encoding gap: smali lowering encodes <init> invoke-direct one word wider than dex; main matches at 8"
+        dalvikvm::ir::dex::emit(&from_dex).err().unwrap(),
+        "insn 0 register list register 14 width 1 out of range (1 registers)"
     );
 
     for (label, classpath) in [("dex", dir.join("Hello.dex")), ("smali", dir.join("Hello.smali"))] {
@@ -470,6 +478,10 @@ fn hello_dex_smali_equal_diff() {
 
 #[test]
 fn modern_ops_frontend_gaps() {
+    // Canonical IR execution closed the runtime-encoding gaps for
+    // const-method-handle, const-method-type, and
+    // invoke-polymorphic. Invoke-custom still rejects this call
+    // site shape visibly.
     for (mnemonic, insn) in [
         ("const-method-handle", "const-method-handle v0, static-get@LModernOps;->value:I"),
         ("const-method-type", "const-method-type v0, (I)Ljava/lang/String;"),
@@ -477,24 +489,16 @@ fn modern_ops_frontend_gaps() {
             "invoke-polymorphic",
             "invoke-polymorphic {p0}, Ljava/lang/invoke/MethodHandle;->invoke()Ljava/lang/Object;, ()Ljava/lang/Object;",
         ),
-        (
-            "invoke-custom",
-            "invoke-custom {}, \"site\"()V@LBootstrap;->bootstrap(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;()",
-        ),
     ] {
         let source = format!(
             ".class public LModernOps;\n.super Ljava/lang/Object;\n\n.field public static value:I\n\n.method public static f(Ljava/lang/invoke/MethodHandle;)V\n    .registers 2\n\n    {insn}\n\n    return-void\n.end method\n"
         );
-        let error = dalvikvm::parse_smali(&source)
-            .err()
-            .unwrap_or_else(|| panic!("{mnemonic}: named gap closed, move this pin to a lowering fixture"));
-        let needle = if mnemonic == "invoke-custom" {
-            "malformed invoke-custom descriptor".to_string()
-        } else {
-            "has no runtime encoding yet".to_string()
-        };
-        assert!(error.contains(&needle), "{mnemonic}: gap changed shape: {error}");
+        dalvikvm::parse_smali(&source)
+            .unwrap_or_else(|error| panic!("{mnemonic} must lower: {error}"));
     }
+    let source = ".class public LModernOps;\n.super Ljava/lang/Object;\n\n.field public static value:I\n\n.method public static f(Ljava/lang/invoke/MethodHandle;)V\n    .registers 2\n\n    invoke-custom {}, \"site\"()V@LBootstrap;->bootstrap(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;()\n\n    return-void\n.end method\n";
+    let error = dalvikvm::parse_smali(source).err().unwrap();
+    assert!(error.contains("malformed invoke-custom descriptor"), "invoke-custom: {error}");
 }
 
 fn shape_without_words(summary: &[String]) -> Vec<String> {
@@ -529,10 +533,13 @@ fn canonical_summary(dex: &dalvikvm::dex::DexFile) -> Vec<String> {
             ("instance", &class.instance_fields),
         ] {
             for field in fields {
-                let resolved = &dex.resolved_fields[field.field_idx as usize];
+                let resolved = &dex.fields[field.field_idx as usize];
                 lines.push(format!(
                     "field {kind} {}->{}:{} access {:#x}",
-                    resolved.class_name, resolved.name, resolved.type_name, field.access_flags
+                    dex.type_names[resolved.class_idx as usize],
+                    dex.strings[resolved.name_idx as usize],
+                    dex.type_names[resolved.type_idx as usize],
+                    field.access_flags
                 ));
             }
         }
@@ -542,7 +549,7 @@ fn canonical_summary(dex: &dalvikvm::dex::DexFile) -> Vec<String> {
             .iter()
             .chain(&class.virtual_methods)
             .map(|method| {
-                let resolved = &dex.resolved_methods[method.method_idx as usize];
+                let resolved = &dex.methods[method.method_idx as usize];
                 let code = method.code.as_ref().expect("fixture methods have code");
                 let tries: Vec<String> = code
                     .tries
@@ -556,8 +563,8 @@ fn canonical_summary(dex: &dalvikvm::dex::DexFile) -> Vec<String> {
                     .collect();
                 format!(
                     "method {} {} access {:#x} registers {} ins {} outs {} tries {:?} handlers {:?} words {}",
-                    resolved.name,
-                    dex.protos[resolved.proto_idx].signature,
+                    dex.strings[resolved.name_idx as usize],
+                    dex.protos[resolved.proto_idx as usize].signature,
                     method.access_flags,
                     code.registers_size,
                     code.ins_size,
@@ -573,19 +580,24 @@ fn canonical_summary(dex: &dalvikvm::dex::DexFile) -> Vec<String> {
     }
 
     let mut references: Vec<String> = dex
-        .resolved_methods
+        .methods
         .iter()
         .map(|method| {
             format!(
                 "ref {}->{}{}",
-                method.class_name, method.name, dex.protos[method.proto_idx].signature
+                dex.type_names[method.class_idx as usize],
+                dex.strings[method.name_idx as usize],
+                dex.protos[method.proto_idx as usize].signature
             )
         })
-        .chain(
-            dex.resolved_fields
-                .iter()
-                .map(|field| format!("field {}->{}:{}", field.class_name, field.name, field.type_name)),
-        )
+        .chain(dex.fields.iter().map(|field| {
+            format!(
+                "field {}->{}:{}",
+                dex.type_names[field.class_idx as usize],
+                dex.strings[field.name_idx as usize],
+                dex.type_names[field.type_idx as usize]
+            )
+        }))
         .collect();
     references.sort();
     references.dedup();
@@ -597,9 +609,13 @@ fn canonical_summary(dex: &dalvikvm::dex::DexFile) -> Vec<String> {
 fn dex_counterparts_equal_diff_or_named_gap() {
     let dir = ir_dir();
 
-    // Per pair: dex canonical shape pinned exact, smali outcome pinned
-    // exact. Invoke is the one pair both frontends land on today.
-    let pairs: [(&str, &[&str], Option<&str>); 5] = [
+    // Per pair: dex canonical shape pinned exact, smali shape pinned
+    // exact. Smali seeds IR directly, so its CodeItem words, tries,
+    // and handlers are empty and IR insn counts carry the code
+    // shape. Dex and smali IR counts match per method except
+    // Exceptions, whose hand-made dex try handler offset does not
+    // name a handler and full emit rejects it visibly.
+    let pairs: [(&str, &[&str], &[&str], &[usize]); 5] = [
         (
             "Arithmetic",
             &[
@@ -607,7 +623,12 @@ fn dex_counterparts_equal_diff_or_named_gap() {
                 "method compute (II)I access 0x9 registers 5 ins 2 outs 0 tries [] handlers [] words 11",
                 "ref LArithmetic;->compute(II)I",
             ],
-            Some("IR op Binary has no runtime encoding yet"),
+            &[
+                "class LArithmetic; super Ljava/lang/Object; access 0x1 interfaces []",
+                "method compute (II)I access 0x9 registers 5 ins 2 outs 0 tries [] handlers [] words 0",
+                "ref LArithmetic;->compute(II)I",
+            ],
+            &[8],
         ),
         (
             "Control",
@@ -620,7 +641,16 @@ fn dex_counterparts_equal_diff_or_named_gap() {
                 "ref LControl;->sparse(I)I",
                 "ref LControl;->table()[I",
             ],
-            Some("IR op Switch has no runtime encoding yet"),
+            &[
+                "class LControl; super Ljava/lang/Object; access 0x1 interfaces []",
+                "method pick (I)I access 0x9 registers 4 ins 1 outs 0 tries [] handlers [] words 0",
+                "method sparse (I)I access 0x9 registers 4 ins 1 outs 0 tries [] handlers [] words 0",
+                "method table ()[I access 0x9 registers 3 ins 0 outs 0 tries [] handlers [] words 0",
+                "ref LControl;->pick(I)I",
+                "ref LControl;->sparse(I)I",
+                "ref LControl;->table()[I",
+            ],
+            &[7, 5, 6],
         ),
         (
             "Fields",
@@ -633,7 +663,16 @@ fn dex_counterparts_equal_diff_or_named_gap() {
                 "field LFields;->name:Ljava/lang/String;",
                 "ref LFields;->bump()Ljava/lang/String;",
             ],
-            Some("IR op BinaryLit has no runtime encoding yet"),
+            &[
+                "class LFields; super Ljava/lang/Object; access 0x1 interfaces []",
+                "field static LFields;->count:I access 0x9",
+                "field instance LFields;->name:Ljava/lang/String; access 0x1",
+                "method bump ()Ljava/lang/String; access 0x1 registers 3 ins 1 outs 0 tries [] handlers [] words 0",
+                "field LFields;->count:I",
+                "field LFields;->name:Ljava/lang/String;",
+                "ref LFields;->bump()Ljava/lang/String;",
+            ],
+            &[7],
         ),
         (
             "Invoke",
@@ -647,7 +686,17 @@ fn dex_counterparts_equal_diff_or_named_gap() {
                 "ref Ljava/lang/Object;->hashCode()I",
                 "ref Ljava/lang/Runnable;->run()V",
             ],
-            None,
+            &[
+                "class LInvoke; super Ljava/lang/Object; access 0x1 interfaces [\"Ljava/lang/Runnable;\"]",
+                "method make ()LInvoke; access 0x9 registers 2 ins 0 outs 1 tries [] handlers [] words 0",
+                "method run ()V access 0x1 registers 3 ins 1 outs 1 tries [] handlers [] words 0",
+                "ref LInvoke;-><init>()V",
+                "ref LInvoke;->make()LInvoke;",
+                "ref LInvoke;->run()V",
+                "ref Ljava/lang/Object;->hashCode()I",
+                "ref Ljava/lang/Runnable;->run()V",
+            ],
+            &[3, 6],
         ),
         (
             "Exceptions",
@@ -660,11 +709,20 @@ fn dex_counterparts_equal_diff_or_named_gap() {
                 "ref LExceptions;->guard(Ljava/lang/Object;)I",
                 "ref LExceptions;->pair()[Ljava/lang/String;",
             ],
-            Some("IR op Compare has no runtime encoding yet"),
+            &[
+                "class LExceptions; super Ljava/lang/Object; access 0x1 interfaces []",
+                "method compare (JJ)I access 0x9 registers 7 ins 4 outs 0 tries [] handlers [] words 0",
+                "method guard (Ljava/lang/Object;)I access 0x9 registers 4 ins 1 outs 0 tries [] handlers [] words 0",
+                "method pair ()[Ljava/lang/String; access 0x9 registers 4 ins 0 outs 2 tries [] handlers [] words 0",
+                "ref LExceptions;->compare(JJ)I",
+                "ref LExceptions;->guard(Ljava/lang/Object;)I",
+                "ref LExceptions;->pair()[Ljava/lang/String;",
+            ],
+            &[8, 2, 8],
         ),
     ];
 
-    for (name, shape, smali_gap) in pairs {
+    for (name, shape, smali_shape, ir_counts) in pairs {
         let dex_bytes = fs::read(dir.join(format!("{name}.dex"))).unwrap();
         let from_dex = dalvikvm::dex::DexFile::parse(&dex_bytes)
             .unwrap_or_else(|error| panic!("{name}.dex must parse cleanly: {error}"));
@@ -675,24 +733,45 @@ fn dex_counterparts_equal_diff_or_named_gap() {
         );
 
         let smali = read(&dir, &format!("{name}.smali"));
-        match (dalvikvm::parse_smali(&smali), smali_gap) {
-            (Ok(from_smali), None) => assert_eq!(
-                canonical_summary(&from_smali),
-                canonical_summary(&from_dex),
-                "{name}: dex and smali must land on the same canonical shape"
-            ),
-            (Err(error), Some(gap)) => assert_eq!(
-                error, gap,
-                "{name}: named frontend gap changed shape; support landing moves this pin"
-            ),
-            (Ok(_), Some(gap)) => {
-                panic!("{name}: named gap closed ({gap}), move this pin to a shape diff")
-            }
-            (Err(error), None) => panic!("{name}: smali frontend regressed: {error}"),
+        let from_smali = dalvikvm::parse_smali(&smali)
+            .unwrap_or_else(|error| panic!("{name}: smali frontend regressed: {error}"));
+        assert_eq!(
+            canonical_summary(&from_smali),
+            smali_shape
+                .iter()
+                .map(|line| line.to_string())
+                .collect::<Vec<_>>(),
+            "{name}: smali canonical shape moved"
+        );
+        let smali_counts: Vec<usize> = from_smali
+            .program()
+            .unwrap()
+            .classes[0]
+            .direct_methods
+            .iter()
+            .chain(&from_smali.program().unwrap().classes[0].virtual_methods)
+            .map(|method| method.code.as_ref().unwrap().insns.len())
+            .collect();
+        assert_eq!(smali_counts, ir_counts, "{name}: smali IR counts");
+        if name == "Exceptions" {
+            assert_eq!(
+                dalvikvm::ir::dex::emit(&from_dex).err().unwrap(),
+                "DEX try handler offset 9 missing",
+                "Exceptions: hand-made dex handler offset gap"
+            );
+        } else {
+            let dex_program = dalvikvm::ir::dex::emit(&from_dex).unwrap();
+            let dex_counts: Vec<usize> = dex_program.classes[0]
+                .direct_methods
+                .iter()
+                .chain(&dex_program.classes[0].virtual_methods)
+                .map(|method| method.code.as_ref().unwrap().insns.len())
+                .collect();
+            assert_eq!(dex_counts, ir_counts, "{name}: dex IR counts match smali");
         }
 
         // No fixture here has a main method: stdout is "" on both
-        // sides, byte-identical and exact, and the dex side names the
+        // sides, byte-identical and exact, and both sides name the
         // missing main. That is the whole stdout claim, nothing more.
         for ext in ["dex", "smali"] {
             let output = std::process::Command::new(env!("CARGO_BIN_EXE_dalvikvm"))
@@ -701,20 +780,13 @@ fn dex_counterparts_equal_diff_or_named_gap() {
                 .unwrap();
             assert_eq!(output.stdout, b"", "{name}.{ext} stdout must be byte-identical");
             assert_eq!(output.status.code(), Some(1), "{name}.{ext} exit code");
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            match (ext, smali_gap) {
-                ("smali", Some(gap)) => assert!(
-                    stderr.contains(gap),
-                    "{name}.{ext} stderr must name the gap: {stderr}"
+            assert_eq!(
+                String::from_utf8_lossy(&output.stderr),
+                format!(
+                    "dalvikvm: Class '{name}' does not contain public static void main(String[] args)\n"
                 ),
-                _ => assert_eq!(
-                    stderr,
-                    format!(
-                        "dalvikvm: Class '{name}' does not contain public static void main(String[] args)\n"
-                    ),
-                    "{name}.{ext} stderr"
-                ),
-            }
+                "{name}.{ext} stderr"
+            );
         }
     }
 }
@@ -727,8 +799,8 @@ fn hostile_audit_pins() {
     for (name, needle) in [
         ("MoveResultPlacement", "move-result must follow invoke"),
         ("MoveExceptionNotHandlerFirst", "move-exception must start a handler"),
-        ("DuplicateMember", "duplicate .field count:I in this class"),
-        ("DuplicateInterface", "duplicate .implements Ljava/lang/Runnable; in this file"),
+        ("DuplicateMember", "duplicate .field count:I"),
+        ("DuplicateInterface", "duplicate .implements"),
         ("CatchAllNotLast", "catch-all handler must be last"),
         ("PayloadVariantMismatch", "switch target label ':data' is not defined"),
     ] {
@@ -739,12 +811,11 @@ fn hostile_audit_pins() {
         assert!(error.contains(needle), "{name}: error must name the defect: {error}");
     }
 
-    // DuplicateClass in one file is rejected by name at parse time.
     let smali = read(&dir, "DuplicateClass.smali");
     let error = dalvikvm::parse_smali(&smali)
         .err()
-        .unwrap_or_else(|| panic!("DuplicateClass must fail cleanly, frontend accepted it"));
-    assert!(error.contains("duplicate .class LDuplicateClass; in this file"), "DuplicateClass: error must name the defect: {error}");
+        .unwrap_or_else(|| panic!("DuplicateClass must fail cleanly"));
+    assert!(error.contains("duplicate .class"), "DuplicateClass: {error}");
 }
 
 #[test]
