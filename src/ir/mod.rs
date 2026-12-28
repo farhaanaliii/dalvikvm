@@ -35,7 +35,7 @@ use std::sync::Arc;
 pub mod builder;
 pub mod dex;
 
-pub use builder::{ClassBuilder, Initial, MethodBuilder, ProgramBuilder};
+pub use builder::{ClassBuilder, Initial, MethodBuilder, ProgramBuilder, RawRef};
 
 /// Central descriptor grammar: the one definition every
 /// frontend and the builder parse type and signature text with.

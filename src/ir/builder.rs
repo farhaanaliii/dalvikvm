@@ -16,7 +16,10 @@
 //! signature records the first error by name and `build` returns
 //! it. Nothing is defaulted silently except the superclass
 //! (`Ljava/lang/Object;`, the dex rule) and empty annotations,
-//! which this builder does not emit yet.
+//! which this builder does not emit yet. The raw escape
+//! ([`MethodBuilder::raw`]) emits by frozen IR opcode number
+//! through the same central operand table and validation as the
+//! typed helpers; it is not a second, unchecked path.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -66,6 +69,13 @@ impl Builder {
             name: self.string(name),
         };
         Ok(MethodId(self.methods.push(&key, method)))
+    }
+
+    fn method_handle(&mut self, kind: u8, target: HandleTarget, key: &str) -> MethodHandleId {
+        if let Some(id) = self.method_handles.get(key) {
+            return MethodHandleId(id);
+        }
+        MethodHandleId(self.method_handles.push(key, MethodHandle { kind, target }))
     }
 }
 
@@ -275,6 +285,54 @@ impl ClassBuilder {
     }
 }
 
+/// Source operand for [`MethodBuilder::raw`], in builder terms:
+/// references are text the builder interns centrally at build,
+/// never pool indexes. The variant must match the operand shape
+/// the central opcode table assigns the opcode; a mismatch fails
+/// by name at build. Payload and call-site operands have no raw
+/// form: switch and fill-array-data go through their typed
+/// helpers, and call sites are not builder-constructible yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RawRef {
+    None,
+    Reg(u16),
+    Lit(i32),
+    /// Wide const value; only valid for the const opcode, where
+    /// the builder stores it in the payload side table.
+    WideLit(i64),
+    Text(String),
+    Type(String),
+    Field(String, String, String),
+    Method(String, String, String),
+    /// Invoke-polymorphic method plus its call-site signature;
+    /// only valid for that opcode.
+    MethodPolymorphic(String, String, String, String),
+    Label(String),
+    Proto(String),
+    HandleField(u8, String, String, String),
+    HandleMethod(u8, String, String, String),
+}
+
+impl RawRef {
+    fn kind(&self) -> &'static str {
+        match self {
+            RawRef::None => "None",
+            RawRef::Reg(_) => "Reg",
+            RawRef::Lit(_) => "Lit",
+            RawRef::WideLit(_) => "WideLit",
+            RawRef::Text(_) => "Text",
+            RawRef::Type(_) => "Type",
+            RawRef::Field(..) => "Field",
+            RawRef::Method(..) => "Method",
+            RawRef::MethodPolymorphic(..) => "MethodPolymorphic",
+            RawRef::Label(_) => "Label",
+            RawRef::Proto(_) => "Proto",
+            RawRef::HandleField(..) => "HandleField",
+            RawRef::HandleMethod(..) => "HandleMethod",
+        }
+    }
+}
+
 enum Ref {
     None,
     Reg(u16),
@@ -285,6 +343,9 @@ enum Ref {
     Method(String, String, String),
     Label(String),
     Payload(usize),
+    Proto(String),
+    HandleField(u8, String, String, String),
+    HandleMethod(u8, String, String, String),
 }
 
 struct Pending {
@@ -299,6 +360,7 @@ enum PendingPayload {
     Sparse { keys: Vec<i32>, labels: Vec<String> },
     WideConst(i64),
     FillArray { element_width: u8, data: Vec<u8> },
+    InvokePolymorphic { signature: String, registers: u32 },
 }
 
 struct PendingTry {
@@ -506,6 +568,126 @@ impl MethodBuilder {
     }
 
     pub fn nop(&mut self) -> &mut Self { self.push(Op::Nop, 0, 0, Ref::None) }
+
+    /// Raw escape by frozen IR opcode number ([`Op::opcode`]),
+    /// for shapes the typed helpers do not name. This is not a
+    /// second path: the operand shape comes from the same central
+    /// opcode table the typed helpers and validation read, the
+    /// instruction lands through the same push, and `build` runs
+    /// the same central validation, so an unknown opcode, a
+    /// source variant that disagrees with the table, a register
+    /// list on an opcode that takes none, a bad sub-operation, or
+    /// an out-of-range register all fail by name and nothing is
+    /// defaulted or bypassed.
+    ///
+    /// `dst` and `aux` carry the field homes documented on
+    /// [`Insn`]: sub-operation and second register packed in
+    /// `aux`, width and invoke-kind tags where the table says so.
+    /// `regs` is the argument register list and is only valid
+    /// for invoke, filled-new-array, and invoke-polymorphic,
+    /// where `aux` must be 0 because the builder assigns the
+    /// register-list side table entry itself.
+    pub fn raw(&mut self, opcode: u16, dst: u16, src: RawRef, aux: u32, regs: &[u16]) -> &mut Self {
+        let Some(op) = Op::from_opcode(opcode) else {
+            self.fail(format!("{}: raw opcode {opcode} unknown", self.what()));
+            return self;
+        };
+        let (operand, aux_kind) = operand_spec(op);
+        let list_op = matches!(aux_kind, AuxKind::Invoke | AuxKind::RegisterList | AuxKind::InvokePolymorphic);
+        if list_op && aux != 0 {
+            self.fail(format!("{}: raw opcode {opcode} ({op:?}) aux must be 0, the builder assigns the register list", self.what()));
+            return self;
+        }
+        if !list_op && !regs.is_empty() {
+            self.fail(format!("{}: raw opcode {opcode} ({op:?}) takes no register list", self.what()));
+            return self;
+        }
+        if matches!(operand, Operand::PayloadRef | Operand::CallSiteRef) {
+            self.fail(format!("{}: raw opcode {opcode} ({op:?}) operand {operand:?} has no raw builder form", self.what()));
+            return self;
+        }
+        let mut aux = aux;
+        let reference = match (op, operand, src) {
+            (_, Operand::None, RawRef::None) => Ref::None,
+            (_, Operand::Reg, RawRef::Reg(reg)) => Ref::Reg(reg),
+            (Op::Const, Operand::Lit32, RawRef::WideLit(value)) => {
+                self.payloads.push(PendingPayload::WideConst(value));
+                aux = (self.payloads.len() - 1) as u32;
+                Ref::Payload(aux as usize)
+            }
+            (_, Operand::Lit32, RawRef::Lit(value)) => Ref::Lit(value),
+            (_, Operand::StringRef, RawRef::Text(text)) => Ref::Text(text),
+            (_, Operand::TypeRef, RawRef::Type(ty)) => {
+                record(&mut self.error, check_type_descriptor(&ty, "raw type"));
+                Ref::Type(ty)
+            }
+            (_, Operand::FieldRef, RawRef::Field(class, name, ty)) => {
+                record(&mut self.error, check_class_descriptor(&class, "raw field class"));
+                record(&mut self.error, check_name(&name, "field"));
+                record(&mut self.error, check_type_descriptor(&ty, "raw field type"));
+                Ref::Field(class, name, ty)
+            }
+            (Op::InvokePolymorphic, Operand::MethodRef, RawRef::MethodPolymorphic(class, name, signature, call_signature)) => {
+                record(&mut self.error, check_class_descriptor(&class, "raw invoke class"));
+                record(&mut self.error, check_name(name.trim_matches(|ch| ch == '<' || ch == '>'), "invoke method"));
+                if let Err(err) = split_signature(&signature) {
+                    self.fail(format!("{}: raw invoke {class}->{name}: {err}", self.what()));
+                }
+                if let Err(err) = split_signature(&call_signature) {
+                    self.fail(format!("{}: raw invoke-polymorphic signature: {err}", self.what()));
+                }
+                let registers = self.register_list(regs);
+                self.payloads.push(PendingPayload::InvokePolymorphic { signature: call_signature, registers });
+                aux = (self.payloads.len() - 1) as u32;
+                Ref::Method(class, name, signature)
+            }
+            (_, Operand::MethodRef, RawRef::Method(class, name, signature)) if op != Op::InvokePolymorphic => {
+                record(&mut self.error, check_class_descriptor(&class, "raw invoke class"));
+                record(&mut self.error, check_name(name.trim_matches(|ch| ch == '<' || ch == '>'), "invoke method"));
+                if let Err(err) = split_signature(&signature) {
+                    self.fail(format!("{}: raw invoke {class}->{name}: {err}", self.what()));
+                }
+                Ref::Method(class, name, signature)
+            }
+            (_, Operand::BranchTarget, RawRef::Label(label)) => Ref::Label(label),
+            (_, Operand::ProtoRef, RawRef::Proto(signature)) => {
+                if let Err(err) = split_signature(&signature) {
+                    self.fail(format!("{}: raw proto: {err}", self.what()));
+                }
+                Ref::Proto(signature)
+            }
+            (_, Operand::MethodHandleRef, RawRef::HandleField(kind, class, name, ty)) => {
+                record(&mut self.error, check_class_descriptor(&class, "raw handle class"));
+                record(&mut self.error, check_name(&name, "field"));
+                record(&mut self.error, check_type_descriptor(&ty, "raw handle field type"));
+                Ref::HandleField(kind, class, name, ty)
+            }
+            (_, Operand::MethodHandleRef, RawRef::HandleMethod(kind, class, name, signature)) => {
+                record(&mut self.error, check_class_descriptor(&class, "raw handle class"));
+                record(&mut self.error, check_name(name.trim_matches(|ch| ch == '<' || ch == '>'), "handle method"));
+                if let Err(err) = split_signature(&signature) {
+                    self.fail(format!("{}: raw handle {class}->{name}: {err}", self.what()));
+                }
+                Ref::HandleMethod(kind, class, name, signature)
+            }
+            (_, _, src) => {
+                self.fail(format!("{}: raw opcode {opcode} ({op:?}) expects {operand:?} operand, got {}", self.what(), src.kind()));
+                return self;
+            }
+        };
+        if list_op && op != Op::InvokePolymorphic {
+            aux = self.register_list(regs);
+        }
+        let aux_reg = match aux_kind {
+            AuxKind::SecondReg => Some(aux as u16),
+            AuxKind::SubOpReg if !(op == Op::Branch && (aux & 0xffff) >= 6) => Some((aux >> 16) as u16),
+            _ => None,
+        };
+        if let Some(reg) = aux_reg {
+            self.max_reg = Some(self.max_reg.map_or(reg, |seen| seen.max(reg)));
+        }
+        self.push(op, dst, aux, reference)
+    }
 
     pub fn label(&mut self, name: &str) -> &mut Self {
         if self.labels.insert(name.to_string(), self.insns.len()).is_some() {
@@ -1008,6 +1190,10 @@ fn build_method(pools: &mut Builder, method: MethodBuilder) -> Result<MethodDef,
                     size: (data.len() / *element_width as usize) as u32,
                     data: data.clone().into_boxed_slice(),
                 },
+                PendingPayload::InvokePolymorphic { signature, registers } => Payload::InvokePolymorphic {
+                    proto: pools.proto(signature)?,
+                    registers: RegisterListId(*registers),
+                },
             });
         }
         let mut insns = Vec::with_capacity(method.insns.len());
@@ -1028,6 +1214,15 @@ fn build_method(pools: &mut Builder, method: MethodBuilder) -> Result<MethodDef,
                 Ref::Method(class, name, signature) => pools.method(class, name, signature)?.0,
                 Ref::Label(name) => label(name)?.0,
                 Ref::Payload(index) => *index as u32,
+                Ref::Proto(signature) => pools.proto(signature)?.0,
+                Ref::HandleField(kind, class, name, ty) => {
+                    let field = pools.field(class, name, ty);
+                    pools.method_handle(*kind, HandleTarget::Field(field), &format!("{kind}:{class}->{name}:{ty}")).0
+                }
+                Ref::HandleMethod(kind, class, name, signature) => {
+                    let method = pools.method(class, name, signature)?;
+                    pools.method_handle(*kind, HandleTarget::Method(method), &format!("{kind}:{class}->{name}{signature}")).0
+                }
             };
             insns.push(Insn { op: pending.op, operand, dst: pending.dst, src, aux: pending.aux });
         }
