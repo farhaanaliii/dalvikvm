@@ -2,6 +2,17 @@ name: CI
 
 on:
   push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "tests/**"
+      - "examples/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "build.rs"
+      - ".github/workflows/ci.yml"
+      - "scripts/check-version.py"
+  pull_request:
     branches: [main, dev]
     paths:
       - "src/**"
@@ -10,27 +21,18 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - "build.rs"
-      - ".github/workflows/**"
+      - ".github/workflows/ci.yml"
       - "scripts/check-version.py"
-      - "scripts/bump-version.py"
-  pull_request:
-    paths:
-      - "src/**"
-      - "tests/**"
-      - "examples/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "build.rs"
-      - ".github/workflows/**"
-      - "scripts/check-version.py"
-      - "scripts/bump-version.py"
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
+
+env:
+  RUSTFLAGS: "-D warnings"
 
 jobs:
   test:
@@ -41,18 +43,36 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: linux-x64
+          - name: linux-x64-debug
             os: ubuntu-24.04
             toolchain: stable
+            profile: ""
+            clippy: true
+          - name: linux-x64-release
+            os: ubuntu-24.04
+            toolchain: stable
+            profile: "--release"
+            clippy: true
+          - name: windows-x64-debug
+            os: windows-2025
+            toolchain: stable
+            profile: ""
+            clippy: true
+          - name: windows-x64-release
+            os: windows-2025
+            toolchain: stable
+            profile: "--release"
+            clippy: true
           - name: linux-x64-msrv
             os: ubuntu-24.04
             toolchain: "1.89"
-          - name: windows-x64
-            os: windows-2025
-            toolchain: stable
+            profile: "--release"
+            clippy: false
           - name: linux-arm64
             os: ubuntu-24.04-arm
             toolchain: stable
+            profile: "--release"
+            clippy: false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -60,6 +80,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
           toolchain: ${{ matrix.toolchain }}
+          components: ${{ matrix.clippy && 'clippy' || '' }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ matrix.name }}
@@ -68,9 +89,13 @@ jobs:
         run: echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
       - name: Check version consistency
         run: python3 scripts/check-version.py
+      - name: Clippy
+        if: matrix.clippy
+        shell: bash
+        run: cargo clippy --locked --all-targets ${{ matrix.profile }} -- -D warnings
       - name: Build
-        run: cargo build --release --locked
+        shell: bash
+        run: cargo build --locked ${{ matrix.profile }}
       - name: Test
-        run: cargo test --release --locked --tests
-      - name: Examples compile
-        run: cargo check --release --locked --examples
+        shell: bash
+        run: cargo test --locked ${{ matrix.profile }} --tests
