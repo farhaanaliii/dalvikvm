@@ -1,28 +1,41 @@
-//! Run a dex file's `main` method with command-line arguments.
-//! The class name may be dotted (`com.example.Main`) or a
-//! descriptor (`Lcom/example/Main;`).
+//! Run a dex file's `main` method with command-line
+//! arguments. The class name may be dotted
+//! (`com.example.Main`) or a descriptor (`Lcom/example/Main;`).
+//! This one needs a dex file; the repository ships one you
+//! can point it at.
+//!
+//! Run:
 //!
 //! ```sh
-//! cargo run --release --example run_dex -- <file.dex> <ClassName> [args...]
+//! cargo run --example run_dex -- tests/fixtures/ir/Hello.dex Hello
+//! ```
+//!
+//! Expected output:
+//!
+//! ```text
+//! hello
 //! ```
 
-#[path = "shared/common.rs"]
-#[allow(dead_code)]
-mod common;
-
 use std::env;
+use std::fs;
 use std::process;
+use std::sync::Arc;
 
+use dalvikvm::dex::DexFile;
 use dalvikvm::interp::{ensure_class_initialized, execute_method};
+use dalvikvm::vm::{ArrayData, DalvikObject, Vm, intern_class_name};
 
 fn main() {
     let args: Vec<String> = env::args().collect();
-
     if args.len() < 3 {
-        common::usage("usage: cargo run --example run_dex -- <file.dex> <ClassName> [args...]");
+        eprintln!("usage: cargo run --example run_dex -- <file.dex> <ClassName> [args...]");
+        process::exit(2);
     }
 
-    let dex = common::read_dex_file("run_dex", &args[1]);
+    let bytes = fs::read(&args[1])
+        .unwrap_or_else(|err| panic!("run_dex: cannot read {}: {err}", args[1]));
+    let dex = Arc::new(DexFile::parse(&bytes)
+        .unwrap_or_else(|err| panic!("run_dex: {} did not parse: {err}", args[1])));
 
     let class_name = &args[2];
     let target_desc = if class_name.starts_with('L') && class_name.ends_with(';') {
@@ -31,35 +44,26 @@ fn main() {
         format!("L{};", class_name.replace('.', "/"))
     };
 
-    let (proto, code) =
-        common::find_direct_method(&dex, &target_desc, "main").unwrap_or_else(|| {
-            common::fail(
-                "run_dex",
-                format!(
-                    "class '{class_name}' does not contain public static void main(String[] args)"
-                ),
-            )
-        });
+    let def = dex.find_class(&target_desc)
+        .unwrap_or_else(|| panic!("run_dex: class '{class_name}' not found in {}", args[1]));
+    let main = def.direct_methods.iter().find(|method| {
+        dex.get_method(method.method_idx).is_some_and(|(_, name, _)| name == "main")
+    }).unwrap_or_else(|| panic!("run_dex: class '{class_name}' does not contain public static void main(String[] args)"));
+    let (_, _, proto) = dex.get_method(main.method_idx).expect("run_dex: main not found");
+    let proto = proto.clone();
+    let code = Arc::clone(main.code.as_ref().expect("run_dex: main has no code"));
 
-    let mut vm = common::vm_with_dex(&dex);
+    let mut vm = Vm::new();
+    vm.add_dex(Arc::clone(&dex));
 
-    let mut arg_ids = Vec::with_capacity(args.len() - 3);
-    for value in &args[3..] {
-        arg_ids.push(vm.heap.alloc_string(value));
-    }
-    let args_array_id = common::alloc_string_array(&mut vm, arg_ids);
+    let arg_ids: Vec<u32> = args[3..].iter().map(|value| vm.heap.alloc_string(value)).collect();
+    let args_array_id = vm.heap.alloc(DalvikObject::Array {
+        element_type: intern_class_name("Ljava/lang/String;"),
+        data: ArrayData::Object(arg_ids),
+    });
 
     let _ = ensure_class_initialized(&mut vm, &target_desc);
-
-    if let Err(err) = execute_method(
-        &mut vm,
-        &dex,
-        &target_desc,
-        "main",
-        &proto,
-        &code,
-        &[args_array_id],
-    ) {
+    if let Err(err) = execute_method(&mut vm, &dex, &target_desc, "main", &proto, &code, &[args_array_id]) {
         eprintln!("Exception in thread \"main\" {}", err);
         process::exit(1);
     }

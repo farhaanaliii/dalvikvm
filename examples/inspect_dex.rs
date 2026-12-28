@@ -1,24 +1,47 @@
-//! Print a dex file's structure: version, table counts, and the
-//! classes it defines. Reads only, runs nothing.
+//! Print a dex file's structure: version, table counts, and
+//! the classes it defines. Reads only, runs nothing. This
+//! one needs a dex file; the repository ships one you can
+//! point it at.
+//!
+//! Run:
 //!
 //! ```sh
-//! cargo run --release --example inspect_dex -- <file.dex>
+//! cargo run --example inspect_dex -- tests/fixtures/ir/Hello.dex
+//! ```
+//!
+//! Expected output:
+//!
+//! ```text
+//! dex version: 039
+//! file size:   708 bytes
+//! strings:     14
+//! types:       7
+//! protos:      3
+//! fields:      1
+//! methods:     4
+//! classes:     1
+//!
+//! defined classes:
+//!   LHello;
 //! ```
 
-#[path = "shared/common.rs"]
-#[allow(dead_code)]
-mod common;
-
 use std::env;
+use std::fs;
+use std::process;
+
+use dalvikvm::dex::DexFile;
 
 fn main() {
     let args: Vec<String> = env::args().collect();
-
     if args.len() != 2 {
-        common::usage("usage: cargo run --example inspect_dex -- <file.dex>");
+        eprintln!("usage: cargo run --example inspect_dex -- <file.dex>");
+        process::exit(2);
     }
 
-    let dex = common::read_dex_file("inspect_dex", &args[1]);
+    let bytes = fs::read(&args[1])
+        .unwrap_or_else(|err| panic!("inspect_dex: cannot read {}: {err}", args[1]));
+    let dex = DexFile::parse(&bytes)
+        .unwrap_or_else(|err| panic!("inspect_dex: {} did not parse: {err}", args[1]));
 
     let version = String::from_utf8_lossy(&dex.header.magic[4..7]);
     println!("dex version: {}", version);
@@ -32,7 +55,6 @@ fn main() {
         ("methods:", dex.methods.len()),
         ("classes:", dex.class_defs.len()),
     ];
-
     for (label, count) in counts {
         println!("{label:<13}{count}");
     }
