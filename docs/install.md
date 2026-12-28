@@ -194,6 +194,7 @@ this as `Hello.smali` in the current directory:
 ```smali
 .class public LHello;
 .super Ljava/lang/Object;
+
 .method public static main([Ljava/lang/String;)V
     .registers 2
     sget-object v0, Ljava/lang/System;->out:Ljava/io/PrintStream;

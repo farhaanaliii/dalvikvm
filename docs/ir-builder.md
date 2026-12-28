@@ -38,26 +38,31 @@ use dalvikvm::vm::{ArrayData, DalvikObject, Vm, intern_class_name};
 fn run_main(dex: &Arc<DexFile>, class_desc: &str) {
     let mut vm = Vm::new();
     vm.add_dex(Arc::clone(dex));
+
     let def = dex.find_class(class_desc).unwrap();
     let main = def.direct_methods.iter()
         .find(|m| dex.get_method(m.method_idx).unwrap().1 == "main")
         .unwrap();
     let proto = dex.get_method(main.method_idx).unwrap().2.clone();
     let code = Arc::clone(main.code.as_ref().unwrap());
+
     let args = vm.heap.alloc(DalvikObject::Array {
         element_type: intern_class_name("Ljava/lang/String;"),
         data: ArrayData::Object(Vec::new()),
     });
+
     ensure_class_initialized(&mut vm, class_desc).unwrap();
     execute_method(&mut vm, dex, class_desc, "main", &proto, &code, &[args]).unwrap();
 }
 
 fn main() {
     let mut builder = ProgramBuilder::new();
+
     builder.class("LHello;", Access::PUBLIC, |class| {
         class.method("main", "([Ljava/lang/String;)V", Access::PUBLIC | Access::STATIC, |method| {
             let out = method.local();
             let text = method.local();
+
             method
                 .sget_object(out, "Ljava/lang/System;", "out", "Ljava/io/PrintStream;")
                 .const_string(text, "Hello, world!")
@@ -65,6 +70,7 @@ fn main() {
                 .return_void();
         });
     });
+
     let program = builder.build().unwrap();
     let dex = Arc::new(DexFile::from_program(&program).unwrap());
     run_main(&dex, "LHello;");
@@ -261,10 +267,12 @@ use dalvikvm::vm::{ArrayData, DalvikObject, Vm, intern_class_name};
 
 fn main() {
     let mut builder = ProgramBuilder::new();
+
     builder.class("LHello;", Access::PUBLIC, |class| {
         class.method("main", "([Ljava/lang/String;)V", Access::PUBLIC | Access::STATIC, |method| {
             let out = method.local();
             let text = method.local();
+
             method
                 .raw(25, out, RawRef::Field(
                     "Ljava/lang/System;".to_string(),
@@ -280,6 +288,7 @@ fn main() {
                 .raw(4, 0, RawRef::None, 3, &[]);
         });
     });
+
     let program = builder.build().expect("hello_raw: program did not validate");
     let dex = Arc::new(DexFile::from_program(&program).expect("hello_raw: program did not link"));
     run_main(&dex, "LHello;");
@@ -303,6 +312,7 @@ fn run_main(dex: &Arc<DexFile>, class_desc: &str) {
         element_type: intern_class_name("Ljava/lang/String;"),
         data: ArrayData::Object(Vec::new()),
     });
+
     ensure_class_initialized(&mut vm, class_desc).expect("hello_raw: class init failed");
     execute_method(&mut vm, dex, class_desc, "main", &proto, &code, &[args])
         .expect("hello_raw: main threw");
@@ -366,20 +376,25 @@ fn hello() -> Program {
         "LHello;", "Ljava/lang/Object;", "Ljava/lang/System;", "Ljava/io/PrintStream;",
         "Ljava/lang/String;", "[Ljava/lang/String;", "V", "VL", "main", "out", "println", "hello",
     ];
+
     Program {
         strings: strings.iter().map(|s| Arc::from(*s)).collect(),
         types: (0..7).map(StringId).collect(),
+
         protos: vec![
             Proto { shorty: StringId(7), return_type: TypeId(6), parameters: vec![TypeId(5)].into_boxed_slice() },
             Proto { shorty: StringId(7), return_type: TypeId(6), parameters: vec![TypeId(4)].into_boxed_slice() },
         ].into_boxed_slice(),
+
         fields: vec![FieldRef { class: TypeId(2), ty: TypeId(3), name: StringId(9) }].into_boxed_slice(),
         methods: vec![
             MethodRef { class: TypeId(0), proto: ProtoId(0), name: StringId(8) },
             MethodRef { class: TypeId(3), proto: ProtoId(1), name: StringId(10) },
         ].into_boxed_slice(),
+
         method_handles: Box::new([]),
         call_sites: Box::new([]),
+
         classes: vec![ClassDef {
             ty: TypeId(0),
             access: Access::PUBLIC,
@@ -439,6 +454,7 @@ fn run_main(dex: &Arc<DexFile>, class_desc: &str) {
         element_type: intern_class_name("Ljava/lang/String;"),
         data: ArrayData::Object(Vec::new()),
     });
+
     ensure_class_initialized(&mut vm, class_desc).expect("hello_structs: class init failed");
     execute_method(&mut vm, dex, class_desc, "main", &proto, &code, &[args])
         .expect("hello_structs: main threw");
@@ -510,6 +526,7 @@ fn run_main(dex: &Arc<DexFile>, class_desc: &str) {
         element_type: intern_class_name("Ljava/lang/String;"),
         data: ArrayData::Object(Vec::new()),
     });
+
     ensure_class_initialized(&mut vm, class_desc).expect("smali_hello: class init failed");
     execute_method(&mut vm, dex, class_desc, "main", &proto, &code, &[args])
         .expect("smali_hello: main threw");

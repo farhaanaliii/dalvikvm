@@ -40,6 +40,7 @@ fn main() {
     return-void
 .end method
 "#).expect("smali_hello: smali source did not assemble"));
+
     run_main(&dex, "LHello;");
 }
 
@@ -61,6 +62,7 @@ fn run_main(dex: &Arc<DexFile>, class_desc: &str) {
         element_type: intern_class_name("Ljava/lang/String;"),
         data: ArrayData::Object(Vec::new()),
     });
+
     ensure_class_initialized(&mut vm, class_desc).expect("smali_hello: class init failed");
     execute_method(&mut vm, dex, class_desc, "main", &proto, &code, &[args])
         .expect("smali_hello: main threw");

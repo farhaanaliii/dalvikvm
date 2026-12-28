@@ -28,10 +28,12 @@ use dalvikvm::vm::{ArrayData, DalvikObject, Vm, intern_class_name};
 
 fn main() {
     let mut builder = ProgramBuilder::new();
+
     builder.class("LHello;", Access::PUBLIC, |class| {
         class.method("main", "([Ljava/lang/String;)V", Access::PUBLIC | Access::STATIC, |method| {
             let out = method.local();
             let text = method.local();
+
             method
                 .raw(25, out, RawRef::Field(
                     "Ljava/lang/System;".to_string(),
@@ -47,6 +49,7 @@ fn main() {
                 .raw(4, 0, RawRef::None, 3, &[]);
         });
     });
+
     let program = builder.build().expect("hello_raw: program did not validate");
     let dex = Arc::new(DexFile::from_program(&program).expect("hello_raw: program did not link"));
     run_main(&dex, "LHello;");
@@ -70,6 +73,7 @@ fn run_main(dex: &Arc<DexFile>, class_desc: &str) {
         element_type: intern_class_name("Ljava/lang/String;"),
         data: ArrayData::Object(Vec::new()),
     });
+
     ensure_class_initialized(&mut vm, class_desc).expect("hello_raw: class init failed");
     execute_method(&mut vm, dex, class_desc, "main", &proto, &code, &[args])
         .expect("hello_raw: main threw");

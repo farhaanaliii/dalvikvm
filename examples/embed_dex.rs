@@ -30,6 +30,7 @@ use dalvikvm::vm::{ArrayData, DalvikObject, Vm, intern_class_name};
 fn main() {
     let bytes = dexbuild::build_example_dex();
     println!("embed_dex: built a {} byte dex in memory", bytes.len());
+
     let dex = Arc::new(DexFile::parse(&bytes).expect("embed_dex: hand-built dex did not parse"));
     run_main(&dex, dexbuild::CLASS_DESC);
 }
@@ -52,6 +53,7 @@ fn run_main(dex: &Arc<DexFile>, class_desc: &str) {
         element_type: intern_class_name("Ljava/lang/String;"),
         data: ArrayData::Object(Vec::new()),
     });
+
     ensure_class_initialized(&mut vm, class_desc).expect("embed_dex: class init failed");
     execute_method(&mut vm, dex, class_desc, "main", &proto, &code, &[args])
         .expect("embed_dex: main threw");

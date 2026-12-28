@@ -44,6 +44,7 @@ let dex = Arc::new(dalvikvm::smali!(r#"
     return-void
 .end method
 "#).expect("smali_hello: smali source did not assemble"));
+
 run_main(&dex, "LHello;");
 ```
 
@@ -69,10 +70,12 @@ canonical IR dex and smali use, then run through
 
 ```rust
 let mut builder = ProgramBuilder::new();
+
 builder.class("LHello;", Access::PUBLIC, |class| {
     class.method("main", "([Ljava/lang/String;)V", Access::PUBLIC | Access::STATIC, |method| {
         let out = method.local();
         let text = method.local();
+
         method
             .sget_object(out, "Ljava/lang/System;", "out", "Ljava/io/PrintStream;")
             .const_string(text, "Hello, world!")
@@ -80,6 +83,7 @@ builder.class("LHello;", Access::PUBLIC, |class| {
             .return_void();
     });
 });
+
 let program = builder.build().expect("hello_builder: program did not validate");
 let dex = Arc::new(DexFile::from_program(&program).expect("hello_builder: program did not link"));
 ```
@@ -150,6 +154,7 @@ because assembling a dex by hand is the advanced part:
 ```rust
 let bytes = dexbuild::build_example_dex();
 println!("embed_dex: built a {} byte dex in memory", bytes.len());
+
 let dex = Arc::new(DexFile::parse(&bytes).expect("embed_dex: hand-built dex did not parse"));
 run_main(&dex, dexbuild::CLASS_DESC);
 ```

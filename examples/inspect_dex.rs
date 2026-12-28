@@ -55,6 +55,7 @@ fn main() {
         ("methods:", dex.methods.len()),
         ("classes:", dex.class_defs.len()),
     ];
+
     for (label, count) in counts {
         println!("{label:<13}{count}");
     }

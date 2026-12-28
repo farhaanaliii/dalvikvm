@@ -36,11 +36,13 @@ fn find_method(dex: &DexFile, class_desc: &str, name: &str) -> (ProtoId, Arc<Cod
         dex.get_method(method.method_idx).is_some_and(|(_, method_name, _)| method_name == name)
     }).expect("invoke_method: method not found");
     let (_, _, proto) = dex.get_method(method.method_idx).expect("invoke_method: method not found");
+
     (proto.clone(), Arc::clone(method.code.as_ref().expect("invoke_method: method has no code")))
 }
 
 fn call(vm: &mut Vm, dex: &Arc<DexFile>, name: &str, args: &[u32]) -> u64 {
     let (proto, code) = find_method(dex, dexbuild::CLASS_DESC, name);
+
     execute_method(vm, dex, dexbuild::CLASS_DESC, name, &proto, &code, args)
         .unwrap_or_else(|err| panic!("invoke_method: {name} threw: {err}"))
 }

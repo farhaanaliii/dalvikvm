@@ -39,16 +39,19 @@ use dalvikvm::vm::{ArrayData, DalvikObject, Vm, intern_class_name};
 fn run_main(dex: &Arc<DexFile>, class_desc: &str) {
     let mut vm = Vm::new();
     vm.add_dex(Arc::clone(dex));
+
     let def = dex.find_class(class_desc).unwrap();
     let main = def.direct_methods.iter()
         .find(|m| dex.get_method(m.method_idx).unwrap().1 == "main")
         .unwrap();
     let proto = dex.get_method(main.method_idx).unwrap().2.clone();
     let code = Arc::clone(main.code.as_ref().unwrap());
+
     let args = vm.heap.alloc(DalvikObject::Array {
         element_type: intern_class_name("Ljava/lang/String;"),
         data: ArrayData::Object(Vec::new()),
     });
+
     ensure_class_initialized(&mut vm, class_desc).unwrap();
     execute_method(&mut vm, dex, class_desc, "main", &proto, &code, &[args]).unwrap();
 }
@@ -65,6 +68,7 @@ fn main() {
     return-void
 .end method
 "#).unwrap());
+
     run_main(&dex, "LHello;");
 }
 ```
@@ -148,6 +152,7 @@ id. Reading a returned `String` back is a heap lookup:
 
 ```rust
 let object_id = call(&mut vm, &dex, "greet", &[]);
+
 match vm.heap.get(object_id as u32) {
     Some(DalvikObject::String(value)) => println!("greet() = \"{value}\""),
     other => panic!("greet returned an unexpected heap object: {other:?}"),
@@ -234,6 +239,7 @@ vm.set_execution_budget(Some(1_000_000));
 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
     execute_method(&mut vm, &dex, "LLoop;", "main", &proto, &code, &[args])
 }));
+
 if result.is_err() {
     vm.reset_after_budget_abort();
 }

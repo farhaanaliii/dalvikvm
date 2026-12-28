@@ -26,10 +26,12 @@ use dalvikvm::vm::{ArrayData, DalvikObject, Vm, intern_class_name};
 
 fn main() {
     let mut builder = ProgramBuilder::new();
+
     builder.class("LHello;", Access::PUBLIC, |class| {
         class.method("main", "([Ljava/lang/String;)V", Access::PUBLIC | Access::STATIC, |method| {
             let out = method.local();
             let text = method.local();
+
             method
                 .sget_object(out, "Ljava/lang/System;", "out", "Ljava/io/PrintStream;")
                 .const_string(text, "Hello, world!")
@@ -37,6 +39,7 @@ fn main() {
                 .return_void();
         });
     });
+
     let program = builder.build().expect("hello_builder: program did not validate");
     let dex = Arc::new(DexFile::from_program(&program).expect("hello_builder: program did not link"));
     run_main(&dex, "LHello;");
@@ -60,6 +63,7 @@ fn run_main(dex: &Arc<DexFile>, class_desc: &str) {
         element_type: intern_class_name("Ljava/lang/String;"),
         data: ArrayData::Object(Vec::new()),
     });
+
     ensure_class_initialized(&mut vm, class_desc).expect("hello_builder: class init failed");
     execute_method(&mut vm, dex, class_desc, "main", &proto, &code, &[args])
         .expect("hello_builder: main threw");
