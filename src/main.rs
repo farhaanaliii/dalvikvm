@@ -548,7 +548,19 @@ fn run() -> i32 {
     let mut show_version = false;
     let mut threads_arg: Option<usize> = None;
     let mut notices_shown = std::collections::HashSet::new();
-    let mut vm = Vm::new();
+
+    // The Vm is built only once a class will actually run, after the
+    // parse below: --help, --version, -showversion with no class, and
+    // argument errors must not pay for heap, property, and singleton
+    // construction they never use. Options collect in locals here and
+    // apply to the Vm in argument order once it exists.
+    let mut profiling = false;
+    let mut report_unimplemented = false;
+    let mut execution_budget: Option<u64> = None;
+    let mut properties: Vec<(String, String)> = Vec::new();
+    let mut verbose_class = false;
+    let mut max_heap_bytes: Option<usize> = None;
+    let mut max_stack_depth: Option<usize> = None;
 
     let mut i = 1;
     while i < args.len() {
@@ -573,12 +585,12 @@ fn run() -> i32 {
             println!("{}", version_banner());
             return 0;
         } else if arg == "--profile" {
-            vm.profiling = true;
+            profiling = true;
         } else if arg == "--report-unimplemented" {
-            vm.report_unimplemented = true;
+            report_unimplemented = true;
         } else if let Some(steps) = arg.strip_prefix("--max-steps=") {
             match steps.parse::<u64>() {
-                Ok(n) if n > 0 => vm.set_execution_budget(Some(n)),
+                Ok(n) if n > 0 => execution_budget = Some(n),
                 _ => cli_error(&format!("{}: not a valid step limit", arg)),
             }
         } else if arg == "--threads" {
@@ -617,16 +629,16 @@ fn run() -> i32 {
                     cli_error("-D must name a property, e.g. -Dname=value");
                 }
 
-                vm.properties.insert(k.to_string(), v.to_string());
+                properties.push((k.to_string(), v.to_string()));
             } else if prop.is_empty() {
                 cli_error("-D must name a property, e.g. -Dname=value");
             } else {
-                vm.properties.insert(prop.to_string(), "true".to_string());
+                properties.push((prop.to_string(), "true".to_string()));
             }
         } else if let Some(tags) = arg.strip_prefix("-verbose:") {
             for tag in tags.split(',') {
                 match tag {
-                    "class" => vm.verbose.class = true,
+                    "class" => verbose_class = true,
                     "jni" | "gc" | "jit" => print_notice(&mut notices_shown, verbose_notice(tag)),
                     "" => cli_error("Unknown -verbose option: empty tag"),
                     _ if VERBOSE_TAGS.contains(&tag) => print_notice(&mut notices_shown, verbose_notice(tag)),
@@ -634,14 +646,14 @@ fn run() -> i32 {
                 }
             }
         } else if arg == "-verbose" {
-            vm.verbose.class = true;
+            verbose_class = true;
 
             for tag in ["gc", "jit", "jni"] {
                 print_notice(&mut notices_shown, verbose_notice(tag));
             }
         } else if let Some(mx) = arg.strip_prefix("-Xmx") {
             match parse_size(mx) {
-                Some(bytes) if bytes > 0 && bytes % 1024 == 0 => vm.max_heap_bytes = bytes,
+                Some(bytes) if bytes > 0 && bytes % 1024 == 0 => max_heap_bytes = Some(bytes),
                 _ => cli_error(&format!("{}: not a valid memory value, or not divisible by 1024", arg)),
             }
         } else if let Some(ms) = arg.strip_prefix("-Xms") {
@@ -651,7 +663,7 @@ fn run() -> i32 {
             }
         } else if let Some(ss) = arg.strip_prefix("-Xss") {
             match parse_size(ss) {
-                Some(bytes) if bytes > 0 => vm.max_stack_depth = (bytes / 1024).max(100),
+                Some(bytes) if bytes > 0 => max_stack_depth = Some((bytes / 1024).max(100)),
                 _ => cli_error(&format!("{}: not a valid memory value", arg)),
             }
         } else if arg == "-Xcompiler-option" || arg == "-Ximage-compiler-option" {
@@ -714,6 +726,28 @@ fn run() -> i32 {
     let mut entries = split_paths(&bootclasspath);
     entries.extend(split_paths(&classpath));
     check_input_kinds(&class_name, &entries);
+
+    let mut vm = Vm::new();
+    vm.profiling = vm.profiling || profiling;
+    vm.report_unimplemented = vm.report_unimplemented || report_unimplemented;
+
+    if let Some(steps) = execution_budget {
+        vm.set_execution_budget(Some(steps));
+    }
+
+    for (key, value) in properties {
+        vm.properties.insert(key, value);
+    }
+
+    vm.verbose.class = verbose_class;
+
+    if let Some(bytes) = max_heap_bytes {
+        vm.max_heap_bytes = bytes;
+    }
+
+    if let Some(depth) = max_stack_depth {
+        vm.max_stack_depth = depth;
+    }
 
     vm.properties.insert("java.class.path".to_string(), classpath.clone());
 
