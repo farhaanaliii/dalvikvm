@@ -12,7 +12,7 @@ keywords = ["dalvik", "dex", "bytecode", "virtual-machine", "android"]
 categories = ["command-line-utilities", "emulators"]
 
 [package.metadata.dalvikvm]
-pinned_rev = "ca4954a62a365b89eff3e0ed92c8d8b07802c031"
+pinned_rev = "eb4c3dd03d317cd76d70ae9945d67c66dc1b8769"
 
 [lib]
 name = "dalvikvm"

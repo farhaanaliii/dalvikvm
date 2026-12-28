@@ -151,7 +151,7 @@ exact release commit:
 
 ```toml
 [dependencies]
-dalvikvm = { git = "https://github.com/farhaanaliii/dalvikvm", rev = "ca4954a62a365b89eff3e0ed92c8d8b07802c031" }
+dalvikvm = { git = "https://github.com/farhaanaliii/dalvikvm", rev = "eb4c3dd03d317cd76d70ae9945d67c66dc1b8769" }
 ```
 
 Your crate also needs edition 2024 support, which means a

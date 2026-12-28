@@ -13,7 +13,7 @@ you tested. It is not a crates.io release:
 
 ```toml
 [dependencies]
-dalvikvm = { git = "https://github.com/farhaanaliii/dalvikvm", rev = "ca4954a62a365b89eff3e0ed92c8d8b07802c031" }
+dalvikvm = { git = "https://github.com/farhaanaliii/dalvikvm", rev = "eb4c3dd03d317cd76d70ae9945d67c66dc1b8769" }
 ```
 
 The supported embedding API is four modules: `dex` (parse
