@@ -10,7 +10,7 @@ A single Rust binary that executes dex bytecode on Windows and Linux, runs dex-p
 [![Rust](https://img.shields.io/badge/rust-1.89%2B-orange.svg)](https://www.rust-lang.org)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-lightgrey.svg)](#)
 [![Spec](https://img.shields.io/badge/spec-DEX%20035%20%7C%20037%20%7C%20038%20%7C%20039-brightgreen.svg)](#)
-[![Tests](https://img.shields.io/badge/tests-508%20passed%20%7C%200%20failed-success.svg)](#)
+[![Tests](https://img.shields.io/badge/tests-666%20passed%20%7C%200%20failed-success.svg)](#)
 [![Version](https://img.shields.io/badge/version-0.1.0--beta.3-blue.svg)](#)
 
 </div>
@@ -84,12 +84,16 @@ their caches baked in, and execution runs against native Rust state
 for the class library.
 
 Input frontends: dex and smali both lower to the same canonical
-IR and execute through one interpreter. The smali frontend is a
-minimal slice today: class, fields, methods, labels, and the
-common instruction families; unsupported directives and
-mnemonics fail by name instead of pretending to run. There is
-no dex writer and no smali writer; this VM reads and executes,
-it does not emit bytecode or smali text.
+IR (`dalvikvm::ir::Program`, built from `ClassDef` and
+`MethodDef` structs) and execute through one interpreter.
+Embedders can also build that IR directly with
+`dalvikvm::ir::ProgramBuilder`, or embed smali source with the
+`dalvikvm::smali!` macro; see Use as a Library. Unsupported
+smali directives and mnemonics fail by name instead of
+pretending to run. There is no dex writer and no smali writer;
+this VM reads and executes, it does not emit bytecode or smali
+text. The IR shape is specified in
+[docs/ir-spec](docs/ir-spec/README.md).
 
 ### Execution pipeline
 
@@ -238,10 +242,10 @@ dalvikvm [options] class [argument ...]
 - `class` is a dotted name (`com.example.Main`) or a descriptor (`Lcom/example/Main;`). Its `public static void main(String[] args)` runs.
 - Everything after the class name is passed to `main` unchanged, even if it starts with a dash. `--` stops option parsing explicitly.
 - There is no `-jar` option, same as the original. Put the dex or smali file (or an archive containing `.dex` or `.smali` entries) on `-cp` and name the class.
-- A `.smali` file on `-cp` runs through the minimal smali frontend; a `.smali` class argument and `.class` or `.java` classpath entries fail by name with usage and exit 1. See Architecture.
+- A `.smali` file on `-cp` runs through the smali frontend; a `.smali` class argument and `.class` or `.java` classpath entries fail by name with usage and exit 1. See Architecture.
 - Classpath entries can mix: single `.dex` and `.smali` files, archives, and directories in one `-cp` list. A directory loads its top-level `.dex` and `.smali` files only (no recursion, hidden files included, extension match case-insensitive) in sorted file-name order. An archive loads its `.dex` and `.smali` entries at any path in sorted entry-name order, extension match case-insensitive; nested archives are ignored. An empty directory loads nothing and the run then fails naming the missing main class; an archive with no loadable entries fails with `No .dex or .smali files found inside archive`. One `.smali` file may define several classes in sequence, a local extension beyond standard one-class-per-file smali. A duplicate class inside one file fails by name; when separate loaded units define the same class, the first in load order wins.
 - Loading caps are policy limits that stop whole inputs being slurped into memory, not format limits: at most 100,000 entries in one archive, 1,024 loaded dex/smali units and 512 MiB of loaded bytes across bootclasspath and classpath together, and 256 MiB per loaded file or entry. Over-cap inputs fail by name with the path and limit. Smali classes also carry a measured materialization charge (about 0.87 KiB per class) against the same amplification shape as dex, 32x loaded bytes plus 16 MiB, shared across bootclasspath and classpath so splitting classes across files cannot dodge it; over-budget inputs fail by name with the file or archive entry and the budget.
-- Smali honesty: try/catch ranges, class, field, method, and parameter annotations, parameter names, payloads referenced by an instruction, and debug info (`.line`, `.local` including restart ranges and generic signatures, `.prologue`, and `.epilogue`) lower into the same IR as dex. Dex parameter annotations read into the same aligned IR home; parameter annotations do not reach reflection yet. Static field initial values and method handle and method type annotation values fail by name as having no IR home yet.
+- Smali honesty: try/catch ranges, class, field, method, and parameter annotations, parameter names, payloads referenced by an instruction, and debug info (`.line`, `.local` including restart ranges and generic signatures, `.prologue`, and `.epilogue`) lower into the same IR as dex. Dex parameter annotations read into the same aligned IR home; parameter annotations do not reach reflection yet. Static field initial values and method handle and method type annotation values have typed IR homes from both frontends. `const-method-handle`, `const-method-type`, `invoke-polymorphic`, and `invoke-custom` run, including bootstrap call sites and `LambdaMetafactory` sites with captured arguments; unsupported shapes fail by name.
 - With no class, it prints `Class name required` and exits 1. Unknown options, a missing or empty `-cp` value, an empty `-Xbootclasspath:` value, a `-D` with no property name, a bad heap size, and an unknown or empty `-verbose:` tag are errors too, never silently ignored.
 
 #### Options that do something
@@ -329,6 +333,13 @@ Smali source can be embedded the same way. `dalvikvm::smali!` takes a string lit
 let dex = dalvikvm::smali!(".class public LHello;\n.super Ljava/lang/Object;\n")?;
 ```
 
+Programs can also be built without any frontend.
+`dalvikvm::ir::ProgramBuilder` builds the same canonical
+`Program` the dex and smali frontends emit, from `ClassDef`
+and `MethodDef` structs, and `DexFile::from_program` turns it
+into a runnable dex image in memory. There is still no dex
+writer: nothing here emits a `.dex` file.
+
 The `examples/` directory shows the API end to end:
 
 - `inspect_dex` - print a dex file's structure (classes, methods, strings): `cargo run --release --example inspect_dex -- <file.dex>`
@@ -340,7 +351,7 @@ The `examples/` directory shows the API end to end:
 
 ## Testing
 
-Behavior fixtures diff dalvikvm output against a real JDK, byte for byte. That is proof for the covered programs, not full JDK parity. The suite has 508 tests, including 126 behavior fixtures, unit and integration tests, and hostile-input security regression suites:
+Behavior fixtures diff dalvikvm output against a real JDK, byte for byte. That is proof for the covered programs, not full JDK parity. The suite has 666 tests, including 126 behavior fixtures, unit and integration tests, and hostile-input security regression suites:
 
 ```bash
 cargo test --release --tests
@@ -374,7 +385,7 @@ The release binary is about 7.1 MB, and `dalvikvm -version` starts in ~6 ms (med
 
 ## Limitations
 
-- The smali frontend is a minimal slice: unsupported directives and mnemonics fail by name, several classes per file is a local extension, and static field initial values and method handle and method type annotation values have no IR home yet (see Command-Line Interface). JVM `.class` bytecode does not run either, so a normal Java `.jar` will not work. Convert it to dex first (for example with D8), or use a JVM.
+- Unsupported smali directives and mnemonics fail by name, several classes per file is a local extension, and parameter annotations do not reach reflection yet (see Command-Line Interface). JVM `.class` bytecode does not run either, so a normal Java `.jar` will not work. Convert it to dex first (for example with D8), or use a JVM.
 
 - Regular expression backreferences and lookarounds are not supported; the regex engine is a finite-automaton implementation.
 - `HashMap` iteration order is insertion order, which can differ from OpenJDK's order; the Java specification does not specify an iteration order for `HashMap`.
