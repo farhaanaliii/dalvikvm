@@ -24,6 +24,13 @@ cargo build --release
 ./target/release/dalvikvm -cp d8.dex com.android.tools.r8.D8 --output ./build/ build/classes/
 ```
 
+**Website and docs:** [Install](docs/install.md) ·
+[First run](docs/first-run.md) · [Classpath](docs/classpath.md) ·
+[Examples](docs/examples.md) · [Embedding in Rust](docs/embedding.md) ·
+[IR builder](docs/ir-builder.md) · [Compatibility](docs/compatibility.md) ·
+[Canonical IR spec](docs/ir-spec.md). The same markdown in `docs/`
+builds the website with `python3 website/build.py`.
+
 That is the whole pitch: dex is a portable bytecode format, so run it like one. On a desktop, in CI, in Termux on a phone, or embedded in your own Rust program. No JVM install, no Android SDK, no emulator image.
 
 ## Overview
