@@ -57,10 +57,10 @@ On Windows, in PowerShell, compare the hash against the
 executable from the extracted folder:
 
 ```powershell
-(Get-FileHash .\dalvikvm-v0.1.0-beta.3-windows-x64.zip).Hash
-Get-Content .\dalvikvm-v0.1.0-beta.3-windows-x64.zip.sha256
-Expand-Archive .\dalvikvm-v0.1.0-beta.3-windows-x64.zip
-.\dalvikvm-v0.1.0-beta.3-windows-x64\dalvikvm.exe -version
+PS> (Get-FileHash .\dalvikvm-v0.1.0-beta.3-windows-x64.zip).Hash
+PS> Get-Content .\dalvikvm-v0.1.0-beta.3-windows-x64.zip.sha256
+PS> Expand-Archive .\dalvikvm-v0.1.0-beta.3-windows-x64.zip
+PS> .\dalvikvm-v0.1.0-beta.3-windows-x64\dalvikvm.exe -version
 ```
 
 The printed hash and the `.sha256` file must agree,
@@ -77,9 +77,9 @@ Android SDK is needed to build dalvikvm itself, and the
 test suite is self-contained:
 
 ```bash
-git clone https://github.com/farhaanaliii/dalvikvm
-cd dalvikvm
-cargo build --release
+$ git clone https://github.com/farhaanaliii/dalvikvm
+$ cd dalvikvm
+$ cargo build --release
 ```
 
 Cargo prints one `Compiling` line per dependency and a
@@ -140,11 +140,11 @@ No prebuilt Termux package is published. Build from source
 in Termux:
 
 ```bash
-pkg update && pkg install -y git rust
-git clone https://github.com/farhaanaliii/dalvikvm
-cd dalvikvm
-cargo build --release
-./target/release/dalvikvm -version
+$ pkg update && pkg install -y git rust
+$ git clone https://github.com/farhaanaliii/dalvikvm
+$ cd dalvikvm
+$ cargo build --release
+$ ./target/release/dalvikvm -version
 ```
 
 Package manager lines vary by mirror and by what is already

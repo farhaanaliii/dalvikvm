@@ -30,9 +30,9 @@ unpack it, and check the version banner. Or build from source
 with a Rust toolchain, 1.89 or newer:
 
 ```bash
-git clone https://github.com/farhaanaliii/dalvikvm
-cd dalvikvm
-cargo build --release
+$ git clone https://github.com/farhaanaliii/dalvikvm
+$ cd dalvikvm
+$ cargo build --release
 ```
 
 The binary lands at `target/release/dalvikvm`

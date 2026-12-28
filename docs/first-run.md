@@ -136,8 +136,8 @@ and exits 0. R8 shrinking and optimizing, and apksigner
 signing, are the same shape:
 
 ```bash
-dalvikvm -cp r8.dex com.android.tools.r8.R8 --lib android.jar --pg-conf rules.pro --output ./build/ build/classes/
-dalvikvm -cp apksigner.dex com.android.apksigner.ApkSignerTool sign --key debug.pk8 --cert debug.x509.pem app.apk
+$ dalvikvm -cp r8.dex com.android.tools.r8.R8 --lib android.jar --pg-conf rules.pro --output ./build/ build/classes/
+$ dalvikvm -cp apksigner.dex com.android.apksigner.ApkSignerTool sign --key debug.pk8 --cert debug.x509.pem app.apk
 ```
 
 Those two are instructions, not transcripts: their output
@@ -153,9 +153,9 @@ in [Compatibility](compatibility.md).
 ## A bigger example: compile, dex, run
 
 ```bash
-dalvikvm -cp ecj.jar org.eclipse.jdt.internal.compiler.batch.Main -d build/classes src/com/example/Main.java
-dalvikvm -cp d8.dex com.android.tools.r8.D8 --output build/ build/classes/com/example/Main.class
-dalvikvm -cp build/classes.dex com.example.Main
+$ dalvikvm -cp ecj.jar org.eclipse.jdt.internal.compiler.batch.Main -d build/classes src/com/example/Main.java
+$ dalvikvm -cp d8.dex com.android.tools.r8.D8 --output build/ build/classes/com/example/Main.class
+$ dalvikvm -cp build/classes.dex com.example.Main
 ```
 
 ECJ writes `build/classes/com/example/Main.class` and D8

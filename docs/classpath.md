@@ -149,7 +149,7 @@ Listing each dex file separately works everywhere and makes
 the order explicit:
 
 ```bash
-dalvikvm -cp classes.dex:classes2.dex:classes3.dex com.example.Main
+$ dalvikvm -cp classes.dex:classes2.dex:classes3.dex com.example.Main
 ```
 
 That is an instruction, not a transcript: the output is
@@ -187,7 +187,7 @@ it, put the directory holding them on the classpath as its
 own entry:
 
 ```bash
-dalvikvm -cp tool.dex:tool-resources/ com.example.Tool
+$ dalvikvm -cp tool.dex:tool-resources/ com.example.Tool
 ```
 
 The tool's own output comes through unchanged, with

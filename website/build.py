@@ -116,10 +116,7 @@ def code_block(lang, code):
         copy_text = "\n".join(cmds)
     else:
         copy_text = code
-    label = {"bash": "Copy commands", "sh": "Copy commands", "console": "Copy commands",
-             "terminal": "Copy commands", "powershell": "Copy PowerShell commands",
-             "rust": "Copy Rust code", "toml": "Copy Cargo.toml snippet",
-             "smali": "Copy smali"}.get(lang, "Copy code")
+    label = "Copy"
     return (f'<div class="codeblock{term}"><button class="copy" type="button" '
             f'aria-label="{label}" data-label="{label}" '
             f'data-copy="{html.escape(copy_text, quote=True)}">{label}</button>'
@@ -294,6 +291,7 @@ def snippet(text, limit=170):
     return cut + "\u2026"
 
 SILENT_COMMANDS = ("cd ", "mkdir ", "cp ", "mv ", "rm ", "export ", "tar ", "cat > ", "Expand-Archive ")
+BARE_COMMAND = re.compile(r"^(?:git|cd|cargo|pkg|sha256sum|tar|mkdir|cp|mv|rm|export)\s|^(?:dalvikvm\s+-|\./|\.\\|Get-|Expand-Archive\s|\(Get-)|^cat\s+>")
 
 def audit_terminal_outputs():
     """Terminal blocks show real output, never fake output labels.
@@ -303,18 +301,36 @@ def audit_terminal_outputs():
     Commands whose output is the reader's own program are described
     in prose too. Fake "(no output)" / "(expected: ...)" lines and
     truncation markers fail the build, as does a known-printing
-    command shown with no output at all.
+    command shown with no output at all. Every command carries its
+    prompt: "$ " for Unix shells, "PS> " for PowerShell. A terminal
+    block with no prompt, a bare command line, or the wrong prompt
+    for the shell fails the build.
     """
     problems, commands = [], 0
     for md_path in sorted(DOCS.glob("*.md")):
         lines = md_path.read_text().splitlines()
-        in_bash = False
+        lang, block_start, block_prompts = None, 0, 0
         for i, line in enumerate(lines):
             if line.strip().startswith("```"):
-                in_bash = line.strip() in ("```bash", "```powershell")
+                if lang is None:
+                    fence = line.strip()[3:].strip()
+                    lang = fence if fence in ("bash", "sh", "console", "terminal", "powershell") else ""
+                    block_start, block_prompts = i + 1, 0
+                else:
+                    if lang and not block_prompts:
+                        problems.append(f"{md_path.name}:{block_start}: terminal block without prompt")
+                    lang = None
                 continue
-            if not in_bash:
+            if not lang:
                 continue
+            prompt = "PS> " if lang == "powershell" else "$ "
+            wrong = "$ " if lang == "powershell" else "PS> "
+            if line.startswith(prompt):
+                block_prompts += 1
+            elif line.startswith(wrong):
+                problems.append(f"{md_path.name}:{i+1}: wrong prompt for {lang}: {line}")
+            elif BARE_COMMAND.match(line) and not lines[i - 1].rstrip().endswith("\\"):
+                problems.append(f"{md_path.name}:{i+1}: bare command without prompt: {line}")
             if "(no output" in line or "(expected:" in line:
                 problems.append(f"{md_path.name}:{i+1}: fake output label: {line}")
             if "..." in line and "(output varies)" not in line:
@@ -330,7 +346,7 @@ def audit_terminal_outputs():
             has_output = bool(nxt) and not nxt.startswith(("$ ", "PS> ", "```"))
             body = command[2:].strip() if command.startswith("$ ") else command[4:].strip()
             silent = body.startswith(SILENT_COMMANDS) or "D8 --output" in command or "D8 \\" in command or ("ecj.jar" in command and "-version" not in command)
-            reader_output = "com.example." in command or "run_dex" in command or "inspect_dex" in command or "pkg update" in command or "Get-FileHash" in command or "dalvikvm.exe -version" in command or "ecj.jar" in command
+            reader_output = "com.example." in command or "run_dex" in command or "inspect_dex" in command or "pkg update" in command or "Get-FileHash" in command or "Get-Content" in command or "dalvikvm.exe -version" in command or "ecj.jar" in command or body.startswith(("git clone ", "cargo build ")) or "com.android.tools.r8.R8" in command or "ApkSignerTool" in command
             if not has_output and not silent and not reader_output and "-version" not in command:
                 problems.append(f"{md_path.name}:{i+1}: command without output: {line}")
     if problems:
