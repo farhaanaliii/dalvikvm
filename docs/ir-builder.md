@@ -246,6 +246,73 @@ at 34, not Dalvik opcode bytes. The mapping from Dalvik
 mnemonics to IR kinds is in
 [Opcode coverage](opcode-coverage.md).
 
+Complete raw program. Every instruction is emitted by IR
+opcode number, it builds, validates, executes the guest
+`main`, and prints `hello from raw opcodes`:
+
+```rust
+use std::sync::Arc;
+
+use dalvikvm::dex::DexFile;
+use dalvikvm::interp::{ensure_class_initialized, execute_method};
+use dalvikvm::ir::{Access, ProgramBuilder, RawRef};
+use dalvikvm::vm::{ArrayData, DalvikObject, Vm, intern_class_name};
+
+fn main() {
+    let mut builder = ProgramBuilder::new();
+    builder.class("LHello;", Access::PUBLIC, |class| {
+        class.method("main", "([Ljava/lang/String;)V", Access::PUBLIC | Access::STATIC, |method| {
+            let out = method.local();
+            let text = method.local();
+            method
+                .raw(25, out, RawRef::Field(
+                    "Ljava/lang/System;".to_string(),
+                    "out".to_string(),
+                    "Ljava/io/PrintStream;".to_string(),
+                ), 2, &[])
+                .raw(6, text, RawRef::Text("hello from raw opcodes".to_string()), 0, &[])
+                .raw(27, 0, RawRef::Method(
+                    "Ljava/io/PrintStream;".to_string(),
+                    "println".to_string(),
+                    "(Ljava/lang/String;)V".to_string(),
+                ), 0, &[out, text])
+                .raw(4, 0, RawRef::None, 3, &[]);
+        });
+    });
+    let program = builder.build().expect("hello_raw: program did not validate");
+    let dex = Arc::new(DexFile::from_program(&program).expect("hello_raw: program did not link"));
+    run_main(&dex, "LHello;");
+}
+
+/// The whole run sequence, visible: build a VM, give it the dex,
+/// find `main`, pass an empty `String[]`, initialize, execute.
+fn run_main(dex: &Arc<DexFile>, class_desc: &str) {
+    let mut vm = Vm::new();
+    vm.add_dex(Arc::clone(dex));
+
+    let def = dex.find_class(class_desc).expect("hello_raw: class not found");
+    let main = def.direct_methods.iter().find(|method| {
+        dex.get_method(method.method_idx).is_some_and(|(_, name, _)| name == "main")
+    }).expect("hello_raw: main not found");
+    let (_, _, proto) = dex.get_method(main.method_idx).expect("hello_raw: main not found");
+    let proto = proto.clone();
+    let code = Arc::clone(main.code.as_ref().expect("hello_raw: main has no code"));
+
+    let args = vm.heap.alloc(DalvikObject::Array {
+        element_type: intern_class_name("Ljava/lang/String;"),
+        data: ArrayData::Object(Vec::new()),
+    });
+    ensure_class_initialized(&mut vm, class_desc).expect("hello_raw: class init failed");
+    execute_method(&mut vm, dex, class_desc, "main", &proto, &code, &[args])
+        .expect("hello_raw: main threw");
+}
+```
+
+```bash
+$ cargo run --release -q --example hello_raw
+hello from raw opcodes
+```
+
 The source operand is a `RawRef`: `None`, `Reg`, `Lit`,
 `WideLit` (only for the const opcode), `Text`, `Type`,
 `Field`, `Method`, `MethodPolymorphic`, `Label`, `Proto`,
@@ -277,8 +344,105 @@ The builder wraps plain structs: `Program`, `ClassDef`,
 are instruction indexes, never byte offsets, and there are
 no pool indexes anywhere in the IR. That is the same shape
 the dex and smali frontends produce, specified in the
-[Canonical IR spec](ir-spec.md), and the `hello_structs`
-example builds the same hello that way:
+[Canonical IR spec](ir-spec.md).
+
+Complete structs program. Tables are interned by hand, it
+validates, executes the guest `main`, and prints `hello`:
+
+```rust
+use std::sync::Arc;
+
+use dalvikvm::dex::DexFile;
+use dalvikvm::interp::{ensure_class_initialized, execute_method};
+use dalvikvm::ir::*;
+use dalvikvm::vm::{ArrayData, DalvikObject, Vm, intern_class_name};
+
+fn hello() -> Program {
+    // Index: 0 LHello;  1 Object  2 System  3 PrintStream
+    // 4 String  5 String[]  6 V  7 VL (shorty)  8 main  9 out
+    // 10 println  11 hello. Types 0..7 reuse strings 0..7.
+    let strings = [
+        "LHello;", "Ljava/lang/Object;", "Ljava/lang/System;", "Ljava/io/PrintStream;",
+        "Ljava/lang/String;", "[Ljava/lang/String;", "V", "VL", "main", "out", "println", "hello",
+    ];
+    Program {
+        strings: strings.iter().map(|s| Arc::from(*s)).collect(),
+        types: (0..7).map(StringId).collect(),
+        protos: vec![
+            Proto { shorty: StringId(7), return_type: TypeId(6), parameters: vec![TypeId(5)].into_boxed_slice() },
+            Proto { shorty: StringId(7), return_type: TypeId(6), parameters: vec![TypeId(4)].into_boxed_slice() },
+        ].into_boxed_slice(),
+        fields: vec![FieldRef { class: TypeId(2), ty: TypeId(3), name: StringId(9) }].into_boxed_slice(),
+        methods: vec![
+            MethodRef { class: TypeId(0), proto: ProtoId(0), name: StringId(8) },
+            MethodRef { class: TypeId(3), proto: ProtoId(1), name: StringId(10) },
+        ].into_boxed_slice(),
+        method_handles: Box::new([]),
+        call_sites: Box::new([]),
+        classes: vec![ClassDef {
+            ty: TypeId(0),
+            access: Access::PUBLIC,
+            superclass: Some(TypeId(1)),
+            interfaces: Box::new([]),
+            source_file: None,
+            static_fields: Box::new([]),
+            instance_fields: Box::new([]),
+            direct_methods: vec![MethodDef {
+                reference: MethodId(0),
+                access: Access::PUBLIC | Access::STATIC,
+                code: Some(Arc::new(Code {
+                    registers: 3,
+                    ins: 1,
+                    outs: 2,
+                    insns: vec![
+                        Insn { op: Op::ConstString, operand: Operand::StringRef, dst: 0, src: 11, aux: 0 },
+                        Insn { op: Op::StaticGet, operand: Operand::FieldRef, dst: 1, src: 0, aux: 2 },
+                        Insn { op: Op::Invoke, operand: Operand::MethodRef, dst: InvokeKind::Virtual as u16, src: 1, aux: 0 },
+                        Insn { op: Op::Return, operand: Operand::None, dst: 0, src: 0, aux: ReturnKind::Void as u32 },
+                    ].into_boxed_slice(),
+                    payloads: Arc::from([]),
+                    register_lists: vec![RegisterList::new(&[1, 0]).unwrap()].into_boxed_slice(),
+                    tries: Arc::from([]),
+                    debug: DebugInfo::default(),
+                })),
+                annotations: Box::new([]),
+                parameter_annotations: empty_parameter_annotations(1),
+                annotation_default: None,
+            }].into_boxed_slice(),
+            virtual_methods: Box::new([]),
+            annotations: Box::new([]),
+        }].into_boxed_slice(),
+    }
+}
+
+fn main() {
+    let program = hello();
+    let dex = Arc::new(DexFile::from_program(&program).expect("hello_structs: program did not link"));
+    run_main(&dex, "LHello;");
+}
+/// The whole run sequence, visible: build a VM, give it the dex,
+/// find `main`, pass an empty `String[]`, initialize, execute.
+fn run_main(dex: &Arc<DexFile>, class_desc: &str) {
+    let mut vm = Vm::new();
+    vm.add_dex(Arc::clone(dex));
+
+    let def = dex.find_class(class_desc).expect("hello_structs: class not found");
+    let main = def.direct_methods.iter().find(|method| {
+        dex.get_method(method.method_idx).is_some_and(|(_, name, _)| name == "main")
+    }).expect("hello_structs: main not found");
+    let (_, _, proto) = dex.get_method(main.method_idx).expect("hello_structs: main not found");
+    let proto = proto.clone();
+    let code = Arc::clone(main.code.as_ref().expect("hello_structs: main has no code"));
+
+    let args = vm.heap.alloc(DalvikObject::Array {
+        element_type: intern_class_name("Ljava/lang/String;"),
+        data: ArrayData::Object(Vec::new()),
+    });
+    ensure_class_initialized(&mut vm, class_desc).expect("hello_structs: class init failed");
+    execute_method(&mut vm, dex, class_desc, "main", &proto, &code, &[args])
+        .expect("hello_structs: main threw");
+}
+```
 
 ```bash
 $ cargo run --release -q --example hello_structs
@@ -289,6 +453,76 @@ Prefer the builder unless you already hold tables in struct
 shape. Structs give you annotations and every metadata home
 the IR has, at the cost of interning every string, type,
 field and method reference by hand.
+
+## Smali macro
+
+Readable guest code inside Rust source: the `smali!` macro
+assembles smali text through the same smali frontend, IR
+and central validation as a `.smali` file. Complete macro
+program, executes the guest `main`, prints `hello`:
+
+```rust
+use std::sync::Arc;
+
+use dalvikvm::dex::DexFile;
+use dalvikvm::interp::{ensure_class_initialized, execute_method};
+use dalvikvm::vm::{ArrayData, DalvikObject, Vm, intern_class_name};
+
+fn main() {
+    let dex = Arc::new(dalvikvm::smali!(r#"
+.class public LHello;
+.super Ljava/lang/Object;
+.source "Hello.java"
+
+.method public constructor <init>()V
+    .registers 1
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+    return-void
+.end method
+
+.method public static main([Ljava/lang/String;)V
+    .registers 3
+    sget-object v0, Ljava/lang/System;->out:Ljava/io/PrintStream;
+    const-string v1, "hello"
+    invoke-virtual {v0, v1}, Ljava/io/PrintStream;->println(Ljava/lang/String;)V
+    return-void
+.end method
+"#).expect("smali_hello: smali source did not assemble"));
+    run_main(&dex, "LHello;");
+}
+
+/// The whole run sequence, visible: build a VM, give it the dex,
+/// find `main`, pass an empty `String[]`, initialize, execute.
+fn run_main(dex: &Arc<DexFile>, class_desc: &str) {
+    let mut vm = Vm::new();
+    vm.add_dex(Arc::clone(dex));
+
+    let def = dex.find_class(class_desc).expect("smali_hello: class not found");
+    let main = def.direct_methods.iter().find(|method| {
+        dex.get_method(method.method_idx).is_some_and(|(_, name, _)| name == "main")
+    }).expect("smali_hello: main not found");
+    let (_, _, proto) = dex.get_method(main.method_idx).expect("smali_hello: main not found");
+    let proto = proto.clone();
+    let code = Arc::clone(main.code.as_ref().expect("smali_hello: main has no code"));
+
+    let args = vm.heap.alloc(DalvikObject::Array {
+        element_type: intern_class_name("Ljava/lang/String;"),
+        data: ArrayData::Object(Vec::new()),
+    });
+    ensure_class_initialized(&mut vm, class_desc).expect("smali_hello: class init failed");
+    execute_method(&mut vm, dex, class_desc, "main", &proto, &code, &[args])
+        .expect("smali_hello: main threw");
+}
+```
+
+```bash
+$ cargo run --release -q --example smali_hello
+hello
+```
+
+Pick this door when the guest program is fixed text you
+want to read in place. Pick the builder when Rust generates
+the program, and structs when you already hold IR tables.
 
 ## No writers, on purpose
 

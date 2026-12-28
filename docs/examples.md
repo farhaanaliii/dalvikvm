@@ -4,13 +4,13 @@ Smallest first. Each example is one standalone file in the
 repository `examples/` folder, carrying its whole run
 sequence, so one file shows the full path from input to a
 running guest. Clone the repository once, then run any of
-them from the repository root. The first five need no file
+them from the repository root. The first six need no file
 and no arguments; the last two read a dex file.
 
 > [!IMPORTANT]
-> `smali_hello`, `hello_builder` and `hello_structs` use dev
-> front doors (the `smali!` macro and the IR builder and
-> structs) and need a dev build. `embed_dex`,
+> `smali_hello`, `hello_builder`, `hello_structs` and
+> `hello_raw` use dev front doors (the `smali!` macro, the
+> IR builder, structs and raw opcodes) and need a dev build. `embed_dex`,
 > `invoke_method`, `run_dex` and `inspect_dex` use the dex
 > library surface that beta.3 already has.
 
@@ -117,7 +117,25 @@ The contract the structs must satisfy is specified in
 [Canonical IR spec](ir-spec.md).
 [Source](https://github.com/farhaanaliii/dalvikvm/blob/main/examples/hello_structs.rs)
 
-## 4. Embed dex bytes
+## 4. Hello from raw opcode numbers
+
+```bash
+$ cargo run --release -q --example hello_raw
+hello from raw opcodes
+```
+
+The builder escape hatch: every instruction emitted by
+frozen IR opcode number through `method.raw(...)`, no typed
+helpers. StaticGet is 25, ConstString is 6, Invoke is 27
+and Return is 4. These are IR kind numbers, not Dalvik
+opcode bytes, and operand shapes plus validation are the
+same central ones the typed helpers use. Pick this only
+for a shape no typed helper names; the complete program
+and the raw operand rules are in
+[IR builder](ir-builder.md).
+[Source](https://github.com/farhaanaliii/dalvikvm/blob/main/examples/hello_raw.rs)
+
+## 5. Embed dex bytes
 
 ```bash
 $ cargo run --release -q --example embed_dex
@@ -144,7 +162,7 @@ Parsing validates the dex tables up front, so malformed
 bytes fail here, by name, before any guest code runs.
 [Source](https://github.com/farhaanaliii/dalvikvm/blob/main/examples/embed_dex.rs)
 
-## 5. Call methods from Rust
+## 6. Call methods from Rust
 
 ```bash
 $ cargo run --release -q --example invoke_method
@@ -166,7 +184,7 @@ what an unimplemented native looks like from Rust, are in
 [Embedding in Rust](embedding.md).
 [Source](https://github.com/farhaanaliii/dalvikvm/blob/main/examples/invoke_method.rs)
 
-## 6. Inspect a dex file
+## 7. Inspect a dex file
 
 ```bash
 $ cargo run --release -q --example inspect_dex -- tests/fixtures/ir/Hello.dex
@@ -192,7 +210,7 @@ the quick check that a dex is what you think it is before
 you run it: right version, right classes, plausible size.
 [Source](https://github.com/farhaanaliii/dalvikvm/blob/main/examples/inspect_dex.rs)
 
-## 7. Run a dex file
+## 8. Run a dex file
 
 ```bash
 $ cargo run --release -q --example run_dex -- tests/fixtures/ir/Hello.dex Hello
@@ -261,6 +279,7 @@ would use for dex arriving over a socket.
 | See it run in ten seconds | `smali_hello` |
 | Generate guest code from Rust | `hello_builder` |
 | Understand the raw IR tables | `hello_structs` |
+| Emit one instruction by IR opcode number | `hello_raw` |
 | Execute dex you received as bytes | `embed_dex` |
 | Call guest methods and handle errors | `invoke_method` |
 | Check a dex file's structure | `inspect_dex` |
@@ -275,6 +294,8 @@ $ cargo run --release -q --example hello_builder
 Hello, world!
 $ cargo run --release -q --example hello_structs
 hello
+$ cargo run --release -q --example hello_raw
+hello from raw opcodes
 $ cargo run --release -q --example embed_dex
 embed_dex: built a 952 byte dex in memory
 Hello from a hand-built dex!
@@ -284,7 +305,7 @@ greet() = "Hello from a hand-built dex!"
 boom() surfaced in Rust as Err: java.lang.RuntimeException: boom from a hand-built dex
 ```
 
-That is the five examples that need no input file.
+That is the six examples that need no input file.
 `inspect_dex` and `run_dex` above use repository fixture
 dex files with exact output shown there. Running them all
 is a smoke test, not a test suite; use

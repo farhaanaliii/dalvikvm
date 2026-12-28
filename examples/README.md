@@ -4,7 +4,7 @@ Run these from the repository root. Start at the top and stop when
 one matches what you already have: smali text, a program to generate
 from Rust, tables in IR shape, dex bytes, or a dex file.
 
-The first five need no file and no arguments. Each one is standalone
+The first six need no file and no arguments. Each one is standalone
 and carries its whole run sequence, so one file shows the full path
 from input to a running `main`. The last two read a dex file; the
 repository ships one at `tests/fixtures/ir/Hello.dex`.
@@ -58,7 +58,23 @@ Expected output:
 hello
 ```
 
-## 4. Dex bytes: [embed_dex.rs](embed_dex.rs)
+## 4. Raw opcode numbers: [hello_raw.rs](hello_raw.rs)
+
+Advanced. The same Hello emitted by frozen IR opcode
+number through `method.raw(...)`, no typed helpers.
+Pick this only for a shape no typed helper names.
+
+```sh
+cargo run --example hello_raw
+```
+
+Expected output:
+
+```text
+hello from raw opcodes
+```
+
+## 5. Dex bytes: [embed_dex.rs](embed_dex.rs)
 
 Advanced. Assemble a tiny dex in Rust code and run it without it
 touching disk. The hand-assembled dex lives in
@@ -76,7 +92,7 @@ embed_dex: built a 952 byte dex in memory
 Hello from a hand-built dex!
 ```
 
-## 5. Call methods from Rust: [invoke_method.rs](invoke_method.rs)
+## 6. Call methods from Rust: [invoke_method.rs](invoke_method.rs)
 
 Advanced. Call individual methods on the same hand-built dex from
 Rust and read the results back: an `int`, a `String` object on the VM
@@ -95,7 +111,7 @@ greet() = "Hello from a hand-built dex!"
 boom() surfaced in Rust as Err: java.lang.RuntimeException: boom from a hand-built dex
 ```
 
-## 6. Inspect a dex file: [inspect_dex.rs](inspect_dex.rs)
+## 7. Inspect a dex file: [inspect_dex.rs](inspect_dex.rs)
 
 Print a dex file's structure: version, table counts, and the classes
 it defines. Reads only, runs nothing.
@@ -120,7 +136,7 @@ defined classes:
   LHello;
 ```
 
-## 7. Run a dex file: [run_dex.rs](run_dex.rs)
+## 8. Run a dex file: [run_dex.rs](run_dex.rs)
 
 Run a dex file's `main` method with command-line arguments. The class
 name may be dotted (`com.example.Main`) or a descriptor
