@@ -8,7 +8,7 @@ use std::process;
 use std::sync::Arc;
 
 use dalvikvm::dex::{CodeItem, DexFile, ProtoId};
-use dalvikvm::interp::ensure_class_initialized;
+use dalvikvm::interp::{ensure_class_initialized, execute_method};
 use dalvikvm::vm::{ArrayData, DalvikObject, Vm, intern_class_name};
 
 pub fn fail(prefix: &str, message: String) -> ! {
@@ -85,5 +85,18 @@ pub fn alloc_string_array(vm: &mut Vm, arg_ids: Vec<u32>) -> u32 {
 pub fn initialize_class_or_exit(prefix: &str, vm: &mut Vm, class_desc: &str) {
     if let Err(err) = ensure_class_initialized(vm, class_desc) {
         fail(prefix, format!("class initialization failed: {err}"));
+    }
+}
+
+/// Run `main(String[])` of a class already in a dex image, with no
+/// arguments. The embed, builder, structs, and smali examples all
+/// end here; only how they built the image differs.
+pub fn run_main(prefix: &str, dex: &Arc<DexFile>, class_desc: &str) {
+    let mut vm = vm_with_dex(dex);
+    let (proto, code) = find_direct_method_or_exit(prefix, dex, class_desc, "main");
+    let args_array_id = alloc_string_array(&mut vm, Vec::new());
+    initialize_class_or_exit(prefix, &mut vm, class_desc);
+    if let Err(err) = execute_method(&mut vm, dex, class_desc, "main", &proto, &code, &[args_array_id]) {
+        fail(prefix, format!("main threw: {err}"));
     }
 }

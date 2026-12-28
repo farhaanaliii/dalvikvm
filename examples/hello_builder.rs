@@ -1,13 +1,19 @@
 //! Build a Hello program with the fluent IR builder, no dex
-//! file and no smali, then run it through DexFile::from_program.
+//! file and no smali, then run it through `DexFile::from_program`.
+//! Prints `Hello, world!`.
+//!
+//! ```sh
+//! cargo run --release --example hello_builder
+//! ```
 
-use std::process;
+#[path = "shared/common.rs"]
+#[allow(dead_code)]
+mod common;
+
 use std::sync::Arc;
 
 use dalvikvm::dex::DexFile;
-use dalvikvm::interp::execute_method;
 use dalvikvm::ir::{Access, ProgramBuilder};
-use dalvikvm::vm::{ArrayData, DalvikObject, Vm, intern_class_name};
 
 fn main() {
     let mut builder = ProgramBuilder::new();
@@ -22,26 +28,7 @@ fn main() {
                 .return_void();
         });
     });
-    let program = builder.build().unwrap_or_else(|err| {
-        eprintln!("hello_builder: {err}");
-        process::exit(1);
-    });
-    let dex = Arc::new(DexFile::from_program(&program).unwrap_or_else(|err| {
-        eprintln!("hello_builder: {err}");
-        process::exit(1);
-    }));
-    let def = dex.find_class("LHello;").expect("Hello class built");
-    let method = &def.direct_methods[0];
-    let (_, _, proto) = dex.get_method(method.method_idx).expect("main method built");
-    let mut vm = Vm::new();
-    vm.add_dex(Arc::clone(&dex));
-    let args = vm.heap.alloc(DalvikObject::Array {
-        element_type: intern_class_name("Ljava/lang/String;"),
-        data: ArrayData::Object(Vec::new()),
-    });
-    if let Err(err) = execute_method(&mut vm, &dex, "LHello;", "main", proto,
-                                     method.code.as_ref().expect("main has code"), &[args]) {
-        eprintln!("Exception in thread \"main\" {err}");
-        process::exit(1);
-    }
+    let program = builder.build().unwrap_or_else(|err| common::fail("hello_builder", err));
+    let dex = Arc::new(DexFile::from_program(&program).unwrap_or_else(|err| common::fail("hello_builder", err)));
+    common::run_main("hello_builder", &dex, "LHello;");
 }

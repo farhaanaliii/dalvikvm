@@ -1,3 +1,10 @@
+//! Print a dex file's structure: version, table counts, and the
+//! classes it defines. Reads only, runs nothing.
+//!
+//! ```sh
+//! cargo run --release --example inspect_dex -- <file.dex>
+//! ```
+
 #[path = "shared/common.rs"]
 #[allow(dead_code)]
 mod common;

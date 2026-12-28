@@ -1,4 +1,5 @@
 //! Embed smali source with `smali!` and run its `main` method.
+//! Prints `hello`.
 //!
 //! ```sh
 //! cargo run --release --example smali_hello
@@ -9,8 +10,6 @@
 mod common;
 
 use std::sync::Arc;
-
-use dalvikvm::interp::execute_method;
 
 fn main() {
     let dex = Arc::new(dalvikvm::smali!(r#"
@@ -32,9 +31,5 @@ fn main() {
     return-void
 .end method
 "#).unwrap_or_else(|err| common::fail("smali_hello", err)));
-    let mut vm = common::vm_with_dex(&dex);
-    let (proto, code) = common::find_direct_method_or_exit("smali_hello", &dex, "LHello;", "main");
-    let args_array_id = common::alloc_string_array(&mut vm, Vec::new());
-    common::initialize_class_or_exit("smali_hello", &mut vm, "LHello;");
-    if let Err(err) = execute_method(&mut vm, &dex, "LHello;", "main", &proto, &code, &[args_array_id]) { common::fail("smali_hello", format!("main threw: {err}")); }
+    common::run_main("smali_hello", &dex, "LHello;");
 }

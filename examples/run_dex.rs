@@ -1,3 +1,11 @@
+//! Run a dex file's `main` method with command-line arguments.
+//! The class name may be dotted (`com.example.Main`) or a
+//! descriptor (`Lcom/example/Main;`).
+//!
+//! ```sh
+//! cargo run --release --example run_dex -- <file.dex> <ClassName> [args...]
+//! ```
+
 #[path = "shared/common.rs"]
 #[allow(dead_code)]
 mod common;
