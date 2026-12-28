@@ -83,7 +83,7 @@ slice; claim only the tested subset in help, README, and
 COMPATIBILITY.
 
 Profiles in `Cargo.toml`: `release` is `opt-level = 3`, thin LTO,
-`codegen-units = 1` and is the only profile performance numbers may come
+`codegen-units = 1`, `strip = true` and is the only profile performance numbers may come
 from. `fast-release` (opt-level 2, no LTO, incremental) exists for faster
 edit-compile cycles during development; never benchmark it, and never
 compare a `fast-release` number against a `release` number.

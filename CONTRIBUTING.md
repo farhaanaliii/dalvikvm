@@ -25,7 +25,7 @@ dalvikvm -cp classes.dex com.example.Main
 ## Test
 
 Day-to-day edit loop, use `fast-release`. The `release` profile is
-`opt-level = 3`, thin LTO, `codegen-units = 1`, no incremental, so any
+`opt-level = 3`, thin LTO, `codegen-units = 1`, `strip = true`, no incremental, so any
 source change recompiles the whole crate on one thread and relinks every
 test binary. That is for shipped binaries and benchmarks, not iteration.
 
