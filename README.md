@@ -327,15 +327,15 @@ let dex = dalvikvm::smali!(".class public LHello;\n.super Ljava/lang/Object;\n")
 
 Programs can also be built without any frontend. `dalvikvm::ir::ProgramBuilder` builds the same canonical `Program` the dex and smali frontends emit, and the `Program`, `ClassDef`, and `MethodDef` structs can be filled in directly when tables already exist in that shape. `DexFile::from_program` turns either into a runnable dex image in memory. There is still no dex writer: nothing here emits a `.dex` file.
 
-The `examples/` directory shows the API end to end:
+The `examples/` directory shows the API end to end, smallest first. The first five need no file and no arguments; each one is standalone, carries its whole run sequence, and states its expected output at the top. Pick by what you already have: smali text, a program to generate from Rust, tables in IR shape, dex bytes, or a dex file.
 
-- `inspect_dex` - print a dex file's structure (classes, methods, strings): `cargo run --release --example inspect_dex -- <file.dex>`
-- `run_dex` - run a dex file's `main` method with command-line arguments: `cargo run --release --example run_dex -- <file.dex> <ClassName> [args...]`
-- `embed_dex` - build a tiny dex in Rust code and run it, no dex file involved: `cargo run --release --example embed_dex`
-- `smali_hello` - embed smali source with `smali!` and run its `main` method: `cargo run --release --example smali_hello`
-- `invoke_method` - call methods on a code-built dex from Rust, read `int` and `String` results back, and see Java exceptions surface as Rust errors: `cargo run --release --example invoke_method`
-- `hello_builder` - build a Hello program with the fluent IR builder (`dalvikvm::ir::ProgramBuilder`), no dex file and no smali, and run it through `DexFile::from_program`: `cargo run --release --example hello_builder`
-- `hello_structs` - the same Hello from the IR structs directly (`Program`, `ClassDef`, `MethodDef`, hand-interned tables), for embedders who already hold tables in that shape: `cargo run --release --example hello_structs`
+- `smali_hello` - tiny first example, embed smali source with `smali!` and run its `main`, prints `hello`: `cargo run --example smali_hello`
+- `hello_builder` - build a Hello program with the fluent IR builder (`dalvikvm::ir::ProgramBuilder`), no dex file and no smali, run it through `DexFile::from_program`, prints `Hello, world!`: `cargo run --example hello_builder`
+- `hello_structs` - advanced, the same Hello from the IR structs directly (`Program`, `ClassDef`, `MethodDef`, hand-interned tables), for embedders who already hold tables in that shape, prints `hello`: `cargo run --example hello_structs`
+- `embed_dex` - advanced, build a tiny dex in Rust code and run it, no dex file involved: `cargo run --example embed_dex`
+- `invoke_method` - advanced, call methods on a code-built dex from Rust, read `int` and `String` results back, and see Java exceptions surface as Rust errors: `cargo run --example invoke_method`
+- `inspect_dex` - print a dex file's structure (classes, methods, strings), using the dex this repository ships: `cargo run --example inspect_dex -- tests/fixtures/ir/Hello.dex`
+- `run_dex` - run a dex file's `main` method with command-line arguments, using the same shipped dex, prints `hello`: `cargo run --example run_dex -- tests/fixtures/ir/Hello.dex Hello`
 
 ## Testing
 
