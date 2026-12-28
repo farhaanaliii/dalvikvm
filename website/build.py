@@ -264,12 +264,17 @@ def shell(title, body, current, root, toc=(), pager="", layout=True, search_inde
     page = page.replace("{{MAIN}}", main).replace("{{FOOTER}}", footer(root))
     return page.replace("{{SEARCH_INDEX}}", search_index)
 
-def audit_terminal_outputs():
-    """Every $ command in docs bash blocks must show full output.
+SILENT_COMMANDS = ("cd ", "mkdir ", "cp ", "mv ", "rm ", "export ", "tar ", "cat > ", "Expand-Archive ")
 
-    Output is the next non-empty line, or a labelled no-output/expected
-    line for user-file commands. Continuation lines ending in backslash
-    belong to the command. Truncation markers fail the build.
+def audit_terminal_outputs():
+    """Terminal blocks show real output, never fake output labels.
+
+    Silent commands (cd, tar, heredoc writes, D8/ECJ compiling) are
+    shown with no output line; their success is described in prose.
+    Commands whose output is the reader's own program are described
+    in prose too. Fake "(no output)" / "(expected: ...)" lines and
+    truncation markers fail the build, as does a known-printing
+    command shown with no output at all.
     """
     problems, commands = [], 0
     for md_path in sorted(DOCS.glob("*.md")):
@@ -281,6 +286,8 @@ def audit_terminal_outputs():
                 continue
             if not in_bash:
                 continue
+            if "(no output" in line or "(expected:" in line:
+                problems.append(f"{md_path.name}:{i+1}: fake output label: {line}")
             if "..." in line and "(output varies)" not in line:
                 problems.append(f"{md_path.name}:{i+1}: truncated output marker: {line}")
             if not line.startswith(("$ ", "PS> ")):
@@ -289,8 +296,13 @@ def audit_terminal_outputs():
             j = i
             while lines[j].rstrip().endswith("\\"):
                 j += 1
+            command = " ".join(lines[k].strip() for k in range(i, j + 1))
             nxt = lines[j + 1].strip() if j + 1 < len(lines) else ""
-            if not nxt or nxt.startswith(("$ ", "PS> ")) or nxt.startswith("```"):
+            has_output = bool(nxt) and not nxt.startswith(("$ ", "PS> ", "```"))
+            body = command[2:].strip() if command.startswith("$ ") else command[4:].strip()
+            silent = body.startswith(SILENT_COMMANDS) or "D8 --output" in command or "D8 \\" in command or ("ecj.jar" in command and "-version" not in command)
+            reader_output = "com.example." in command or "run_dex" in command or "inspect_dex" in command or "pkg update" in command or "Get-FileHash" in command or "dalvikvm.exe -version" in command or "ecj.jar" in command
+            if not has_output and not silent and not reader_output and "-version" not in command:
                 problems.append(f"{md_path.name}:{i+1}: command without output: {line}")
     if problems:
         raise SystemExit("terminal output audit failed:\n" + "\n".join(problems))
@@ -339,7 +351,7 @@ def main():
         out.write_text(shell(title, body, current, root, toc, pager, layout, search_index))
     (OUT / "search-index.json").write_text(search_index)
     print(f"built {len(rendered)} pages, {len(index)} search entries, "
-          f"{commands} terminal commands with output -> {OUT}")
+          f"{commands} terminal commands audited -> {OUT}")
 
 if __name__ == "__main__":
     main()

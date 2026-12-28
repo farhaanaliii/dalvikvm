@@ -54,12 +54,10 @@ Calls guest methods from host Rust and shows a guest exception surfacing as a Ru
 
 ```bash
 $ cargo run --release -q --example run_dex -- classes.dex com.example.Main
-(expected: your program's output)
 $ cargo run --release -q --example inspect_dex -- classes.dex
-(expected: dex version, file size, strings/types/protos/fields/methods/classes counts, then defined classes; every number is your file's)
 ```
 
-`run_dex` executes the dex file you pass it; the command above needs your own `classes.dex` and class name. `inspect_dex` prints the header, table counts and defined classes without running anything. [run_dex source](https://github.com/farhaanaliii/dalvikvm/blob/main/examples/run_dex.rs), [inspect_dex source](https://github.com/farhaanaliii/dalvikvm/blob/main/examples/inspect_dex.rs)
+`run_dex` executes the dex file you pass it and prints whatever that program prints; the command above needs your own `classes.dex` and class name. `inspect_dex` prints the dex version, file size, string/type/proto/field/method/class counts and defined classes without running anything; every number is your file's. [run_dex source](https://github.com/farhaanaliii/dalvikvm/blob/main/examples/run_dex.rs), [inspect_dex source](https://github.com/farhaanaliii/dalvikvm/blob/main/examples/inspect_dex.rs)
 
 ## Which example should you read first
 
@@ -95,15 +93,13 @@ add(19, 23) = 42
 greet() = "Hello from a hand-built dex!"
 boom() surfaced in Rust as Err: java.lang.RuntimeException: boom from a hand-built dex
 $ cargo run --release -q --example run_dex -- classes.dex com.example.Main
-(expected: your program's output)
 $ cargo run --release -q --example inspect_dex -- classes.dex
-(expected: dex version, table counts, defined classes)
 ```
 
 Use `--release`. Interpreter examples in a debug build still work, they just run at debug speed, which tells you nothing about the real thing.
 
 ## Output discipline
 
-Each block above shows the command and the output it produces. Where the output depends on a file you supply, the line is labelled expected and describes the shape, not a fabricated result. The `-q` flag keeps Cargo quiet so the output shown is the whole output, not a trimmed version of it.
+Each block above shows the command and the output it produces. Where the output depends on a file you supply, the text around the block describes it instead of fabricating a result. The `-q` flag keeps Cargo quiet so the output shown is the whole output, not a trimmed version of it.
 
 That is every standalone example except `run_dex` and `inspect_dex`, which need your dex file. Running them all is a smoke test, not a test suite; use `cargo test --profile fast-release --tests` for that.

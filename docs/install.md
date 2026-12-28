@@ -10,19 +10,17 @@ Prebuilt beta.3 binaries are `dalvikvm-v0.1.0-beta.3-linux-x64.tar.gz`, `dalvikv
 $ sha256sum -c dalvikvm-v0.1.0-beta.3-linux-x64.tar.gz.sha256
 dalvikvm-v0.1.0-beta.3-linux-x64.tar.gz: OK
 $ tar -xzf dalvikvm-v0.1.0-beta.3-linux-x64.tar.gz
-(no output)
 ```
 
 On Windows PowerShell, compare the hash with the `.sha256` file, expand the zip, and run the `.exe`:
 
 ```powershell
 PS> (Get-FileHash .\dalvikvm-v0.1.0-beta.3-windows-x64.zip).Hash
-(expected: the hash printed in the matching .sha256 file)
 PS> Expand-Archive .\dalvikvm-v0.1.0-beta.3-windows-x64.zip
-(no output)
 PS> .\dalvikvm.exe -version
-(expected: the version banner, with a Windows target triple)
 ```
+
+The printed hash must match the `.sha256` file. The version banner is the same shape as the Linux one below, with a Windows target triple.
 
 ```bash
 $ ./dalvikvm -version
@@ -43,7 +41,6 @@ You need Git and a Rust toolchain, 1.89 or newer. No JDK or Android SDK is neede
 $ git clone https://github.com/farhaanaliii/dalvikvm
 Cloning into 'dalvikvm'... (output varies)
 $ cd dalvikvm
-(no output)
 $ cargo build --release
    Compiling dalvikvm v0.1.0-beta.3
     Finished `release` profile [optimized] target(s)
@@ -72,15 +69,15 @@ No prebuilt Termux package is published. Build from source in Termux:
 
 ```bash
 $ pkg update && pkg install -y git rust
-(expected: package manager output; exact lines vary)
 $ git clone https://github.com/farhaanaliii/dalvikvm
 Cloning into 'dalvikvm'... (output varies)
 $ cd dalvikvm && cargo build --release
    Compiling dalvikvm v0.1.0-beta.3
     Finished `release` profile [optimized] target(s)
 $ ./target/release/dalvikvm -version
-(expected: the version banner, with an Android/Termux target triple)
 ```
+
+Package manager lines vary by mirror and what is already installed. The version banner shows an Android target triple.
 
 ## Check the install
 
@@ -98,7 +95,6 @@ $ cat > Hello.smali <<'EOF'
     return-void
 .end method
 EOF
-(no output)
 ```
 
 

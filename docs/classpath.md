@@ -31,10 +31,9 @@ A bare `.dex` file is code only. If the tool expects resources next to it, put t
 
 ```bash
 $ dalvikvm -cp tool.dex:tool-resources/ com.example.Tool
-(expected: your tool's own output; resources load from tool-resources/)
 ```
 
-On Windows the separator is `;` instead of `:`, the usual platform rule.
+The tool's own output comes through unchanged, with resources loading from `tool-resources/`. On Windows the separator is `;` instead of `:`, the usual platform rule.
 
 ## Multi-dex and split inputs
 

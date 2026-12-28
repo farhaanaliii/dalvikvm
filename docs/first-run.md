@@ -4,7 +4,7 @@ You need one dex file and the name of a class with a `main(String[])` method. De
 
 ```bash
 $ dalvikvm -cp classes.dex com.example.Main
-hello from dex  (expected: whatever your main prints)
+hello from dex
 ```
 
 The `-cp` argument is the classpath: where code and resources load from. Everything after the class name is passed to your program as arguments, exactly like a normal command line tool.
@@ -37,10 +37,10 @@ Dex-packaged developer tools run the same way, when you supply the tool dex/jar 
 
 ```bash
 $ dalvikvm -cp d8.dex com.android.tools.r8.D8 --output ./build/ build/classes/
-(no output on success; writes build/classes.dex, exit 0)
 $ dalvikvm -cp ecj.jar org.eclipse.jdt.internal.compiler.batch.Main -version
-ECJ version output (exact text depends on your ECJ build)
 ```
+
+D8 prints nothing on success; it writes `build/classes.dex` and exits 0. ECJ prints its own version line, exact text depends on your ECJ build.
 
 ## When something is missing
 
@@ -52,7 +52,6 @@ Everything after the class name belongs to your program:
 
 ```bash
 $ dalvikvm -cp tool.dex com.example.Tool --input in.txt --verbose
-(expected: your tool's own output; exit code is the guest's System.exit code)
 ```
 
 The guest sees `--input`, `in.txt` and `--verbose` in its `String[]` args. If the guest calls `System.exit(n)`, dalvikvm exits with that code, so shell scripts and CI steps can branch on it exactly like they would with any other command line tool. An uncaught guest exception prints the guest stack trace and exits non-zero. Argument and load errors also exit non-zero with usage or a named error; `-help`, `-version` and a guest `System.exit(0)` exit 0.
@@ -66,15 +65,12 @@ Guest code reads and writes real files through the normal Java file APIs, relati
 ```bash
 $ dalvikvm -cp ecj.jar org.eclipse.jdt.internal.compiler.batch.Main \
     -d build/classes src/com/example/Main.java
-(no output on success; writes build/classes/com/example/Main.class, exit 0)
 $ dalvikvm -cp d8.dex com.android.tools.r8.D8 \
     --output build/ build/classes/com/example/Main.class
-(no output on success; writes build/classes.dex, exit 0)
 $ dalvikvm -cp build/classes.dex com.example.Main
-(expected: your program's output)
 ```
 
-Three steps, no JDK, no Android SDK. Each tool runs as a plain dex program on the same interpreter, and the output of one is the input of the next. This pipeline is part of the frozen gate the project runs before releases: the ECJ and D8 outputs must stay byte-identical to the recorded reference outputs.
+ECJ writes `build/classes/com/example/Main.class` and D8 writes `build/classes.dex`; both print nothing on success and exit 0, and the last command prints whatever your program prints. Three steps, no JDK, no Android SDK. Each tool runs as a plain dex program on the same interpreter, and the output of one is the input of the next. This pipeline is part of the frozen gate the project runs before releases: the ECJ and D8 outputs must stay byte-identical to the recorded reference outputs.
 
 ## Common first-run errors
 
@@ -89,7 +85,7 @@ None of these are silent. Every failure names what was missing, which is deliber
 
 ## Reading the output
 
-Everything the guest prints goes to your stdout and stderr unchanged. dalvikvm adds no banner, no prompt and no wrapper text around a normal run, which is why the examples show the guest line directly under the command. Tools that succeed silently, like D8 and ECJ compiling, really do print nothing; success is the output file plus exit code 0. Where a command depends on your files, the block labels the line as expected instead of inventing a result.
+Everything the guest prints goes to your stdout and stderr unchanged. dalvikvm adds no banner, no prompt and no wrapper text around a normal run, which is why the examples show the guest line directly under the command. Tools that succeed silently, like D8 and ECJ compiling, really do print nothing; success is the output file plus exit code 0. Silent commands are shown without a fake output line, and commands whose output is your program's own are described in the text around the block instead of inventing a result.
 
 ## Help
 

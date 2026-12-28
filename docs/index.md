@@ -14,12 +14,11 @@ Beta 0.1.0-beta.3 · Linux x86_64 and arm64, Windows x86_64 · DEX 035, 037, 038
 $ git clone https://github.com/farhaanaliii/dalvikvm
 Cloning into 'dalvikvm'... (output varies)
 $ cd dalvikvm
-(no output)
 $ cargo build --release
    Compiling dalvikvm v0.1.0-beta.3
     Finished `release` profile [optimized] target(s)
 $ ./target/release/dalvikvm -cp classes.dex com.example.Main
-hello from dex  (expected: your program's output)
+hello from dex
 ```
 
 Prebuilt beta binaries for Windows and Linux are on the
@@ -38,10 +37,10 @@ $ dalvikvm -cp Hello.smali Hello
 hello from smali
 
 $ dalvikvm -cp d8.dex com.android.tools.r8.D8 --output ./build/ build/classes/
-(no output on success; writes build/classes.dex, exit 0)
 $ dalvikvm -cp ecj.jar org.eclipse.jdt.internal.compiler.batch.Main -version
-ECJ version output (exact text depends on your ECJ build)
 ```
+
+D8 prints nothing on success; it writes `build/classes.dex` and exits 0. ECJ prints its own version line.
 
 On dev, dex, smali, and dex or smali entries inside a jar or apk load the same way. In beta.3, a jar or apk loads only its `classes.dex`. A normal jar of JVM class files still needs a JVM. `Hello.smali`, `d8.dex` and `ecj.jar` above are files you supply; they are not bundled with dalvikvm. The rules are in
 [Classpath](classpath.md).
