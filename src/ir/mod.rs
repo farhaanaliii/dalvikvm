@@ -354,30 +354,56 @@ pub enum AuxKind {
 /// documented on Insn, the only operand-shape definition.
 /// Frontends emit from this table, validation enforces it,
 /// predecode reads it. No other place may restate operand shapes.
-const OP_SPEC: [(Operand, AuxKind, u32); 35] = {
+const OP_SPEC: [(Op, Operand, AuxKind, u32); 35] = {
     use AuxKind as A;
     use Operand as O;
     [
-        (O::None, A::None, 0), (O::Reg, A::Move, 0), (O::None, A::Move, 0), (O::None, A::Move, 0),
-        (O::None, A::Return, 0), (O::Lit32, A::Const, 0), (O::StringRef, A::None, 0), (O::TypeRef, A::None, 0),
-        (O::Reg, A::SubOp, 2), (O::TypeRef, A::CheckCast, 0), (O::TypeRef, A::SecondReg, 0), (O::Reg, A::None, 0),
-        (O::TypeRef, A::None, 0), (O::TypeRef, A::SecondReg, 0), (O::TypeRef, A::RegisterList, 0), (O::PayloadRef, A::None, 0),
-        (O::Reg, A::None, 0), (O::BranchTarget, A::None, 0), (O::PayloadRef, A::None, 0), (O::Reg, A::SubOpReg, 5),
-        (O::BranchTarget, A::SubOpReg, 12), (O::Reg, A::SubOpReg, 7), (O::Reg, A::SubOpReg, 7), (O::FieldRef, A::SubOpReg, 7),
-        (O::FieldRef, A::SubOpReg, 7), (O::FieldRef, A::SubOp, 7), (O::FieldRef, A::SubOp, 7), (O::MethodRef, A::Invoke, 0),
-        (O::Reg, A::SubOp, 21), (O::Reg, A::SubOpReg, 32), (O::Lit32, A::SubOpReg, 19), (O::MethodRef, A::InvokePolymorphic, 0),
-        (O::CallSiteRef, A::RegisterList, 0), (O::MethodHandleRef, A::None, 0), (O::ProtoRef, A::None, 0),
+        (Op::Nop, O::None, A::None, 0), (Op::Move, O::Reg, A::Move, 0),
+        (Op::MoveResult, O::None, A::Move, 0), (Op::MoveException, O::None, A::Move, 0),
+        (Op::Return, O::None, A::Return, 0), (Op::Const, O::Lit32, A::Const, 0),
+        (Op::ConstString, O::StringRef, A::None, 0), (Op::ConstClass, O::TypeRef, A::None, 0),
+        (Op::Monitor, O::Reg, A::SubOp, 2), (Op::CheckCast, O::TypeRef, A::CheckCast, 0),
+        (Op::InstanceOf, O::TypeRef, A::SecondReg, 0), (Op::ArrayLength, O::Reg, A::None, 0),
+        (Op::NewInstance, O::TypeRef, A::None, 0), (Op::NewArray, O::TypeRef, A::SecondReg, 0),
+        (Op::FilledNewArray, O::TypeRef, A::RegisterList, 0), (Op::FillArrayData, O::PayloadRef, A::None, 0),
+        (Op::Throw, O::Reg, A::None, 0), (Op::Goto, O::BranchTarget, A::None, 0),
+        (Op::Switch, O::PayloadRef, A::None, 0), (Op::Compare, O::Reg, A::SubOpReg, 5),
+        (Op::Branch, O::BranchTarget, A::SubOpReg, 12), (Op::ArrayGet, O::Reg, A::SubOpReg, 7),
+        (Op::ArrayPut, O::Reg, A::SubOpReg, 7), (Op::InstanceGet, O::FieldRef, A::SubOpReg, 7),
+        (Op::InstancePut, O::FieldRef, A::SubOpReg, 7), (Op::StaticGet, O::FieldRef, A::SubOp, 7),
+        (Op::StaticPut, O::FieldRef, A::SubOp, 7), (Op::Invoke, O::MethodRef, A::Invoke, 0),
+        (Op::Unary, O::Reg, A::SubOp, 21), (Op::Binary, O::Reg, A::SubOpReg, 32),
+        (Op::BinaryLit, O::Lit32, A::SubOpReg, 19),
+        (Op::InvokePolymorphic, O::MethodRef, A::InvokePolymorphic, 0),
+        (Op::InvokeCustom, O::CallSiteRef, A::RegisterList, 0),
+        (Op::ConstMethodHandle, O::MethodHandleRef, A::None, 0),
+        (Op::ConstMethodType, O::ProtoRef, A::None, 0),
     ]
 };
 
+impl Op {
+    /// Frozen IR opcode number of this operation, its index in
+    /// the central operand table.
+    pub fn opcode(self) -> u16 {
+        self as u16
+    }
+
+    /// Operation for a frozen IR opcode number, read from the
+    /// same central table typed helpers and validation use.
+    /// Numbers past the table are unknown, never a fallback op.
+    pub fn from_opcode(opcode: u16) -> Option<Self> {
+        OP_SPEC.get(opcode as usize).map(|(op, _, _, _)| *op)
+    }
+}
+
 #[inline]
 pub fn operand_spec(op: Op) -> (Operand, AuxKind) {
-    let (operand, aux, _) = OP_SPEC[op as usize];
+    let (_, operand, aux, _) = OP_SPEC[op as usize];
     (operand, aux)
 }
 
 pub fn subop_limit(op: Op) -> Option<u32> {
-    match OP_SPEC[op as usize].2 { 0 => None, limit => Some(limit) }
+    match OP_SPEC[op as usize].3 { 0 => None, limit => Some(limit) }
 }
 
 /// One compact instruction. Field homes, frozen: `dst` is the
