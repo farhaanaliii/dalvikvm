@@ -96,7 +96,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
 
         ("java/security/KeyPairGenerator", "initialize") => {
             if !ctx.sig.unwrap_or("").starts_with("(I") {
-                return Some(Err("java.security.InvalidAlgorithmParameterException: unsupported parameters".to_string()));
+                return Some(Err(format!("java.security.InvalidAlgorithmParameterException: unsupported KeyPairGenerator.initialize parameters {}", ctx.sig.unwrap_or("<unknown signature>"))));
             }
             let keysize = ctx.arg_i32(1);
             if !(512..=16384).contains(&keysize) {

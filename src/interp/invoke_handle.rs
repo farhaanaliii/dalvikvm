@@ -321,8 +321,11 @@ fn materialize(vm: &mut Vm, dex: &DexFile, value: &crate::ir::AnnotationValue) -
         }
         V::MethodHandle(id) => (handle_object_for(vm, dex, *id)?, 0),
         V::MethodType(id) => (type_object_for(vm, dex, *id)?, 0),
-        V::Array(_) | V::Annotation(_) => {
-            return Err("java.lang.BootstrapMethodError: call site array or annotation argument is not implemented".to_string());
+        V::Array(_) => {
+            return Err("java.lang.BootstrapMethodError: call site array argument is not implemented".to_string());
+        }
+        V::Annotation(_) => {
+            return Err("java.lang.BootstrapMethodError: call site annotation argument is not implemented".to_string());
         }
     })
 }

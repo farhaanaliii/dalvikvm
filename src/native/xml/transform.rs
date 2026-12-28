@@ -810,7 +810,7 @@ pub(crate) fn invoke(ctx: &mut NativeCall) -> NativeResult {
     match (class.as_str(), method.as_str()) {
         ("javax/xml/transform/TransformerFactory", "newInstance") => {
             if !args.is_empty() {
-                return Some(Err(transformer_configuration_exception(vm, "provider class loading is not supported")));
+                return Some(Err(transformer_configuration_exception(vm, &format!("provider class loading is not supported for javax.xml.transform.TransformerFactory.newInstance({})", arg_string(vm, &args, 0).unwrap_or_default()))));
             }
 
             ret_id(alloc(vm, "javax/xml/transform/TransformerFactory"))
@@ -819,11 +819,11 @@ pub(crate) fn invoke(ctx: &mut NativeCall) -> NativeResult {
             if args.len() <= 1 {
                 ret_id(alloc(vm, "javax/xml/transform/Transformer"))
             } else {
-                Some(Err(transformer_configuration_exception(vm, "XSLT stylesheet compilation is not supported")))
+                Some(Err(transformer_configuration_exception(vm, &format!("XSLT stylesheet compilation is not supported for javax.xml.transform.TransformerFactory.{}({})", method, class_of(vm, arg(&args, 1)).replace('/', ".")))))
             }
         }
         ("javax/xml/transform/TransformerFactory", "newTemplates") => {
-            Some(Err(transformer_configuration_exception(vm, "XSLT stylesheet compilation is not supported")))
+            Some(Err(transformer_configuration_exception(vm, &format!("XSLT stylesheet compilation is not supported for javax.xml.transform.TransformerFactory.{}({})", method, class_of(vm, arg(&args, 1)).replace('/', ".")))))
         }
         ("javax/xml/transform/TransformerFactory", "getFeature") => {
             let name = arg_string(vm, &args, 1).unwrap_or_default();

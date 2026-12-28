@@ -469,7 +469,7 @@ pub(crate) fn read_stream_byte(vm: &mut Vm, id: u32) -> Result<Option<i32>, Stri
         cur = next;
     }
 
-    Err("java.io.IOException: unsupported stream type (wrapper cycle)".to_string())
+    Err(format!("java.io.IOException: unsupported stream type {} (wrapper cycle)", clean_class_name(vm, id).replace('/', ".")))
 }
 
 fn available_stream(vm: &Vm, id: u32) -> Result<u64, String> {
@@ -795,7 +795,7 @@ fn write_stream_source(vm: &mut Vm, id: u32, source: WriteSource) -> Result<(), 
         }
     }
 
-    Err("java.io.IOException: unsupported stream type (wrapper cycle)".to_string())
+    Err(format!("java.io.IOException: unsupported stream type {} (wrapper cycle)", clean_class_name(vm, id).replace('/', ".")))
 }
 
 fn flush_stream(vm: &mut Vm, id: u32) -> Result<(), String> {
@@ -844,7 +844,7 @@ fn flush_stream(vm: &mut Vm, id: u32) -> Result<(), String> {
         cur = next;
     }
 
-    Err("java.io.IOException: unsupported stream type (wrapper cycle)".to_string())
+    Err(format!("java.io.IOException: unsupported stream type {} (wrapper cycle)", clean_class_name(vm, id).replace('/', ".")))
 }
 
 fn encode_text(text: &str, charset: &str) -> Vec<u8> {
@@ -1084,7 +1084,7 @@ fn deliver_text(vm: &mut Vm, id: u32, text: &str) -> Result<(), String> {
         }
     }
 
-    Err("java.io.IOException: unsupported stream type (wrapper cycle)".to_string())
+    Err(format!("java.io.IOException: unsupported stream type {} (wrapper cycle)", clean_class_name(vm, id).replace('/', ".")))
 }
 
 pub(crate) fn parse_byte_arg(ctx: &NativeCall) -> Result<Vec<u8>, String> {
@@ -1116,7 +1116,7 @@ pub(crate) fn parse_byte_arg(ctx: &NativeCall) -> Result<Vec<u8>, String> {
         return Ok(vec![arr_id as u8]);
     }
 
-    Err("java.lang.UnsupportedOperationException".to_string())
+    Err(format!("java.lang.UnsupportedOperationException: unsupported byte argument shape for {}.{}{}", ctx.class_name().replace('/', "."), ctx.method, ctx.sig.unwrap_or(ctx.shorty)))
 }
 
 enum ByteArg {
@@ -1150,7 +1150,7 @@ fn parse_byte_arg_source(ctx: &NativeCall) -> Result<ByteArg, String> {
         return Ok(ByteArg::One(arr_id as u8));
     }
 
-    Err("java.lang.UnsupportedOperationException".to_string())
+    Err(format!("java.lang.UnsupportedOperationException: unsupported byte argument shape for {}.{}{}", ctx.class_name().replace('/', "."), ctx.method, ctx.sig.unwrap_or(ctx.shorty)))
 }
 
 fn write_stream_byte_arg(vm: &mut Vm, id: u32, arg: ByteArg) -> Result<(), String> {
@@ -1439,7 +1439,7 @@ fn resolve_buf_stream(vm: &Vm, id: u32) -> Result<Option<(u32, u32, usize, usize
         cur = next;
     }
 
-    Err("java.io.IOException: unsupported stream type (wrapper cycle)".to_string())
+    Err(format!("java.io.IOException: unsupported stream type {} (wrapper cycle)", clean_class_name(vm, id).replace('/', ".")))
 }
 
 fn drain_buf_stream(vm: &mut Vm, id: u32, max: usize) -> Result<Option<Vec<i8>>, String> {
@@ -1948,7 +1948,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
 
         (c, "reset") if c.ends_with("InputStream") => {
             if c == "java/io/PushbackInputStream" || c == "java/io/SequenceInputStream" {
-                return Some(Err("java.io.IOException: mark/reset not supported".to_string()));
+                return Some(Err(format!("java.io.IOException: mark/reset not supported for {}", c.replace('/', "."))));
             }
 
             let this_id = ctx.this();
@@ -1956,7 +1956,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             let is_buf = matches!(ctx.vm.heap.get(stream_id), Some(DalvikObject::Instance { fields, .. }) if fields.contains_key(crate::vm::FIELD_BUF));
 
             if !is_buf {
-                return Some(Err("java.io.IOException: mark/reset not supported".to_string()));
+                return Some(Err(format!("java.io.IOException: mark/reset not supported for {}", c.replace('/', "."))));
             }
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(stream_id) {

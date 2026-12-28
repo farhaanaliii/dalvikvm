@@ -959,21 +959,21 @@ pub(crate) fn invoke(ctx: &mut NativeCall) -> NativeResult {
     match (class.as_str(), method.as_str()) {
         ("javax/xml/parsers/DocumentBuilderFactory", "newInstance") => {
             if args.len() > 1 {
-                return Some(Err(parser_configuration_exception(vm, "provider class loading is not supported")));
+                return Some(Err(parser_configuration_exception(vm, &format!("provider class loading is not supported for {}.newInstance({})", class.replace('/', "."), arg_string(vm, &args, 0).unwrap_or_default()))));
             }
 
             ret_id(new_factory(vm, "javax/xml/parsers/DocumentBuilderFactory"))
         }
         ("javax/xml/parsers/SAXParserFactory", "newInstance") => {
             if args.len() > 1 {
-                return Some(Err(parser_configuration_exception(vm, "provider class loading is not supported")));
+                return Some(Err(parser_configuration_exception(vm, &format!("provider class loading is not supported for {}.newInstance({})", class.replace('/', "."), arg_string(vm, &args, 0).unwrap_or_default()))));
             }
 
             ret_id(new_factory(vm, "javax/xml/parsers/SAXParserFactory"))
         }
         ("org/xml/sax/helpers/XMLReaderFactory", "createXMLReader") => {
             if !args.is_empty() {
-                return Some(Err(sax_exception(vm, "provider class loading is not supported")));
+                return Some(Err(sax_exception(vm, &format!("provider class loading is not supported for org.xml.sax.helpers.XMLReaderFactory.createXMLReader({})", arg_string(vm, &args, 0).unwrap_or_default()))));
             }
 
             ret_id(alloc(vm, "org/xml/sax/XMLReader"))
@@ -1036,7 +1036,7 @@ pub(crate) fn invoke(ctx: &mut NativeCall) -> NativeResult {
         (_, "isXIncludeAware") => ret_bool(field_u32(vm, this, F_XINCLUDE) != 0),
         (_, "setSchema") if class.contains("Factory") => {
             if arg(&args, 1) != 0 {
-                Some(Err("java.lang.UnsupportedOperationException: schema validation is not supported".to_string()))
+                Some(Err(format!("java.lang.UnsupportedOperationException: schema validation is not supported for {}.setSchema({})", class.replace('/', "."), class_of(vm, arg(&args, 1)).replace('/', "."))))
             } else {
                 Some(Ok(None))
             }

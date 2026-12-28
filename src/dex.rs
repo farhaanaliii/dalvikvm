@@ -771,7 +771,7 @@ impl DexFile {
             && magic != b"dex\n038\0"
             && magic != b"dex\n039\0"
         {
-            return Err("Invalid or unsupported DEX magic".to_string());
+            return Err(format!("Invalid or unsupported DEX magic {:?}: supported versions are 035, 037, 038, 039", String::from_utf8_lossy(magic)));
         }
 
         let calculated_checksum = adler32(&bytes[12..]);
