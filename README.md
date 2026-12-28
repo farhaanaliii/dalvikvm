@@ -310,22 +310,7 @@ Programs sometimes check who they are running on. `java.vm.name` is `Dalvik` and
 
 ## Use as a Library
 
-The same engine is exposed as a Rust library crate: DEX parsing (`dalvikvm::dex`), the virtual machine (`dalvikvm::vm`), and the interpreter (`dalvikvm::interp`). A program can parse dex bytes, load them into a `Vm`, and execute methods directly - the dex never has to exist as a file:
-
-```rust
-let bytes = dexbuild::build_example_dex();
-let dex = common::parse_dex("embed_dex", &bytes, "the hand-built dex did not parse");
-
-let mut vm = common::vm_with_dex(&dex);
-
-let (proto, code) =
-    common::find_direct_method_or_exit("embed_dex", &dex, dexbuild::CLASS_DESC, "main");
-let args_array_id = common::alloc_string_array(&mut vm, Vec::new());
-common::initialize_class_or_exit("embed_dex", &mut vm, dexbuild::CLASS_DESC);
-execute_method(&mut vm, &dex, dexbuild::CLASS_DESC, "main", &proto, &code, &[args_array_id])?;
-```
-
-(`common` and `dexbuild` above are the example helpers in `examples/shared/`; `execute_method` is `dalvikvm::interp::execute_method`.)
+The same engine is exposed as a Rust library crate: DEX parsing (`dalvikvm::dex`), the virtual machine (`dalvikvm::vm`), and the interpreter (`dalvikvm::interp`). A program can parse dex bytes, load them into a `Vm`, and execute methods directly - the dex never has to exist as a file. The `embed_dex` and `invoke_method` examples below show that end to end.
 
 Smali source can be embedded the same way. `dalvikvm::smali!` takes a string literal and expands only to `dalvikvm::parse_smali`, so it uses the same smali frontend, canonical IR, Program validation, and `smali line N:` errors, with no second parser and no writer:
 
@@ -333,12 +318,7 @@ Smali source can be embedded the same way. `dalvikvm::smali!` takes a string lit
 let dex = dalvikvm::smali!(".class public LHello;\n.super Ljava/lang/Object;\n")?;
 ```
 
-Programs can also be built without any frontend.
-`dalvikvm::ir::ProgramBuilder` builds the same canonical
-`Program` the dex and smali frontends emit, from `ClassDef`
-and `MethodDef` structs, and `DexFile::from_program` turns it
-into a runnable dex image in memory. There is still no dex
-writer: nothing here emits a `.dex` file.
+Programs can also be built without any frontend. `dalvikvm::ir::ProgramBuilder` builds the same canonical `Program` the dex and smali frontends emit, and the `Program`, `ClassDef`, and `MethodDef` structs can be filled in directly when tables already exist in that shape. `DexFile::from_program` turns either into a runnable dex image in memory. There is still no dex writer: nothing here emits a `.dex` file.
 
 The `examples/` directory shows the API end to end:
 
@@ -348,6 +328,7 @@ The `examples/` directory shows the API end to end:
 - `smali_hello` - embed smali source with `smali!` and run its `main` method: `cargo run --release --example smali_hello`
 - `invoke_method` - call methods on a code-built dex from Rust, read `int` and `String` results back, and see Java exceptions surface as Rust errors: `cargo run --release --example invoke_method`
 - `hello_builder` - build a Hello program with the fluent IR builder (`dalvikvm::ir::ProgramBuilder`), no dex file and no smali, and run it through `DexFile::from_program`: `cargo run --release --example hello_builder`
+- `hello_structs` - the same Hello from the IR structs directly (`Program`, `ClassDef`, `MethodDef`, hand-interned tables), for embedders who already hold tables in that shape: `cargo run --release --example hello_structs`
 
 ## Testing
 

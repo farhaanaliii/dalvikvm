@@ -12,6 +12,10 @@ Parameter annotations are in the IR from both frontends and
 do not reach reflection yet. See README Architecture and
 Use as a Library, the central statements.
 
+- Examples: `hello_builder`, `hello_structs`, `smali_hello`,
+  and `invoke_method` show the builder, direct structs,
+  macro, and method-call front doors, each runnable as
+  listed in README Use as a Library.
 - Library: `dalvikvm::smali!` embeds a smali string literal
   through the existing `parse_smali` path, with the same
   validation and line errors. See README Use as a Library.
