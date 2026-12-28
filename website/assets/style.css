@@ -32,10 +32,14 @@ padding:1px 5px;border-radius:4px}
 .codehead{display:flex;justify-content:space-between;align-items:center;
 padding:6px 12px;border-bottom:1px solid var(--darkline);color:#8b98a5;
 font:12px ui-monospace,SFMono-Regular,Consolas,monospace}
-.codeblock pre{margin:0;padding:16px 18px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
-.codeblock code{background:none;padding:0;color:#e6edf3;
-font:13.5px/1.65 ui-monospace,SFMono-Regular,Consolas,monospace}
-.copy{position:absolute;top:8px;right:8px;z-index:2;font:12px inherit;padding:3px 9px;background:transparent;
+.codeblock pre{margin:0;padding:12px 0;overflow:auto;white-space:pre;overflow-wrap:normal;word-break:normal}
+.codeblock code{display:block;width:max-content;min-width:100%;background:none;padding:0;color:#e6edf3;
+font:13.5px/1.65 ui-monospace,SFMono-Regular,Consolas,monospace;counter-reset:cline}
+.cline{display:block;padding-right:18px;white-space:pre;counter-increment:cline}
+.cline::before{content:counter(cline);display:inline-block;position:sticky;left:0;
+width:3.2em;margin-right:14px;padding-right:10px;text-align:right;color:#5f6b7a;
+background:var(--dark);user-select:none;-webkit-user-select:none}
+.copy{font:12px inherit;padding:3px 9px;background:transparent;
 border:1px solid var(--darkline);border-radius:5px;cursor:pointer;color:#aebac6}
 .copy:hover{color:#fff}
 .tok-kw{color:#ff7b72}.tok-str{color:#a5d6ff}.tok-com{color:#8b949e;font-style:italic}
@@ -114,3 +118,10 @@ html{scroll-behavior:smooth}h1,h2,h3{scroll-margin-top:84px}
 .pager a.next{text-align:right}
 .ver:hover{text-decoration:none;border-color:var(--accent)}
 @media(max-width:900px){.side,.toc{position:static;max-height:none}.results{right:0}}
+.opcode-filter{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:0 0 14px}
+.opcode-filter input{flex:1;min-width:220px;padding:8px 10px;border:1px solid var(--line);border-radius:6px;font:14px inherit}
+.opcode-filter select{padding:8px;border:1px solid var(--line);border-radius:6px;font:14px inherit;background:#fff}
+.opcode-count{color:var(--muted);font-size:13.5px}
+.opcode-wrap table{min-width:1040px}
+.opcode-wrap td code{white-space:nowrap}
+.opcode-wrap th,.opcode-wrap td{padding-right:12px}

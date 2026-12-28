@@ -102,6 +102,31 @@ def highlight(code, lang):
     out.append(html.escape(code[pos:]))
     return "".join(out)
 
+def numbered_lines(rendered):
+    """Wrap each highlighted line so CSS can number it.
+
+    Highlight spans can cross lines (raw strings, block comments),
+    so open spans are closed at each newline and reopened on the
+    next line instead of splitting tags blindly.
+    """
+    lines, stack, cur = [], [], ""
+    for part in re.split(r"(<[^>]+>)", rendered):
+        if part.startswith("<"):
+            if part.startswith("</"):
+                if stack: stack.pop()
+            elif not part.endswith("/>"):
+                stack.append(part)
+            cur += part
+            continue
+        chunks = part.split("\n")
+        for n, chunk in enumerate(chunks):
+            if n:
+                lines.append(cur + "</span>" * len(stack))
+                cur = "".join(stack)
+            cur += chunk
+    lines.append(cur)
+    return "".join(f'<span class="cline">{line}</span>' for line in lines)
+
 def code_block(lang, code):
     term = " terminal" if lang in ("bash", "sh", "console", "terminal", "powershell") else ""
     if term:
@@ -117,10 +142,15 @@ def code_block(lang, code):
     else:
         copy_text = code
     label = "Copy"
-    return (f'<div class="codeblock{term}"><button class="copy" type="button" '
+    count = len(code.splitlines()) or 1
+    lines_label = f"{count} line" if count == 1 else f"{count} lines"
+    return (f'<div class="codeblock{term}"><div class="codehead">'
+            f'<span class="linecount">{lines_label}</span>'
+            f'<button class="copy" type="button" '
             f'aria-label="{label}" data-label="{label}" '
-            f'data-copy="{html.escape(copy_text, quote=True)}">{label}</button>'
-            f'<pre tabindex="0"><code class="language-{html.escape(lang)}">{highlight(code, lang)}</code></pre></div>')
+            f'data-copy="{html.escape(copy_text, quote=True)}">{label}</button></div>'
+            f'<pre tabindex="0"><code class="language-{html.escape(lang)}">'
+            f'{numbered_lines(highlight(code, lang))}</code></pre></div>')
 
 def diagram():
     boxes = [
@@ -269,6 +299,8 @@ def shell(title, body, current, root, toc=(), pager="", layout=True, search_inde
     return page.replace("{{SEARCH_INDEX}}", search_index)
 
 def clean_text(md):
+    md = re.sub(r"<!--.*?-->", " ", md, flags=re.S)
+    md = re.sub(r"(?m)^\|.*$", " ", md)
     md = re.sub(r"```.*?```", " ", md, flags=re.S)
     md = md.replace("{{DIAGRAM}}", " ")
     md = re.sub(r"!\[([^\]]*)\]\([^)]*\)", r"\1", md)
