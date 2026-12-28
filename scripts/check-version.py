@@ -4,8 +4,10 @@
 Places checked: Cargo.lock dalvikvm entry, README.md badge,
 version-output example and archive names, docs/*.md, website/
 (generator, template, assets, README), CHANGELOG.md latest release
-heading. Historical release notes and old changelog headings are
-excluded. Run in CI and before tagging. `--list` prints every repeat.
+heading, prerelease shorthand such as beta.3, and pinned git revs
+(all pins must agree; the short form of the pin is listed too).
+Historical release notes and old changelog headings are excluded.
+Run in CI and before tagging. `--list` prints every repeat.
 """
 
 import re
@@ -51,14 +53,37 @@ def main() -> None:
                if path.is_file() and "dist" not in path.parts]
     pattern = re.compile(r"\d+\.\d+\.\d+(?:--[0-9A-Za-z.]+|-[0-9A-Za-z.]+)?")
     repeats = []
+    shorthand = re.compile(r"(?<![0-9-])\b(beta|rc)\.(\d+)\b", re.I)
+    expected_short = None
+    pre = re.search(r"-(beta|rc)\.(\d+)$", version)
+    if pre:
+        expected_short = f"{pre.group(1)}.{pre.group(2)}"
+    revs = {}
     for path in scoped:
-        for found in pattern.findall(path.read_text(errors="ignore")):
+        text = path.read_text(errors="ignore")
+        for found in pattern.findall(text):
             normalized = found.replace("--", "-")
             # Only dalvikvm-shaped repeats: current version family or beta/rc tags.
             if normalized == version or re.search(r"-(beta|rc)\.", normalized):
                 repeats.append((path.relative_to(ROOT), normalized))
                 if normalized != version:
-                    bad[f"{path.relative_to(ROOT)} repeat"] = normalized
+                    bad[f"{path.relative_to(ROOT)} repeat {normalized}"] = normalized
+        for kind, number in shorthand.findall(text):
+            found = f"{kind.lower()}.{number}"
+            repeats.append((path.relative_to(ROOT), found))
+            if found != expected_short:
+                bad[f"{path.relative_to(ROOT)} shorthand {found}"] = found
+        for rev in re.findall(r'rev = "([0-9a-f]{40})"', text):
+            revs.setdefault(rev, []).append(path.relative_to(ROOT))
+            repeats.append((path.relative_to(ROOT), f"rev {rev}"))
+    if len(revs) > 1:
+        bad["pinned git revs disagree"] = ", ".join(sorted(revs))
+    elif revs:
+        short = next(iter(revs))[:7]
+        for path in scoped:
+            text = path.read_text(errors="ignore")
+            for _ in re.finditer(rf"(?<![0-9a-f]){short}(?![0-9a-f])", text):
+                repeats.append((path.relative_to(ROOT), f"rev-short {short}"))
     if bad:
         for name, found in bad.items():
             print(f"{name}: {found} != Cargo.toml {version}", file=sys.stderr)
@@ -67,7 +92,7 @@ def main() -> None:
         for path, found in repeats:
             print(f"{path}: {found}")
     print(f"version {version} consistent in Cargo.toml, Cargo.lock, README.md, "
-          f"docs/, website/, CHANGELOG.md ({len(repeats)} repeats)")
+          f"docs/, website/, CHANGELOG.md ({len(repeats)} repeats incl. shorthand/rev pins)")
 
 
 if __name__ == "__main__":

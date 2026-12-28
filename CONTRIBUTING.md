@@ -88,17 +88,32 @@ The single source of truth for the version is `[package] version` in
 never edited by hand:
 
 - `Cargo.lock` (the dalvikvm package entry)
-- `README.md` version badge
-- `CHANGELOG.md` release heading
+- `README.md` badge, version-output example, archive names
+- `docs/*.md` banners, archive names, prerelease shorthand
+  (for example `beta.3`), pinned git `rev` values
+- `website/` files (the generator reads `Cargo.toml` for the
+  header and footer version, so those need no repeat)
+- `CHANGELOG.md` latest release heading
 
 Scripts:
 
-- `python3 scripts/bump-version.py X.Y.Z` sets the version in
-  `Cargo.toml` and syncs `Cargo.lock`, the README badge, and the
-  changelog. It does not commit, tag, or release.
-- `python3 scripts/check-version.py` verifies all four places agree.
-  CI runs it on code commits, and the release workflow separately
-  verifies the pushed tag matches `Cargo.toml`.
+- `python3 scripts/bump-version.py [--dry-run] [--rev <commit>] X.Y.Z`
+  sets the version in `Cargo.toml` and syncs all of the above,
+  adding the changelog heading under `[Unreleased]`. `--rev` also
+  moves the pinned git revision and its short form in docs; without
+  it the pin is reported unchanged. It does not commit, tag, or
+  release. A stable version while docs still say `beta.N` is refused
+  until that wording is rewritten by hand.
+- `python3 scripts/check-version.py [--list]` verifies every repeat,
+  shorthand and rev pin agrees. CI runs it on code commits, and the
+  release workflow separately verifies the pushed tag matches
+  `Cargo.toml` and derives archive names, checksums and the
+  prerelease flag from the tag.
+
+Still manual at release time: the new
+`.github/release-notes/vX.Y.Z.md` file and its compare link, the
+changelog body, docs wording contrasting the downloadable release
+with dev, test counts, binary sizes, and `Built:` example lines.
 
 Release flow: bump, review the diff, commit, merge to `main`, then tag
 `vX.Y.Z` and push the tag. The release workflow builds the platform

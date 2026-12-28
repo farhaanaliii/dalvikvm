@@ -768,15 +768,20 @@ or slower. Retrying needs a profile showing the bottleneck moved:
 
 - Single source of truth: `[package] version` in `Cargo.toml`. Places
   that repeat it: `Cargo.lock` dalvikvm entry, `README.md` badge,
-  version-output example and release archive names, `docs/*.md`,
-  `website/` files, and `CHANGELOG.md` latest release heading.
+  version-output example and release archive names, `docs/*.md`
+  (including prerelease shorthand and pinned git revs), `website/`
+  files, and `CHANGELOG.md` latest release heading. The website
+  generator reads `Cargo.toml` for its header/footer version.
+  Release-notes files, changelog body, test counts, binary sizes
+  and `Built:` lines stay manual; see `CONTRIBUTING.md`.
   Historical release notes and old changelog headings never change.
   No other occurrence in source, examples, or tests. The binary `-version`
   banner reads the version from Cargo.toml at compile time
   (`CARGO_PKG_VERSION`), so it needs no repeat and no bump-script
   entry.
 - Never edit a repeated version by hand. Bump with
-  `python3 scripts/bump-version.py X.Y.Z`, which syncs all repeats.
+  `python3 scripts/bump-version.py [--rev <commit>] X.Y.Z`, which
+  syncs all repeats including shorthand and, with `--rev`, rev pins.
   Verify with `python3 scripts/check-version.py`; CI runs it on code
   commits only, docs-only commits skip CI.
 - Releases are tag-triggered only: push tag `vX.Y.Z` matching
