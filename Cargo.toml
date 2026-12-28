@@ -26,7 +26,7 @@ sha1 = { version = "0.10", features = ["oid", "compress"] }
 base64 = "0.23"
 crc32fast = "1.4"
 regex = "1.13.2"
-rsa = { version = "0.9", features = ["sha2", "sha1"] }
+rsa = { version = "0.9", default-features = false, features = ["std", "u64_digit", "sha2", "sha1"] }
 aes = "0.9"
 num-bigint = "0.5"
 num-traits = "0.2"
