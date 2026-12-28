@@ -7,10 +7,14 @@ are instruction indexes, references are interned ids, linking is lazy.
 
 ## Count reconciliation
 
-- `Opcode` enum variants: 237.
+- `Opcode` enum variants: 194, collapsed by width family.
 - Standard Dalvik mnemonics, 0x00 to 0xe2: 218. Every one is a row below.
 - Custom fused variants, 0xe3 to 0xf5: 19. Not Dalvik mnemonics, not
-  frontend input, listed separately below. 218 + 19 = 237, nothing dropped.
+  frontend input, listed separately below.
+- Modern mnemonics, 0xfa to 0xff: 6 rows below, 4 IR kinds.
+- Internal modern remap values 0xf6 to 0xf9 in the interpreter enum:
+  not dex input values. 218 + 9 unused + 19 fused + 4 remap + 6 modern
+  accounts for all 256 opcode byte values.
 - Unused opcode space in 0x00 to 0xe2: 0x3e-0x43, 0x73, 0x79, 0x7a
   (9 values). Frontends reject them, they have no IR kind.
 - Payload pseudo-instructions share opcode byte 0x00 with idents
@@ -26,19 +30,20 @@ are instruction indexes, references are interned ids, linking is lazy.
 
 ## Modern mnemonics
 
-Dex 038+ defines four mnemonics the `Opcode` enum does not have. The
-frozen IR `Op` in `src/ir/mod.rs` has a kind for each, so they are not
-rows in the 218 below: 31 kinds cover the 218, plus these 4 modern
-kinds is 35 kinds total. Opcode values 0xfc and 0xfd are unused:
-frontends reject them, they have no IR kind.
+Dex 038+ defines six mnemonics. The frozen IR `Op` in
+`src/ir/mod.rs` has 4 modern kinds for them, so they are not rows in
+the 218 below: 31 kinds cover the 218, plus 4 modern kinds is 35
+kinds total. The interpreter enum remaps them to internal values
+0xf6 to 0xf9; those values are not dex input.
 
 | Opcode | Mnemonic | Format | Required IR shape | Note |
 | --- | --- | --- | --- | --- |
 | 0xfa | `invoke-polymorphic` | 45cc | `InvokePolymorphic { method: MethodId, proto: ProtoId, regs: RegList }` | two pool refs, both become interned ids |
-| 0xfb | `invoke-custom` | 35c | `InvokeCustom { call_site: CallSiteId, regs: RegList }` | call-site item holds bootstrap method handle plus args |
+| 0xfb | `invoke-polymorphic/range` | 4rcc | `InvokePolymorphic { method: MethodId, proto: ProtoId, regs: RegRange }` | range form of invoke-polymorphic |
+| 0xfc | `invoke-custom` | 35c | `InvokeCustom { call_site: CallSiteId, regs: RegList }` | call-site item holds bootstrap method handle plus args |
+| 0xfd | `invoke-custom/range` | 3rc | `InvokeCustom { call_site: CallSiteId, regs: RegRange }` | range form of invoke-custom |
 | 0xfe | `const-method-handle` | 21c | `ConstMethodHandle { dst, handle: MethodHandleId }` | handle kind plus field/method ref |
 | 0xff | `const-method-type` | 21c | `ConstMethodType { dst, proto: ProtoId }` | |
-| 0xfc, 0xfd | unused | - | none | reject in frontends |
 
 Supporting interned id kinds these need: `ProtoId`, `CallSiteId`,
 `MethodHandleId`, alongside `StringId`, `TypeId`, `FieldId`, `MethodId`.
@@ -294,12 +299,11 @@ and must preserve try-range and handler semantics of both halves.
 Reproduce the count from the enum, do not trust this file:
 
 ```sh
-grep -cE '^\s+[A-Z][A-Za-z0-9]+ = 0x' src/opcode.rs   # 237
-grep -E '^\s+[A-Z][A-Za-z0-9]+ = 0x' src/opcode.rs \
-  | awk -F'0x' '{ print $2 }' | tr -d ',' \
-  | awk '{ if (strtonum("0x" $1) <= 226) n++ } END { print n }'  # 218
+grep -cE '^\s+[A-Z][A-Za-z0-9]+ = 0x' src/opcode.rs   # 194 collapsed variants
+python3 scripts/gen-opcode-table.py --check   # 256 rows, all values
 ```
 
-Checklist state: 218 of 218 standard mnemonics mapped, 19 custom
-classified, 9 unused plus 0xfc/0xfd rejected, 3 payloads arena-only,
-4 modern kinds in the frozen `Op` (35 kinds total: 31 plus 4).
+Checklist state: 218 of 218 standard mnemonics mapped, 6 modern
+mnemonics, 19 fused classified, 9 unused rejected, 4 internal remap
+values, 3 payloads arena-only, 4 modern kinds in the frozen `Op`
+(35 kinds total: 31 plus 4).

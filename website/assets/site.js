@@ -41,6 +41,25 @@ function tocInit(){const links=[...document.querySelectorAll('.toc a')];if(!link
   {rootMargin:'-80px 0px -70% 0px'});
  links.forEach(a=>{const el=document.getElementById(a.getAttribute('href').slice(1));
   if(el)spy.observe(el);});}
-document.addEventListener('DOMContentLoaded',()=>{searchInit();copyInit();tabsInit();tocInit();
+function opcodeInit(){const tables=[...document.querySelectorAll('table')];
+ const table=tables.find(t=>t.rows.length>200&&t.rows[0].cells[1].textContent.trim()==='Mnemonic');
+ if(!table)return;const wrap=table.closest('.tablewrap')||table;wrap.classList.add('opcode-wrap');
+ const bar=document.createElement('div');bar.className='opcode-filter';
+ const input=document.createElement('input');input.type='search';
+ input.placeholder='Filter opcodes: mnemonic, 0x6e, format, IR kind';
+ input.setAttribute('aria-label','Filter opcode table');
+ const select=document.createElement('select');select.setAttribute('aria-label','Opcode category');
+ ['all','standard','modern','fused','internal','unused'].forEach(c=>{
+  const o=document.createElement('option');o.value=c;o.textContent=c;select.appendChild(o);});
+ const count=document.createElement('span');count.className='opcode-count';
+ bar.append(input,select,count);wrap.before(bar);
+ const rows=[...table.tBodies[0].rows];
+ function apply(){const q=input.value.trim().toLowerCase();const cat=select.value;let shown=0;
+  rows.forEach(r=>{const ok=(cat==='all'||r.cells[2].textContent.trim()===cat)&&
+   (!q||r.textContent.toLowerCase().includes(q));
+   r.style.display=ok?'':'none';if(ok)shown++;});
+  count.textContent=shown+' of '+rows.length+' values';}
+ input.addEventListener('input',apply);select.addEventListener('change',apply);apply();}
+document.addEventListener('DOMContentLoaded',()=>{searchInit();copyInit();tabsInit();tocInit();opcodeInit();
  document.addEventListener('keydown',e=>{if(e.key==='/'&&!/INPUT|TEXTAREA/.test(document.activeElement.tagName)){
   const s=document.getElementById('search');if(s){e.preventDefault();s.focus();}}});});
