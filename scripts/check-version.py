@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Verify every repeated version matches Cargo.toml, the single source.
 
-Places checked: Cargo.lock dalvikvm entry, README.md badge and
-version-output example,
-CHANGELOG.md latest release heading. Run in CI and before tagging.
+Places checked: Cargo.lock dalvikvm entry, README.md badge,
+version-output example and archive names, docs/*.md, website/
+(generator, template, assets, README), CHANGELOG.md latest release
+heading. Historical release notes and old changelog headings are
+excluded. Run in CI and before tagging. `--list` prints every repeat.
 """
 
 import re
@@ -44,11 +46,28 @@ def main() -> None:
         "CHANGELOG.md": changelog_version,
     }
     bad = {name: found for name, found in places.items() if found != version}
+    scoped = [ROOT / "README.md", *sorted((ROOT / "docs").glob("*.md"))]
+    scoped += [path for path in sorted((ROOT / "website").rglob("*"))
+               if path.is_file() and "dist" not in path.parts]
+    pattern = re.compile(r"\d+\.\d+\.\d+(?:--[0-9A-Za-z.]+|-[0-9A-Za-z.]+)?")
+    repeats = []
+    for path in scoped:
+        for found in pattern.findall(path.read_text(errors="ignore")):
+            normalized = found.replace("--", "-")
+            # Only dalvikvm-shaped repeats: current version family or beta/rc tags.
+            if normalized == version or re.search(r"-(beta|rc)\.", normalized):
+                repeats.append((path.relative_to(ROOT), normalized))
+                if normalized != version:
+                    bad[f"{path.relative_to(ROOT)} repeat"] = normalized
     if bad:
         for name, found in bad.items():
             print(f"{name}: {found} != Cargo.toml {version}", file=sys.stderr)
         sys.exit(1)
-    print(f"version {version} consistent in Cargo.toml, Cargo.lock, README.md, CHANGELOG.md")
+    if "--list" in sys.argv[1:]:
+        for path, found in repeats:
+            print(f"{path}: {found}")
+    print(f"version {version} consistent in Cargo.toml, Cargo.lock, README.md, "
+          f"docs/, website/, CHANGELOG.md ({len(repeats)} repeats)")
 
 
 if __name__ == "__main__":
