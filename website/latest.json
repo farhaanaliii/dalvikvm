@@ -1,9 +1,9 @@
 {
-  "version": "0.1.0-beta.3",
-  "tag": "v0.1.0-beta.3",
+  "version": "0.2.0-beta.1",
+  "tag": "v0.2.0-beta.1",
   "assets": {
-    "linux-x64": {"url": "https://github.com/farhaanaliii/dalvikvm/releases/download/v0.1.0-beta.3/dalvikvm-v0.1.0-beta.3-linux-x64.tar.gz", "sha256": "dee6e0f050fc991c610f4119b665f26d79070c52c603e5521a57c2579dd77205"},
-    "linux-arm64": {"url": "https://github.com/farhaanaliii/dalvikvm/releases/download/v0.1.0-beta.3/dalvikvm-v0.1.0-beta.3-linux-arm64.tar.gz", "sha256": "3633822385f64c6383a1c1d341844c5b7077d6993af268fce95d8a832e4f19c2"},
-    "windows-x64": {"url": "https://github.com/farhaanaliii/dalvikvm/releases/download/v0.1.0-beta.3/dalvikvm-v0.1.0-beta.3-windows-x64.zip", "sha256": "5498b3821024fba99cd3bfb84271bda178aa19bac58b8f4474825418dd435d2a"}
+    "linux-x64": {"url": "https://github.com/farhaanaliii/dalvikvm/releases/download/v0.2.0-beta.1/dalvikvm-v0.2.0-beta.1-linux-x64.tar.gz", "sha256": "e5b21cb1eaeb5406c37f2220be8e7f8aa8583fc4ff2a75ac19677c439c885333"},
+    "linux-arm64": {"url": "https://github.com/farhaanaliii/dalvikvm/releases/download/v0.2.0-beta.1/dalvikvm-v0.2.0-beta.1-linux-arm64.tar.gz", "sha256": "1d4f9a796a8f09f0aefe0a92731f66fe6c8fc91a260110dd5067be234b686a6b"},
+    "windows-x64": {"url": "https://github.com/farhaanaliii/dalvikvm/releases/download/v0.2.0-beta.1/dalvikvm-v0.2.0-beta.1-windows-x64.zip", "sha256": "65d4f2bd0972f8a114dff82e8ec381641715f1b982117015c2f2ef27dc502994"}
   }
 }
