@@ -2,8 +2,7 @@
 
 Dex and smali are not the only front doors. On dev, you can
 build a program in Rust and execute it with no dex file and
-no smali text anywhere. The {{version_short}} release has no IR builder; this page
-is dev-only.
+no smali text anywhere. The IR builder is part of {{version_short}}.
 
 Dex is a file format for shipping compiled code. If your
 Rust program is generating the guest program at runtime,

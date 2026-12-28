@@ -22,11 +22,11 @@ On dev, these forms mix freely in one classpath:
 | `tool.jar` / `app.apk` | The `.dex` and `.smali` entries inside, at any path in the archive |
 | `build/classes/` | The top-level `.dex` and `.smali` files in that directory |
 
-The beta.3 release is narrower in exactly one way: there is no smali
-input. A beta.3 classpath is dex files, directories of dex
+The beta.1 release is narrower in exactly one way: there is no smali
+input. A beta.1 classpath is dex files, directories of dex
 files, and jar/apk containers contributing their `.dex`
 entries. Everything else on this page, order, duplicates,
-resources and caps, works the same unless a beta.3 note
+resources and caps, works the same unless a beta.1 note
 says otherwise.
 
 ```bash
@@ -36,9 +36,8 @@ $ dalvikvm -cp tests/fixtures/ir/Hello.dex Hello
 hello
 ```
 
-The first command needs a dev build; the second runs on
-beta.3 and dev alike, on a dex that ships in the
-repository.
+Both commands run on beta.1; the second uses a dex
+that ships in the repository.
 
 ## The jar rule, plainly
 
@@ -53,7 +52,7 @@ $ dalvikvm -cp empty.jar Foo
 dalvikvm: Failed to read classpath entry 'empty.jar': No .dex or .smali files found inside archive 'empty.jar'
 ```
 
-On beta.3 the same failure reads `No .dex files found
+On beta.1 the same failure reads `No .dex files found
 inside archive`, because smali entries are not loadable
 there. The exit code is 1 either way.
 
@@ -75,10 +74,8 @@ Archive details that matter:
 - Entries load in sorted entry-name order, so load order
   is deterministic and never depends on how the archive was
   packed.
-- The extension match is case-insensitive on dev:
-  `CLASSES.DEX` and `Hello.SMALI` load. On beta.3 the
-  archive match is a plain `.dex` suffix, so name entries
-  in lower case there.
+- The extension match is case-insensitive:
+  `CLASSES.DEX` and `Hello.SMALI` load.
 - Entries at any path inside the archive load, not only
   the root. A dex under `lib/` in the jar is found.
 - Nested archives are ignored. A jar inside a jar
@@ -91,10 +88,7 @@ Archive details that matter:
 A directory entry loads its top-level `.dex` and `.smali`
 files only: no recursion into subdirectories, hidden files
 included, extension match case-insensitive, in sorted
-file-name order on dev. The beta.3 release's directories load top-level
-`.dex` files the same way, except the order is the
-filesystem's, not sorted, so do not depend on duplicate
-resolution inside a beta.3 directory.
+file-name order.
 
 An empty directory loads nothing, and the run then fails
 naming the missing main class. That is deliberate: an empty
@@ -146,7 +140,7 @@ Large programs split across `classes.dex`,
 putting the directory holding them on the classpath, or by
 putting the container holding them on the classpath. An
 apk with `classes.dex` and `classes2.dex` inside loads
-both, on beta.3 and dev alike, in sorted entry-name order.
+both, on beta.1 and dev alike, in sorted entry-name order.
 Listing each dex file separately works everywhere and makes
 the order explicit:
 

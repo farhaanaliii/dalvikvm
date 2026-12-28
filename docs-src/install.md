@@ -7,15 +7,14 @@ use it as a Rust library, or build it in Termux on a phone.
 
 > [!IMPORTANT]
 > The downloadable release is `{{version}}`, a prerelease.
-> It runs dex files, directories of dex files, and jar/apk
-> containers through the `.dex` entries inside them. Smali
-> input, the IR builder, IR structs and the `smali!` macro
-> are unreleased dev work; a source build from the dev
-> branch has them, the {{version_short}} download does not.
+> It runs dex and smali files, directories of them, and jar/apk
+> containers through the `.dex` and `.smali` entries inside them.
+> Smali input, the IR builder, IR structs and the `smali!` macro
+> are included in the {{version_short}} download.
 
 ## One-command install
 
-On Linux, including Termux:
+On Linux x86_64 and arm64 (not Termux; build from source there):
 
 ```bash
 $ curl -LsSf https://farhaanaliii.github.io/dalvikvm/install.sh | sh
@@ -132,25 +131,21 @@ Source: https://github.com/farhaanaliii/dalvikvm
 Not affiliated with Google or Android. ART-compatible command line.
 ```
 
-A plain clone builds the default branch. The dev front
-doors this site describes (smali, IR builder, structs,
-macro, raw opcode) are on the dev branch at the revision
-pinned in the library section below; check out that branch
-or revision before building if you want them, and expect
-the version banner to still say `{{version}}`, because the
-beta number only moves when a release is cut.
+A plain clone builds the default branch, which carries the
+same front doors as this release: smali, IR builder, structs,
+macro and raw opcode.
 
 Release builds matter for speed. A debug build of an
 interpreter is many times slower, so always benchmark and
-run real tools with `--release`. The dev binary is stripped
-in the release profile and measured about 10.2 MB on Linux
-x86_64; {{version_short}} assets differ by platform.
+run real tools with `--release`. The binary is stripped
+in the release profile and measured about 10.0 MB on Linux
+x86_64; assets differ by platform.
 
 ## Use it as a Rust library
 
 Add it as a git dependency and execute dex from your own
 program. It is not a crates.io release, and `rev` pins the
-exact dev commit this site describes:
+exact release commit:
 
 ```toml
 [dependencies]
@@ -162,10 +157,9 @@ Rust toolchain of 1.89 or newer, the same floor as building
 the binary. The [embedding guide](embedding.md) shows the
 smallest complete program, and [Examples](examples.md)
 walks through the runnable examples in the repository.
-The {{version_short}} release as a library exposes dex parsing, the `Vm` and the
-interpreter; the `ir` module, builder and `smali!` macro
-are dev-only, so code using them needs the pinned dev
-revision, not the {{version_short}} tag.
+As a library, {{version_short}} exposes dex parsing, the `Vm`,
+the interpreter, the `ir` module, the builder and the `smali!`
+macro. Pin the {{version_short}} tag or a newer revision.
 
 ## On a phone with Termux
 
@@ -192,7 +186,7 @@ the repository README were produced.
 ## Check the install
 
 The version banner proves the binary starts. A guest
-program proves the interpreter works. On a dev build, save
+program proves the interpreter works. Save
 this as `Hello.smali` in the current directory:
 
 ```smali
@@ -250,7 +244,7 @@ smoke test above prints, install is done.
 | On Windows or Linux without Rust | Download a release binary |
 | Embedding dex execution in Rust | Git dependency, see [Embedding in Rust](embedding.md) |
 | Hacking on the VM itself | Build from source, release profile |
-| Using smali, builder or macro front doors | Source build or git dependency at the pinned dev revision |
+| Using smali, builder or macro front doors | Release binary, source build, or git dependency |
 | On a phone | Termux source build |
 
 ## Choosing a binary
@@ -316,7 +310,7 @@ theirs to clean up.
 | Exec format error | Wrong CPU architecture asset for this machine |
 | `cargo build` fails on edition | Rust older than 1.89; update the toolchain |
 | Banner prints, guest fails by name | Install is fine; that is coverage, see [Compatibility](compatibility.md) |
-| Smali file rejected on {{version_short}} | Expected; smali input is dev-only, use a dex or a dev build |
+| Smali file rejected | Unsupported directive or mnemonic; the error names it |
 
 Next: [First run](first-run.md) runs real programs and
 covers the full command line.

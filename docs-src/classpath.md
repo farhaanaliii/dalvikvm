@@ -34,9 +34,8 @@ $ dalvikvm -cp tests/fixtures/ir/Hello.dex Hello
 hello
 ```
 
-The first command needs a dev build; the second runs on
-{{version_short}} and dev alike, on a dex that ships in the
-repository.
+Both commands run on {{version_short}}; the second uses a dex
+that ships in the repository.
 
 ## The jar rule, plainly
 
@@ -73,10 +72,8 @@ Archive details that matter:
 - Entries load in sorted entry-name order, so load order
   is deterministic and never depends on how the archive was
   packed.
-- The extension match is case-insensitive on dev:
-  `CLASSES.DEX` and `Hello.SMALI` load. On {{version_short}} the
-  archive match is a plain `.dex` suffix, so name entries
-  in lower case there.
+- The extension match is case-insensitive:
+  `CLASSES.DEX` and `Hello.SMALI` load.
 - Entries at any path inside the archive load, not only
   the root. A dex under `lib/` in the jar is found.
 - Nested archives are ignored. A jar inside a jar
@@ -89,10 +86,7 @@ Archive details that matter:
 A directory entry loads its top-level `.dex` and `.smali`
 files only: no recursion into subdirectories, hidden files
 included, extension match case-insensitive, in sorted
-file-name order on dev. The {{version_short}} release's directories load top-level
-`.dex` files the same way, except the order is the
-filesystem's, not sorted, so do not depend on duplicate
-resolution inside a {{version_short}} directory.
+file-name order.
 
 An empty directory loads nothing, and the run then fails
 naming the missing main class. That is deliberate: an empty

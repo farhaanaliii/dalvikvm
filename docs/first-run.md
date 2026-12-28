@@ -4,10 +4,9 @@
 
 You need one dex file and the name of a class with a
 `public static void main(String[] args)` method. Dex is
-Android's bytecode format. The downloadable beta.3 loads
-dex files, directories of dex files, and jar/apk containers
-through the `.dex` entries inside them; the smali examples
-below need a dev build.
+Android's bytecode format. The downloadable beta.1 loads
+dex and smali files, directories of them, and jar/apk containers
+through the `.dex` and `.smali` entries inside them.
 
 ```bash
 $ ./target/release/dalvikvm -cp tests/fixtures/ir/Hello.dex Hello
@@ -186,7 +185,7 @@ scripts depend on it, and says so plainly where it does not.
 | Option | What it does |
 | --- | --- |
 | `-cp <path>`, `-classpath <path>` | Classpath entries separated by `:` (`;` on Windows). Default is `classes.dex`. See [Classpath](classpath.md). |
-| `-Xbootclasspath:<path>` | Extra dex (and smali on dev) loaded before the classpath, same entry rules and shared loading caps. |
+| `-Xbootclasspath:<path>` | Extra dex and smali loaded before the classpath, same entry rules and shared loading caps. |
 | `-D<name>=<value>` | Set a system property. `-D<name>` alone sets it to `true`. |
 | `-Xmx<size>` | Heap limit, for example `-Xmx512m`. |
 | `-Xms<size>` | Initial heap size. Parsed and validated, currently advisory. |

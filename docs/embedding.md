@@ -19,17 +19,16 @@ dalvikvm = { git = "https://github.com/farhaanaliii/dalvikvm", rev = "ca4954a62a
 The supported embedding API is four modules: `dex` (parse
 and inspect dex, convert IR), `vm` (the virtual machine and
 heap), `interp` (execute methods, initialize classes) and,
-on dev, `ir` (build programs directly). Every other module
+`ir` (build programs directly). Every other module
 is an implementation detail whose types carry invariants
 safe code must not forge; they are hidden or crate-private
-and may change without notice. The beta.3 release exposes `dex`, `vm`
-and `interp`; the `ir` module, the builder and the
-`smali!` macro are dev-only.
+and may change without notice. This release exposes `dex`, `vm`, `interp` and `ir`,
+including the builder and the `smali!` macro.
 
 ## The smallest embed
 
 Complete program, using the smali macro front door (dev
-only; beta.3 has no smali macro). It executes the guest
+only; beta.1 has no smali macro). It executes the guest
 `main` and prints `hello`:
 
 ```rust
@@ -88,7 +87,7 @@ on the same canonical IR and the same interpreter:
 
 | Front door | Entry point | Availability |
 | --- | --- | --- |
-| Dex bytes or files | `DexFile::parse(&bytes)` | beta.3 and dev |
+| Dex bytes or files | `DexFile::parse(&bytes)` | beta.1 and dev |
 | Smali text | `dalvikvm::smali!` or `dalvikvm::parse_smali(source)` | dev only |
 | IR builder | `dalvikvm::ir::ProgramBuilder`, then `DexFile::from_program` | dev only |
 | IR structs | `dalvikvm::ir::Program` filled in directly, then `DexFile::from_program` | dev only |
@@ -292,7 +291,7 @@ supported.
 Pin `rev` in `Cargo.toml`, and therefore `Cargo.lock`, and
 treat a bump like any dependency upgrade: run your guest
 workloads, watch for named unimplemented natives, and read
-the changelog. The IR shape is part of the API on dev:
+the changelog. The IR shape is part of the API:
 operand shapes and struct fields can change between
 revisions until a stable release says otherwise, so code
 built on structs or the raw opcode path should expect to

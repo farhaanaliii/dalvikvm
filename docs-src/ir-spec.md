@@ -1,12 +1,11 @@
 # Canonical IR spec
 
 Dex and smali are two spellings of the same program.
-dalvikvm makes that literal: on dev, both frontends lower
+dalvikvm makes that literal: both frontends lower
 into one canonical Program IR, and only the IR executes.
 There is no dex execution path and no smali execution path
 to drift apart. Embedders build the same IR with
-`ProgramBuilder` or from the structs directly. The {{version_short}} release has
-no IR surface; this page describes dev work, unreleased.
+`ProgramBuilder` or from the structs directly.
 
 This page is the user-facing summary. The full
 specification, including instruction kinds, payload shapes

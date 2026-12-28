@@ -9,10 +9,8 @@ and the interpreter has a defined execution for the IR kind
 it becomes. Quickened odex opcodes are not standard input
 and are not claimed.
 
-This is dev surface: the canonical IR, the smali frontend
-and the raw opcode path are unreleased. The {{version_short}} release executes dex
-through the same interpreter core without exposing the IR,
-so instruction coverage there is a property of the binary,
+The canonical IR, the smali frontend and the raw opcode path
+are part of {{version_short}}. Instruction coverage is a property of the binary,
 not an API.
 
 ## The numbers

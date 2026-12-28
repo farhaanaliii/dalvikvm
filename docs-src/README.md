@@ -7,9 +7,9 @@ markdown here, never generated HTML.
 
 The downloadable release is `{{version}}`. Smali input, the IR
 builder, IR structs, the `smali!` macro and the raw opcode are
-unreleased dev work, and each page labels them dev where it matters.
-The {{version_short}} release runs dex files, directories of dex files, and jar/apk
-containers through the `.dex` entries inside them.
+part of this release. It runs dex and smali files, directories
+of them, and jar/apk containers through the `.dex` and `.smali`
+entries inside them.
 
 ## Start
 

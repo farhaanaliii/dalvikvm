@@ -8,16 +8,15 @@ how you work: download a release binary, build from source,
 use it as a Rust library, or build it in Termux on a phone.
 
 > [!IMPORTANT]
-> The downloadable release is `0.1.0-beta.3`, a prerelease.
-> It runs dex files, directories of dex files, and jar/apk
-> containers through the `.dex` entries inside them. Smali
-> input, the IR builder, IR structs and the `smali!` macro
-> are unreleased dev work; a source build from the dev
-> branch has them, the beta.3 download does not.
+> The downloadable release is `0.2.0-beta.1`, a prerelease.
+> It runs dex and smali files, directories of them, and jar/apk
+> containers through the `.dex` and `.smali` entries inside them.
+> Smali input, the IR builder, IR structs and the `smali!` macro
+> are included in the beta.1 download.
 
 ## One-command install
 
-On Linux, including Termux:
+On Linux x86_64 and arm64 (not Termux; build from source there):
 
 ```bash
 $ curl -LsSf https://farhaanaliii.github.io/dalvikvm/install.sh | sh
@@ -42,22 +41,22 @@ so macOS uses the source build below.
 
 Pin an exact release instead of taking the current one by
 setting `DALVIKVM_VERSION` before running the same command,
-for example `DALVIKVM_VERSION=0.1.0-beta.3` on Linux or
-`$env:DALVIKVM_VERSION = "0.1.0-beta.3"` in PowerShell. A pin
+for example `DALVIKVM_VERSION=0.2.0-beta.1` on Linux or
+`$env:DALVIKVM_VERSION = "0.2.0-beta.1"` in PowerShell. A pin
 skips the current-release manifest and verifies against the
 `.sha256` file published beside that release archive.
 `DALVIKVM_INSTALL_DIR` overrides where the binary lands.
 
 ## Download a release
 
-Prebuilt beta.3 binaries are on the
+Prebuilt beta.1 binaries are on the
 [GitHub releases page](https://github.com/farhaanaliii/dalvikvm/releases):
 
 | Asset | Platform |
 | --- | --- |
-| `dalvikvm-v0.1.0-beta.3-linux-x64.tar.gz` | Linux x86_64 |
-| `dalvikvm-v0.1.0-beta.3-linux-arm64.tar.gz` | Linux arm64 |
-| `dalvikvm-v0.1.0-beta.3-windows-x64.zip` | Windows x86_64 |
+| `dalvikvm-v0.2.0-beta.1-linux-x64.tar.gz` | Linux x86_64 |
+| `dalvikvm-v0.2.0-beta.1-linux-arm64.tar.gz` | Linux arm64 |
+| `dalvikvm-v0.2.0-beta.1-windows-x64.zip` | Windows x86_64 |
 
 Each archive has a matching `.sha256` file beside it, and
 contains one folder named after the archive, holding the
@@ -68,11 +67,11 @@ you know the download is the file the release published.
 On Linux:
 
 ```bash
-$ sha256sum -c dalvikvm-v0.1.0-beta.3-linux-x64.tar.gz.sha256
-dalvikvm-v0.1.0-beta.3-linux-x64.tar.gz: OK
-$ tar -xzf dalvikvm-v0.1.0-beta.3-linux-x64.tar.gz
-$ ./dalvikvm-v0.1.0-beta.3-linux-x64/dalvikvm -version
-dalvikvm 0.1.0-beta.3 (independent Dalvik VM in Rust)
+$ sha256sum -c dalvikvm-v0.2.0-beta.1-linux-x64.tar.gz.sha256
+dalvikvm-v0.2.0-beta.1-linux-x64.tar.gz: OK
+$ tar -xzf dalvikvm-v0.2.0-beta.1-linux-x64.tar.gz
+$ ./dalvikvm-v0.2.0-beta.1-linux-x64/dalvikvm -version
+dalvikvm 0.2.0-beta.1 (independent Dalvik VM in Rust)
 Target: x86_64-unknown-linux-gnu
 Built: 2026-12-28, rustc 1.98.1 (48a229cea 2026-09-01), release
 Author: Farhan Ali
@@ -92,10 +91,10 @@ On Windows, in PowerShell, compare the hash against the
 executable from the extracted folder:
 
 ```powershell
-PS> (Get-FileHash .\dalvikvm-v0.1.0-beta.3-windows-x64.zip).Hash
-PS> Get-Content .\dalvikvm-v0.1.0-beta.3-windows-x64.zip.sha256
-PS> Expand-Archive .\dalvikvm-v0.1.0-beta.3-windows-x64.zip
-PS> .\dalvikvm-v0.1.0-beta.3-windows-x64\dalvikvm.exe -version
+PS> (Get-FileHash .\dalvikvm-v0.2.0-beta.1-windows-x64.zip).Hash
+PS> Get-Content .\dalvikvm-v0.2.0-beta.1-windows-x64.zip.sha256
+PS> Expand-Archive .\dalvikvm-v0.2.0-beta.1-windows-x64.zip
+PS> .\dalvikvm-v0.2.0-beta.1-windows-x64\dalvikvm.exe -version
 ```
 
 The printed hash and the `.sha256` file must agree,
@@ -125,7 +124,7 @@ standalone executable is `target/release/dalvikvm`
 
 ```bash
 $ ./target/release/dalvikvm -version
-dalvikvm 0.1.0-beta.3 (independent Dalvik VM in Rust)
+dalvikvm 0.2.0-beta.1 (independent Dalvik VM in Rust)
 Target: x86_64-unknown-linux-gnu
 Built: 2026-12-28, rustc 1.98.1 (48a229cea 2026-09-01), release
 Author: Farhan Ali
@@ -134,25 +133,21 @@ Source: https://github.com/farhaanaliii/dalvikvm
 Not affiliated with Google or Android. ART-compatible command line.
 ```
 
-A plain clone builds the default branch. The dev front
-doors this site describes (smali, IR builder, structs,
-macro, raw opcode) are on the dev branch at the revision
-pinned in the library section below; check out that branch
-or revision before building if you want them, and expect
-the version banner to still say `0.1.0-beta.3`, because the
-beta number only moves when a release is cut.
+A plain clone builds the default branch, which carries the
+same front doors as this release: smali, IR builder, structs,
+macro and raw opcode.
 
 Release builds matter for speed. A debug build of an
 interpreter is many times slower, so always benchmark and
-run real tools with `--release`. The dev binary is stripped
-in the release profile and measured about 10.2 MB on Linux
-x86_64; beta.3 assets differ by platform.
+run real tools with `--release`. The binary is stripped
+in the release profile and measured about 10.0 MB on Linux
+x86_64; assets differ by platform.
 
 ## Use it as a Rust library
 
 Add it as a git dependency and execute dex from your own
 program. It is not a crates.io release, and `rev` pins the
-exact dev commit this site describes:
+exact release commit:
 
 ```toml
 [dependencies]
@@ -164,10 +159,9 @@ Rust toolchain of 1.89 or newer, the same floor as building
 the binary. The [embedding guide](embedding.md) shows the
 smallest complete program, and [Examples](examples.md)
 walks through the runnable examples in the repository.
-The beta.3 release as a library exposes dex parsing, the `Vm` and the
-interpreter; the `ir` module, builder and `smali!` macro
-are dev-only, so code using them needs the pinned dev
-revision, not the beta.3 tag.
+As a library, beta.1 exposes dex parsing, the `Vm`,
+the interpreter, the `ir` module, the builder and the `smali!`
+macro. Pin the beta.1 tag or a newer revision.
 
 ## On a phone with Termux
 
@@ -194,7 +188,7 @@ the repository README were produced.
 ## Check the install
 
 The version banner proves the binary starts. A guest
-program proves the interpreter works. On a dev build, save
+program proves the interpreter works. Save
 this as `Hello.smali` in the current directory:
 
 ```smali
@@ -216,7 +210,7 @@ $ dalvikvm -cp Hello.smali Hello
 hello from smali
 ```
 
-The beta.3 release does not load `.smali` files, so on beta.3 use a dex
+The beta.1 release does not load `.smali` files, so on beta.1 use a dex
 you already have instead. The repository ships one, and a
 source clone can run it directly:
 
@@ -252,7 +246,7 @@ smoke test above prints, install is done.
 | On Windows or Linux without Rust | Download a release binary |
 | Embedding dex execution in Rust | Git dependency, see [Embedding in Rust](embedding.md) |
 | Hacking on the VM itself | Build from source, release profile |
-| Using smali, builder or macro front doors | Source build or git dependency at the pinned dev revision |
+| Using smali, builder or macro front doors | Release binary, source build, or git dependency |
 | On a phone | Termux source build |
 
 ## Choosing a binary
@@ -318,7 +312,7 @@ theirs to clean up.
 | Exec format error | Wrong CPU architecture asset for this machine |
 | `cargo build` fails on edition | Rust older than 1.89; update the toolchain |
 | Banner prints, guest fails by name | Install is fine; that is coverage, see [Compatibility](compatibility.md) |
-| Smali file rejected on beta.3 | Expected; smali input is dev-only, use a dex or a dev build |
+| Smali file rejected | Unsupported directive or mnemonic; the error names it |
 
 Next: [First run](first-run.md) runs real programs and
 covers the full command line.

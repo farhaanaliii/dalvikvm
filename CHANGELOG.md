@@ -2,47 +2,54 @@
 
 ## [Unreleased]
 
-Unreleased on dev, version unchanged. This is the canonical
-IR work: dex and smali are two frontends into one
-`dalvikvm::ir::Program`, embedders can build that IR with
-`ProgramBuilder` and the `ClassDef`/`MethodDef` structs or
-embed smali with `smali!`, and method handles, call sites,
-and lambdas run. No dex writer, no smali writer, no JIT.
-Parameter annotations are in the IR from both frontends and
-do not reach reflection yet. See README Architecture and
-Use as a Library, the central statements.
+## [0.2.0-beta.1] - 2026-12-28
 
-- Examples: `hello_builder`, `hello_structs`, `smali_hello`,
-  and `invoke_method` show the builder, direct structs,
-  macro, and method-call front doors, each runnable as
-  listed in README Use as a Library.
-- Library: `dalvikvm::smali!` embeds a smali string literal
-  through the existing `parse_smali` path, with the same
-  validation and line errors. See README Use as a Library.
-- Smali input: a `.smali` file on the classpath now runs
-  through the smali frontend into the same canonical IR
-  as dex and the same interpreter; unsupported directives and
-  mnemonics fail by name. A `.smali` class argument and
-  `.class` or `.java` classpath entries fail by name with
-  usage. There is no dex writer or smali writer. Classpath
-  entries mix freely: directories and archives load their
-  `.dex` and `.smali` entries in sorted order, duplicate
-  classes keep the first definition, and central loading caps
-  (100,000 archive entries, 1,024 loaded units, 256 MiB each,
-  512 MiB total across bootclasspath and classpath) fail
-  over-cap inputs by name before they are read whole.
-  Try/catch ranges, class, field, method, and parameter
-  annotations, parameter names, referenced payloads, and
-  debug info lower into the IR; dex parameter annotations
-  read into the same aligned IR home and parameter
-  annotations do not reach reflection yet. Static field
-  initial values and method handle and method type
-  annotation values have typed IR homes from both
-  frontends. One
-  `.smali` file may define several classes in sequence, a
-  local extension; a duplicate class inside one file fails
-  by name, duplicates across separate units keep the first
-  definition, and loading caps are unchanged.
+First beta of the 0.2 line, still a prerelease, not stable.
+Compared with 0.1.0-beta.3, the core was rebuilt around one
+canonical Program IR: dex and smali are two frontends into the
+same IR and only the IR executes. Embedders can build that IR
+with the fluent builder, direct structs, the `smali!` macro or
+raw opcodes. Method handles, call sites and lambdas run, and
+parameter annotations reach reflection. 684 tests pass,
+including 126 behavior fixtures. Frozen supported tools
+(ECJ 3.27.0, D8/R8 8.2.47, apksigner 0.9, manifest-merger
+32.5.3) produce byte-identical artefacts with zero
+unimplemented hits. No dex writer, no smali writer, no JIT.
+
+- Canonical IR: dex and smali lower into one immutable
+  `dalvikvm::ir::Program` with interned ids, instruction-index
+  branches, typed annotations, debug info and try/catch. The
+  interpreter executes IR only; there is no separate dex or
+  smali execution path to drift apart.
+- Front doors: fluent `ProgramBuilder`, direct
+  `ClassDef`/`MethodDef` structs, `dalvikvm::smali!` embedding
+  a smali string literal, and validated raw opcodes through
+  `MethodBuilder::raw`. Examples cover each door with exact
+  expected output.
+- Smali input: a `.smali` file on the classpath runs through
+  the smali frontend into the same IR; unsupported directives
+  and mnemonics fail by name. Classpath entries mix freely:
+  directories and archives load their `.dex` and `.smali`
+  entries in sorted order, duplicate classes keep the first
+  definition, and central loading caps fail over-cap inputs
+  by name before they are read whole.
+- Invoke and reflection: method handles, method types, call
+  sites, lambda bootstraps and static annotation values have
+  typed IR homes from both frontends. Parameter annotations
+  and parameter names reach reflection.
+- Hardening: annotation nesting is depth-capped, differential
+  fuzz covers truncation, injection and mutation families,
+  and vague error messages now name the unsupported feature.
+- Install and docs: one-command installers for Linux and
+  Windows verify SHA256 against a published manifest before
+  installing, with a version pin that skips the manifest.
+  The website and docs are generated from one markdown
+  source, including a complete 256-value opcode table.
+- Performance and size: dex operands decode once for
+  predecode, zip directory lookup is cached, startup no
+  longer builds the VM for `--version`/`--help`, symbols are
+  stripped, and unused/duplicate dependencies were removed.
+  The Linux x86_64 release binary is about 10.0 MB.
 
 ## [0.1.0-beta.3] - 2026-12-26
 

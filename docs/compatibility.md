@@ -62,7 +62,7 @@ rejected. The header checksum is verified and the tables
 are validated at load time, so malformed input fails by
 name before execution. On dev, smali text assembles in
 memory and jar/apk containers contribute dex and smali
-entries and resources. In beta.3 there is no smali input,
+entries and resources. In beta.1 there is no smali input,
 and containers contribute their `.dex` entries. JVM
 `.class` files do not load, by design, on either.
 
@@ -273,8 +273,7 @@ Missing surface fails exactly, never as silent success:
 
 Behavior fixtures are small Java programs run both on
 dalvikvm and on a real JDK, with output diffed byte for
-byte. There are 126 of them, 684 tests in total on dev at
-`ca4954a` across behavior, unit, integration and
+byte. There are 126 of them, 684 tests in total in this release across behavior, unit, integration and
 hostile-input security suites; beta.3 shipped with 508.
 Fixture coverage includes arbitrary-precision mathematics,
 crypto, concurrency, reflection, streams, NIO, regex and

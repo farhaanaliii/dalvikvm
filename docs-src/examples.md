@@ -8,11 +8,8 @@ them from the repository root. The first six need no file
 and no arguments; the last two read a dex file.
 
 > [!IMPORTANT]
-> `smali_hello`, `hello_builder`, `hello_structs` and
-> `hello_raw` use dev front doors (the `smali!` macro, the
-> IR builder, structs and raw opcodes) and need a dev build. `embed_dex`,
-> `invoke_method`, `run_dex` and `inspect_dex` use the dex
-> library surface that {{version_short}} already has.
+> All examples build against {{version_short}}: smali, builder,
+> structs, raw opcodes and the dex library surface.
 
 Use `--release`. Interpreter examples in a debug build
 still work, they just run at debug speed, which tells you
@@ -317,7 +314,7 @@ is a smoke test, not a test suite; use
 | Symptom | Likely cause |
 | --- | --- |
 | `no example target named ...` | Not in the repository root, or a typo; example names use underscores |
-| Smali or builder example fails to compile | Building against {{version_short}}; those front doors are dev-only, use the pinned dev revision |
+| Smali or builder example fails to compile | Building against an older tag; use {{version_short}} or newer |
 | `class not found` from `run_dex` | The class name does not match a class defined in that dex; check with `inspect_dex` |
 | Guest exception as `Err` | Working as designed; the guest threw, and the error names the throwable |
 | Very slow run | Debug build; add `--release` |

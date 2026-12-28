@@ -10,10 +10,9 @@ emulator image and no JNI underneath.
 > [!IMPORTANT]
 > The downloadable release is `{{version}}`. Smali files, the IR
 > builder, IR structs, the `smali!` macro and the raw opcode
-> described on this site are unreleased dev work at `{{rev_short}}`,
-> labelled dev where it matters. The {{version_short}} release runs dex files,
-> directories of dex files, and jar/apk containers through the
-> `.dex` entries inside them.
+> described on this site are part of this release. It runs dex
+> and smali files, directories of them, and jar/apk containers
+> through the `.dex` and `.smali` entries inside them.
 
 Beta {{version}} · Linux x86_64 and arm64, Windows x86_64 ·
 DEX 035, 037, 038, 039 · interpreter, no JIT (no just-in-time
@@ -57,8 +56,7 @@ Full steps, checksums and the Termux route are in
 To embed dalvikvm in a Rust program instead, add this to the
 `[dependencies]` section of your `Cargo.toml`. It is a git
 dependency, not a crates.io release, and `rev` pins the exact
-dev commit this site describes, so your build does not drift
-when dev moves:
+release commit, so your build does not drift:
 
 ```toml
 [dependencies]
@@ -67,7 +65,7 @@ dalvikvm = { git = "https://github.com/farhaanaliii/dalvikvm", rev = "{{rev}}" }
 
 ## Terminal proof
 
-On a dev build, smali text runs directly, with no dex file
+Smali text runs directly, with no dex file
 anywhere. Save a `Hello.smali` (the full text is in
 [First run](first-run.md)) and run it:
 
@@ -129,8 +127,8 @@ are not bundled with dalvikvm. The rules are in
 
 | Fact | Measured |
 | --- | --- |
-| Tests | 684 passing on dev at {{rev_short}}; 508 in beta.3 |
-| Dev release-profile binary | 10.2 MB, Linux x86_64; {{version_short}} size differs |
+| Tests | 684 passing; 508 in beta.3 |
+| Release-profile binary | about 10.0 MB, Linux x86_64 |
 | Proven tools | ECJ 3.27.0, D8 8.2.47, R8 8.2.47, apksigner 0.9, manifest-merger 32.5.3 |
 | Unimplemented hits | 0 in frozen gate runs |
 
@@ -171,7 +169,7 @@ Java semantics where coverage exists.
 
 Proven means that exact tool version ran end to end on the
 tested workload and matched the recorded output, except R8
-on dev where valid dex differed from the host JVM. Kotlin is
+where valid dex differed from the host JVM. Kotlin is
 tried, not proven: one workload matched the oracle.
 Coverage is partial. Other tools, and other versions, may
 hit unimplemented natives and fail by name. The matrix,
@@ -197,9 +195,7 @@ JVM output; shrinking and renaming decisions differ.
 These are not five VMs. Every front door lowers to the same
 canonical Program IR, passes the same central validation,
 and executes on the same register interpreter. A fix or a
-speedup lands for all of them at once. The {{version_short}} release has only the
-dex front door; the other four are dev work, and each page
-says so where it matters.
+speedup lands for all of them at once. All five front doors are in this release.
 
 ## Embed it in Rust
 

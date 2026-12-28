@@ -1,6 +1,6 @@
 # Canonical IR spec
 
-Status: implemented on dev, unreleased. Dex and smali frontends
+Status: implemented and released in 0.2.0-beta.1. Dex and smali frontends
 lower into one canonical IR (`src/ir/mod.rs`); embedders build
 the same IR with `ProgramBuilder`. No writers. The IR carries no offsets and
 no pool indexes, branches are instruction indexes, references are

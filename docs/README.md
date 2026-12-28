@@ -7,11 +7,11 @@ the website. The generator in [`website/`](../website/README.md)
 builds them into the site with `python3 website/build.py`; edit the
 markdown here, never generated HTML.
 
-The downloadable release is `0.1.0-beta.3`. Smali input, the IR
+The downloadable release is `0.2.0-beta.1`. Smali input, the IR
 builder, IR structs, the `smali!` macro and the raw opcode are
-unreleased dev work, and each page labels them dev where it matters.
-The beta.3 release runs dex files, directories of dex files, and jar/apk
-containers through the `.dex` entries inside them.
+part of this release. It runs dex and smali files, directories
+of them, and jar/apk containers through the `.dex` and `.smali`
+entries inside them.
 
 ## Start
 
