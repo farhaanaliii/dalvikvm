@@ -1,7 +1,35 @@
 use super::*;
 use std::io::{Read, Seek, SeekFrom};
-use std::os::unix::fs::FileExt;
+#[cfg(unix)]
+use std::os::unix::fs::FileExt as _;
+#[cfg(windows)]
+use std::os::windows::fs::FileExt as _;
 use std::sync::Mutex;
+
+// Positional archive reads, one shape per platform: unix pread,
+// windows seek_read, seek plus read elsewhere.
+fn read_at(file: &std::fs::File, buf: &mut [u8], offset: u64) -> std::io::Result<usize> {
+    #[cfg(unix)]
+    return file.read_at(buf, offset);
+    #[cfg(windows)]
+    return file.seek_read(buf, offset);
+    #[cfg(not(any(unix, windows)))]
+    return (&*file).seek(SeekFrom::Start(offset)).and_then(|_| (&*file).read(buf));
+}
+fn read_exact_at(file: &std::fs::File, mut buf: &mut [u8], mut offset: u64) -> std::io::Result<()> {
+    while !buf.is_empty() {
+        match read_at(file, buf, offset) {
+            Ok(0) => return Err(std::io::ErrorKind::UnexpectedEof.into()),
+            Ok(n) => {
+                buf = &mut buf[n..];
+                offset += n as u64;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
 
 pub const MAX_ZIP_ENTRIES: usize = 1_000_000;
 pub const ZIP_ENTRY_BUFFER_BYTES: usize = 64 * 1024;
@@ -148,7 +176,7 @@ impl Read for EntryFile {
             self.pos += n as u64;
             return Ok(n);
         }
-        let n = self.file.read_at(&mut buf[..want], self.pos)?;
+        let n = read_at(&self.file, &mut buf[..want], self.pos)?;
         self.pos += n as u64;
         Ok(n)
     }
@@ -280,7 +308,7 @@ fn read_range(file: &std::fs::File, bytes: &Option<Arc<Vec<u8>>>, offset: u64, l
         }
         None => {
             out.resize(len, 0);
-            file.read_exact_at(out, offset)?;
+            read_exact_at(file, out, offset)?;
         }
     }
     Ok(())
@@ -687,7 +715,7 @@ pub fn parse_zip_dir_file(file: &mut std::fs::File) -> Option<ZipDir> {
     let tail_len = len.min(65557);
     let tail_start = len - tail_len;
     let mut tail = vec![0u8; tail_len as usize];
-    file.read_exact_at(&mut tail, tail_start).ok()?;
+    read_exact_at(file, &mut tail, tail_start).ok()?;
 
     let mut eocd = None;
     let mut i = tail.len() - 22;
@@ -714,13 +742,13 @@ pub fn parse_zip_dir_file(file: &mut std::fs::File) -> Option<ZipDir> {
             return None;
         }
         let mut locator = [0u8; 20];
-        file.read_exact_at(&mut locator, eocd - 20).ok()?;
+        read_exact_at(file, &mut locator, eocd - 20).ok()?;
         if locator[0..4] != [0x50, 0x4b, 0x06, 0x07] {
             return None;
         }
         let z64_offset = rd64(&locator, 8)?;
         let mut record = [0u8; 56];
-        file.read_exact_at(&mut record, z64_offset).ok()?;
+        read_exact_at(file, &mut record, z64_offset).ok()?;
         if record[0..4] != [0x50, 0x4b, 0x06, 0x06] {
             return None;
         }
