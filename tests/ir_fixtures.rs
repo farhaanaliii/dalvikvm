@@ -621,7 +621,8 @@ fn dex_counterparts_equal_diff_or_named_gap() {
     // shape. Dex and smali IR counts match per method except
     // Exceptions, whose hand-made dex try handler offset does not
     // name a handler and full emit rejects it visibly.
-    let pairs: [(&str, &[&str], &[&str], &[usize]); 5] = [
+    type ShapePair = (&'static str, &'static [&'static str], &'static [&'static str], &'static [usize]);
+    let pairs: [ShapePair; 5] = [
         (
             "Arithmetic",
             &[
