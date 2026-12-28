@@ -381,7 +381,7 @@ def audit_terminal_outputs():
             has_output = bool(nxt) and not nxt.startswith(("$ ", "PS> ", "```"))
             body = command[2:].strip() if command.startswith("$ ") else command[4:].strip()
             silent = body.startswith(SILENT_COMMANDS) or "D8 --output" in command or "D8 \\" in command or ("ecj.jar" in command and "-version" not in command)
-            reader_output = "com.example." in command or "run_dex" in command or "inspect_dex" in command or "pkg update" in command or "Get-FileHash" in command or "Get-Content" in command or "dalvikvm.exe -version" in command or "ecj.jar" in command or body.startswith(("git clone ", "cargo build ")) or "com.android.tools.r8.R8" in command or "ApkSignerTool" in command
+            reader_output = "com.example." in command or "run_dex" in command or "inspect_dex" in command or "pkg update" in command or "Get-FileHash" in command or "Get-Content" in command or "dalvikvm.exe -version" in command or "ecj.jar" in command or body.startswith(("git clone ", "cargo build ")) or "com.android.tools.r8.R8" in command or "ApkSignerTool" in command or "install.sh" in command or "install.ps1" in command
             if not has_output and not silent and not reader_output and "-version" not in command:
                 problems.append(f"{md_path.name}:{i+1}: command without output: {line}")
     if problems:
@@ -395,6 +395,9 @@ def main():
     (OUT / "docs").mkdir(parents=True)
     (OUT / "assets").mkdir()
     shutil.copy(SITE / "assets/favicon.svg", OUT / "assets/favicon.svg")
+    for name in ("install.sh", "install.ps1"):
+        shutil.copy(ROOT / name, OUT / name)
+    shutil.copy(SITE / "latest.json", OUT / "latest.json")
     rendered, index = [], []
     home_md = read_doc("index.md")
     home_body, home_toc = render_md(home_md, "", "")

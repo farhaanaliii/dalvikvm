@@ -15,6 +15,39 @@ use it as a Rust library, or build it in Termux on a phone.
 > are unreleased dev work; a source build from the dev
 > branch has them, the beta.3 download does not.
 
+## One-command install
+
+On Linux, including Termux:
+
+```bash
+$ curl -LsSf https://farhaanaliii.github.io/dalvikvm/install.sh | sh
+```
+
+On Windows, in PowerShell:
+
+```powershell
+PS> irm https://farhaanaliii.github.io/dalvikvm/install.ps1 | iex
+```
+
+The installer prints the version it is downloading, verifies
+the archive SHA256 before installing anything, puts the binary
+in your user bin folder (`~/.local/bin`, or `$PREFIX/bin` in
+Termux), adds that folder to `PATH` when it is missing, and
+finishes by printing the `-version` banner. Restart the shell
+afterwards if it added a `PATH` entry. It downloads the
+prebuilt release archive directly; it never compiles from
+source, and if no asset matches your platform it fails by name
+instead of falling back to a build. There is no macOS asset,
+so macOS uses the source build below.
+
+Pin an exact release instead of taking the current one by
+setting `DALVIKVM_VERSION` before running the same command,
+for example `DALVIKVM_VERSION=0.1.0-beta.3` on Linux or
+`$env:DALVIKVM_VERSION = "0.1.0-beta.3"` in PowerShell. A pin
+skips the current-release manifest and verifies against the
+`.sha256` file published beside that release archive.
+`DALVIKVM_INSTALL_DIR` overrides where the binary lands.
+
 ## Download a release
 
 Prebuilt beta.3 binaries are on the
@@ -205,8 +238,9 @@ Put the binary in a folder that is already on your `PATH`
 or call it by path, such as `./dalvikvm` or
 `.\dalvikvm.exe`. Until it is on `PATH`, the bare
 `dalvikvm` command will not be found, so use the path form.
-There is no installer state, no registry entry and no
-config directory, so moving the binary is the whole
+The one-command installer leaves no state beyond the binary
+and the `PATH` entry it added; there is no registry entry and
+no config directory, so moving the binary is the whole
 migration. If `dalvikvm -version` prints the banner and the
 smoke test above prints, install is done.
 
@@ -249,9 +283,10 @@ while the vendor properties name Farhan Ali.
 
 ## Updating
 
-Download routes update by replacing the binary: download
-the new archive, verify its checksum, unpack over the old
-folder or beside it, and re-run the smoke test. Source
+Download routes update by replacing the binary: run the
+one-command installer again, or download the new archive,
+verify its checksum, unpack over the old folder or beside it,
+and re-run the smoke test. Source
 routes update with `git pull` and a rebuild. Library routes
 update by changing `rev` in `Cargo.toml`, then running
 `cargo update -p dalvikvm` so `Cargo.lock` follows. Treat a
@@ -264,7 +299,9 @@ version with different build dates.
 
 ## Uninstalling
 
-Delete the binary and any archive or `Hello.smali` you
+Delete the binary from your user bin folder, remove the
+`PATH` entry if the installer added one and nothing else uses
+that folder, and delete any archive or `Hello.smali` you
 created. For a source build, delete the clone or run
 `cargo clean` inside it. For the library, remove the
 dependency from `Cargo.toml`. dalvikvm installs no service
