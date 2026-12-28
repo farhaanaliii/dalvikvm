@@ -142,10 +142,7 @@ def code_block(lang, code):
     else:
         copy_text = code
     label = "Copy"
-    count = len(code.splitlines()) or 1
-    lines_label = f"{count} line" if count == 1 else f"{count} lines"
     return (f'<div class="codeblock{term}"><div class="codehead">'
-            f'<span class="linecount">{lines_label}</span>'
             f'<button class="copy" type="button" '
             f'aria-label="{label}" data-label="{label}" '
             f'data-copy="{html.escape(copy_text, quote=True)}">{label}</button></div>'
@@ -228,7 +225,7 @@ def render_md(md, src_dir, page_dir):
             continue
         if "img.shields.io" in line:
             i += 1; continue
-        if not line.strip() or line.strip().startswith(("<div", "</div>", "<br")):
+        if not line.strip() or line.strip().startswith(("<!--", "<div", "</div>", "<br")):
             i += 1; continue
         buf = [line.strip()]; i += 1
         while i < len(lines) and lines[i].strip() and not re.match(r"(#{1,6}\s|```|>|\s*([-*+]|\d+\.)\s|\||\s*(-{3,}|\*{3,})\s*$)", lines[i]):
@@ -422,7 +419,7 @@ def main():
             t = sections[k+1].strip(); body_text = clean_text(sections[k+2])
             index.append({"title": re.sub(r"[`*]", "", t), "page": title,
                           "url": f"{page}#{slug(t)}", "text": body_text[:2000], "snippet": snippet(body_text)})
-    docs_index = "<h1>Documentation</h1><p>Guides first, reference when you need exact shapes. Beta 0.1.0-beta.3 is the downloadable release; smali, builder and other dev front doors are labelled where they differ.</p>" + "".join(f'<h2>{g}</h2><ul>' + "".join(f'<li><a href="{p.split("/")[1]}">{t}</a></li>' for gg,t,_,p in PAGES if gg==g) + "</ul>" for g in dict.fromkeys(g for g,_,_,_ in PAGES))
+    docs_index = f"<h1>Documentation</h1><p>Guides first, reference when you need exact shapes. Beta {VERSION} is the downloadable release; smali, builder and other dev front doors are labelled where they differ.</p>" + "".join(f'<h2>{g}</h2><ul>' + "".join(f'<li><a href="{p.split("/")[1]}">{t}</a></li>' for gg,t,_,p in PAGES if gg==g) + "</ul>" for g in dict.fromkeys(g for g,_,_,_ in PAGES))
     rendered.append(("Documentation", docs_index, "docs/index.html", "../", (), "", True))
     rendered.append(("Page not found", "<h1>Page not found</h1><p>That page does not exist. Start with <a href=\"/docs/install.html\">Install</a>, <a href=\"/docs/first-run.html\">First run</a>, the <a href=\"/docs/index.html\">documentation index</a>, or the <a href=\"/index.html\">home page</a>.</p>", "404.html", "", (), "", True))
     for entry in index:
@@ -431,8 +428,11 @@ def main():
             raise SystemExit(f"search snippet leak: {entry['url']}: {s}")
     search_index = json.dumps(index)
     for title, body, current, root, toc, pager, layout in rendered:
+        page_html = shell(title, body, current, root, toc, pager, layout, search_index)
+        if "opcode-table:" in page_html or "linecount" in page_html or re.search(r">\d+ lines?<", page_html):
+            raise SystemExit(f"generated marker leak in {current or 'index.html'}")
         out = OUT / (current if current else "index.html")
-        out.write_text(shell(title, body, current, root, toc, pager, layout, search_index))
+        out.write_text(page_html)
     (OUT / "search-index.json").write_text(search_index)
     print(f"built {len(rendered)} pages, {len(index)} search entries, "
           f"{commands} terminal commands audited -> {OUT}")

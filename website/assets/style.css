@@ -29,7 +29,7 @@ h1:hover .anchor,h2:hover .anchor,h3:hover .anchor{opacity:1}
 code{font:13.5px ui-monospace,SFMono-Regular,Consolas,monospace;background:var(--soft);
 padding:1px 5px;border-radius:4px}
 .codeblock{position:relative;margin:0 0 20px;border:1px solid var(--darkline);border-radius:8px;overflow:hidden;background:var(--dark)}
-.codehead{display:flex;justify-content:space-between;align-items:center;
+.codehead{display:flex;justify-content:flex-end;align-items:center;
 padding:6px 12px;border-bottom:1px solid var(--darkline);color:#8b98a5;
 font:12px ui-monospace,SFMono-Regular,Consolas,monospace}
 .codeblock pre{margin:0;padding:12px 0;overflow:auto;white-space:pre;overflow-wrap:normal;word-break:normal}
