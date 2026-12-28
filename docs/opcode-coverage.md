@@ -1,6 +1,6 @@
 # Opcode coverage
 
-Every standard Dalvik mnemonic maps into the canonical IR. The mapping is total, not sampled: if a dex file contains a standard instruction, the frontend has a defined lowering for it, and the interpreter has a defined execution for the IR kind it becomes.
+Every standard Dalvik mnemonic in opcode range 0x00 to 0xe2 maps into the canonical IR: 218 mnemonics, covered by 31 IR kinds plus 4 modern kinds, 35 kinds total. Quickened odex opcodes are not standard input and are not claimed. The mapping is total, not sampled: if a dex file contains a standard instruction, the frontend has a defined lowering for it, and the interpreter has a defined execution for the IR kind it becomes.
 
 ## The numbers
 
@@ -9,7 +9,8 @@ Every standard Dalvik mnemonic maps into the canonical IR. The mapping is total,
 | Standard mnemonics mapped | 218 of 218 |
 | Custom fused variants | 19, classified as non-input |
 | Modern kinds in the frozen opcode set | 4 |
-| Unused opcode values | 0xfc and 0xfd, rejected by frontends |
+| Unused in standard range | 0x3e-0x43, 0x73, 0x79, 0x7a, 0x7b-0x7e, rejected or payload-only as specified |
+| Modern unused values | 0xfc and 0xfd, rejected by frontends |
 
 Fused variants are internal interpreter optimizations. They never appear in input, so a dex or smali program cannot depend on them, and they can change without breaking anyone's bytecode.
 

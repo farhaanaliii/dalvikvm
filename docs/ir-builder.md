@@ -4,17 +4,29 @@ Dex and smali are not the only front doors. You can build a program in Rust and 
 
 ## Fluent builder
 
+Complete builder program from the `hello_builder` example, minus its shared run helper:
+
 ```rust
-builder.class("LHello;", Access::PUBLIC, |class| {
-    class.method("main", |method| {
-        method.const_string(text, "Hello, world!");
-        method.invoke_virtual(
-            "Ljava/io/PrintStream;", "println",
-            "(Ljava/lang/String;)V", &[out, text]);
+use std::sync::Arc;
+use dalvikvm::dex::DexFile;
+use dalvikvm::ir::{Access, ProgramBuilder};
+
+fn main() {
+    let mut builder = ProgramBuilder::new();
+    builder.class("LHello;", Access::PUBLIC, |class| {
+        class.method("main", "([Ljava/lang/String;)V", Access::PUBLIC | Access::STATIC, |method| {
+            let out = method.local();
+            let text = method.local();
+            method
+                .sget_object(out, "Ljava/lang/System;", "out", "Ljava/io/PrintStream;")
+                .const_string(text, "Hello, world!")
+                .invoke_virtual("Ljava/io/PrintStream;", "println", "(Ljava/lang/String;)V", &[out, text])
+                .return_void();
+        });
     });
-});
-let program = builder.build().unwrap();
-let dex = Arc::new(DexFile::from_program(&program).unwrap());
+    let program = builder.build().unwrap();
+    let _dex = Arc::new(DexFile::from_program(&program).unwrap());
+}
 ```
 
 Descriptors are typed, references are interned for you, labels and try ranges are builder state, and validation is central: an invalid program is rejected by name at build time, not discovered mid-run.
@@ -29,7 +41,7 @@ When a typed helper does not cover an instruction, `raw` takes an opcode number 
 
 ## No writers, on purpose
 
-There is no dex writer and no smali printer. The VM reads, builds and executes; it does not emit bytecode. Programs you build exist to run.
+There is no dex writer and no smali printer in dalvikvm. The VM reads, builds and executes; it does not emit bytecode. That is different from guest tools such as D8 or apksigner writing files while they run: those writes are the guest program's, not a VM writer API.
 
 ## Why build programs instead of writing dex
 

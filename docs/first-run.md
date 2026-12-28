@@ -1,6 +1,6 @@
 # First run
 
-You need one dex file and the name of a class with a `main` method. That is the whole contract.
+You need one dex file and the name of a class with a `main(String[])` method. Dex is Android's bytecode format. The downloadable beta.3 loads dex and `classes.dex` inside jar/apk containers; smali files below need a dev build.
 
 ```bash
 $ dalvikvm -cp classes.dex com.example.Main
@@ -33,7 +33,7 @@ hello from smali
 
 ## Run a real tool
 
-Dex-packaged developer tools run the same way. D8 dexing class files, and ECJ compiling Java source:
+Dex-packaged developer tools run the same way, when you supply the tool dex/jar and its inputs. D8 dexing class files, and ECJ compiling Java source:
 
 ```bash
 $ dalvikvm -cp d8.dex com.android.tools.r8.D8 --output ./build/ build/classes/
@@ -55,7 +55,7 @@ $ dalvikvm -cp tool.dex com.example.Tool --input in.txt --verbose
 (expected: your tool's own output; exit code is the guest's System.exit code)
 ```
 
-The guest sees `--input`, `in.txt` and `--verbose` in its `String[]` args. If the guest calls `System.exit(n)`, dalvikvm exits with that code, so shell scripts and CI steps can branch on it exactly like they would with any other command line tool. An uncaught guest exception prints the guest stack trace and exits non-zero.
+The guest sees `--input`, `in.txt` and `--verbose` in its `String[]` args. If the guest calls `System.exit(n)`, dalvikvm exits with that code, so shell scripts and CI steps can branch on it exactly like they would with any other command line tool. An uncaught guest exception prints the guest stack trace and exits non-zero. Argument and load errors also exit non-zero with usage or a named error; `-help`, `-version` and a guest `System.exit(0)` exit 0.
 
 ## Reading files and writing output
 
@@ -77,7 +77,6 @@ $ dalvikvm -cp build/classes.dex com.example.Main
 Three steps, no JDK, no Android SDK. Each tool runs as a plain dex program on the same interpreter, and the output of one is the input of the next. This pipeline is part of the frozen gate the project runs before releases: the ECJ and D8 outputs must stay byte-identical to the recorded reference outputs.
 
 ## Common first-run errors
-````
 
 | Error shape | What it means |
 | --- | --- |
@@ -94,4 +93,4 @@ Everything the guest prints goes to your stdout and stderr unchanged. dalvikvm a
 
 ## Help
 
-`dalvikvm -help` prints the full option list: classpath forms, system properties, heap and stack sizes, verbose tags, profile counters, unimplemented-native reporting, instruction budgets and parse threads, plus the long list of Android launcher options accepted for script compatibility. Options asking for something the VM does not do print a one-line notice and the program still runs.
+`dalvikvm -help` prints the full option list and exits 0: classpath forms, system properties, heap and stack sizes, verbose tags, profile counters, unimplemented-native reporting, `--max-steps` instruction budget and parse threads, plus Android launcher options accepted for script compatibility. Options asking for something the VM does not do print a one-line `dalvikvm: notice:` and the program still runs. There is no `-jar` option; put the archive on `-cp` and name the class.

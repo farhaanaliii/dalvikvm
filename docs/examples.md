@@ -59,10 +59,9 @@ $ cargo run --release -q --example inspect_dex -- classes.dex
 (expected: dex version, file size, strings/types/protos/fields/methods/classes counts, then defined classes; every number is your file's)
 ```
 
-`run_dex` executes the shipped fixture dex. `inspect_dex` prints the header, table counts and defined classes without running anything. [run_dex source](https://github.com/farhaanaliii/dalvikvm/blob/main/examples/run_dex.rs), [inspect_dex source](https://github.com/farhaanaliii/dalvikvm/blob/main/examples/inspect_dex.rs)
+`run_dex` executes the dex file you pass it; the command above needs your own `classes.dex` and class name. `inspect_dex` prints the header, table counts and defined classes without running anything. [run_dex source](https://github.com/farhaanaliii/dalvikvm/blob/main/examples/run_dex.rs), [inspect_dex source](https://github.com/farhaanaliii/dalvikvm/blob/main/examples/inspect_dex.rs)
 
 ## Which example should you read first
-``````````````
 
 | You want to | Start with |
 | --- | --- |
@@ -73,7 +72,7 @@ $ cargo run --release -q --example inspect_dex -- classes.dex
 | Call guest methods and handle errors | invoke_method |
 | Run or inspect a dex file on disk | run_dex, inspect_dex |
 
-Each example runs as-is from a fresh clone. No fixture you must build before the first hello works, and each one prints exactly what this page says it prints.
+The hello, embed and invoke examples run as-is from a fresh clone and print exactly what this page says. `run_dex` and `inspect_dex` need a dex file you supply.
 
 ## From example to your own program
 
@@ -106,3 +105,5 @@ Use `--release`. Interpreter examples in a debug build still work, they just run
 ## Output discipline
 
 Each block above shows the command and the output it produces. Where the output depends on a file you supply, the line is labelled expected and describes the shape, not a fabricated result. The `-q` flag keeps Cargo quiet so the output shown is the whole output, not a trimmed version of it.
+
+That is every standalone example except `run_dex` and `inspect_dex`, which need your dex file. Running them all is a smoke test, not a test suite; use `cargo test --profile fast-release --tests` for that.

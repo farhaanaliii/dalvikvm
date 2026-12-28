@@ -1,7 +1,6 @@
 # Classpath
 
-The classpath says where code loads from. Entries are separated the usual way for your platform, and these forms mix freely:
-``````````````````
+Dev classpath forms are below. Beta.3 is narrower: dex files, directories of dex, and jar/apk containers only through `classes.dex`; it does not load `.smali` entries. Entries are separated by `:` on Linux/Termux and `;` on Windows, and dev forms mix freely:
 
 | Entry | What loads |
 | --- | --- |
@@ -18,7 +17,7 @@ Some tools ship as a jar carrying `classes.dex` plus resource files the tool rea
 
 ## Duplicates and order
 
-Entries load in sorted order. If two entries define the same class, the first definition wins, so classpath order is how you shadow a class on purpose.
+Classpath entries are consulted in the order you list them. Inside one archive or directory, entries load in sorted name order. If two units define the same class, the first definition encountered wins, so classpath order is how you shadow a class on purpose.
 
 ## What does not load
 
@@ -51,4 +50,4 @@ It is not a Java classpath. JVM `.class` files, `.java` source and native `.so` 
 
 ## Order in practice
 
-Entries are consulted in classpath order and archive entries load in sorted entry-name order, so the same command loads the same program every run. That determinism matters when a tool jar carries several dex files: classes resolve across all of them as one program, and a shadow copy placed earlier wins deliberately, never by filesystem luck.
+That determinism matters when a tool jar carries several dex files on dev: classes resolve across all of them as one program, and a shadow copy placed earlier on the classpath wins deliberately, never by filesystem luck.

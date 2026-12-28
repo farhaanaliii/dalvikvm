@@ -24,10 +24,14 @@ Invoke-polymorphic and invoke-custom have IR homes with bootstrap, lambda, metho
 
 ## No writers
 
-There is no dex writer and no smali printer, on purpose. The IR is an execution format, not a round-trip format. Programs enter, validate, link and run. Nothing emits bytecode.
+There is no dex writer and no smali printer in dalvikvm, on purpose. The IR is an execution format, not a round-trip format. Guest tools writing dex or APK files during a run are guest programs doing file output, not a VM writer.
 
 The full specification, including instruction kinds and the leak checks that keep offsets and pool indexes out, lives in the repository [docs/ir-spec](https://github.com/farhaanaliii/dalvikvm/blob/main/docs/ir-spec/README.md).
 
 ## Reading the full spec
 
 This page is the user-facing summary. The repository spec carries instruction kinds, payload shapes and the leak checks that keep byte offsets and pool indexes out of the IR. If you are building programs through structs or the raw opcode path, read the full spec before depending on operand shapes.
+
+## What this summary does not specify
+
+Operand shapes for every instruction kind, payload layouts and the exact validation rules are in the repository spec linked above. Do not depend on undocumented struct fields across revisions; pin the git revision and treat IR changes as API changes until a stable release says otherwise.

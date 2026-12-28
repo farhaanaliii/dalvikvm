@@ -60,7 +60,7 @@ def inline(text, src_dir, page_dir):
     text = html.escape(text)
     text = re.sub(r"!\[([^\]]*)\]\(([^)]+)\)", r"\1", text)
     def link(m):
-        return f'<a href="{html.escape(rewrite_link(html.unescape(m.group(2)), src_dir, page_dir), quote=True)}">{m.group(1)}</a>'
+        u=rewrite_link(html.unescape(m.group(2)), src_dir, page_dir); ext=' rel="noopener"' if u.startswith(('http://','https://')) else ''; return f'<a href="{html.escape(u, quote=True)}"{ext}>{m.group(1)}</a>'
     text = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", link, text)
     text = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", text)
     text = re.sub(r"(?<!\w)\*([^*\n]+)\*(?!\w)", r"<em>\1</em>", text)
@@ -81,12 +81,13 @@ TOKEN = re.compile(
     r"|(?P<flag>--?[a-zA-Z][\w-]*)")
 
 def highlight(code, lang):
-    if lang in ("bash", "sh", "console", "terminal"):
+    if lang in ("bash", "sh", "console", "terminal", "powershell"):
         out = []
         for line in code.splitlines():
-            if line.startswith("$ "):
-                out.append('<span class="t-prompt">$</span> '
-                           f'<span class="t-cmd">{html.escape(line[2:])}</span>')
+            if line.startswith(("$ ", "PS> ")):
+                prompt, cmd = ("$", line[2:]) if line.startswith("$ ") else ("PS&gt;", line[4:])
+                out.append(f'<span class="t-prompt">{prompt}</span> '
+                           f'<span class="t-cmd">{html.escape(cmd)}</span>')
             elif line.strip():
                 out.append(f'<span class="t-out">{html.escape(line)}</span>')
             else:
@@ -102,9 +103,22 @@ def highlight(code, lang):
     return "".join(out)
 
 def code_block(lang, code):
-    term = " terminal" if lang in ("bash", "sh", "console", "terminal") else ""
-    return (f'<div class="codeblock{term}"><button class="copy" type="button">Copy</button>'
-            f'<pre><code class="language-{html.escape(lang)}">{highlight(code, lang)}</code></pre></div>')
+    term = " terminal" if lang in ("bash", "sh", "console", "terminal", "powershell") else ""
+    if term:
+        cmds, cur = [], None
+        for line in code.splitlines():
+            if line.startswith(("$ ", "PS> ")):
+                if cur is not None: cmds.append(cur)
+                cur = line[2:] if line.startswith("$ ") else line[4:]
+            elif cur is not None and cur.rstrip().endswith("\\"):
+                cur = cur.rstrip()[:-1] + line.strip()
+        if cur is not None: cmds.append(cur)
+        copy_text = "\n".join(cmds)
+    else:
+        copy_text = code
+    return (f'<div class="codeblock{term}"><button class="copy" type="button" '
+            f'aria-label="Copy commands" data-copy="{html.escape(copy_text, quote=True)}">Copy</button>'
+            f'<pre tabindex="0"><code class="language-{html.escape(lang)}">{highlight(code, lang)}</code></pre></div>')
 
 def diagram():
     boxes = [
@@ -113,7 +127,7 @@ def diagram():
         ("Canonical Program IR", "interned ids, instruction indexes"),
         ("Linker + predecode", "targets resolved, caches baked in"),
         ("Register interpreter", "one execution path, no JIT"),
-        ("Native Rust bodies", "class library as host code"),
+        ("Native Rust bodies", "class library calls, served in parallel with guest bytecode"),
     ]
     parts = ['<figure class="diagram" role="img" aria-label="Execution pipeline diagram">']
     for i, (title, sub) in enumerate(boxes):
@@ -121,7 +135,7 @@ def diagram():
             parts.append('<div class="darrow" aria-hidden="true">&#8595;</div>')
         parts.append(f'<div class="dbox"><strong>{title}</strong><span>{sub}</span></div>')
     parts.append("<figcaption>Dex and smali lower to one IR and execute through "
-                 "one interpreter. Builder and struct programs enter at the IR.</figcaption></figure>")
+                 "one interpreter. Builder, struct, macro and raw-opcode programs enter at the IR. Native class-library calls are served by Rust bodies during execution, not as a final stage.</figcaption></figure>")
     return "".join(parts)
 
 def render_md(md, src_dir, page_dir):
@@ -154,7 +168,7 @@ def render_md(md, src_dir, page_dir):
             head = [c.strip() for c in line.strip().strip("|").split("|")]; i += 2; rows = []
             while i < len(lines) and lines[i].strip().startswith("|"):
                 rows.append([c.strip() for c in lines[i].strip().strip("|").split("|")]); i += 1
-            th = "".join(f"<th>{inline(c, src_dir, page_dir)}</th>" for c in head)
+            th = "".join(f'<th scope="col">{inline(c, src_dir, page_dir)}</th>' for c in head)
             trs = "".join("<tr>" + "".join(f"<td>{inline(c, src_dir, page_dir)}</td>" for c in r) + "</tr>" for r in rows)
             out.append(f'<div class="tablewrap"><table><thead><tr>{th}</tr></thead><tbody>{trs}</tbody></table></div>')
             continue
@@ -183,7 +197,7 @@ def render_md(md, src_dir, page_dir):
         if not line.strip() or line.strip().startswith(("<div", "</div>", "<br")):
             i += 1; continue
         buf = [line.strip()]; i += 1
-        while i < len(lines) and lines[i].strip() and not re.match(r"(#{1,6}\s|```|>|\s*([-*+]|\d+\.)\s|\|)", lines[i]):
+        while i < len(lines) and lines[i].strip() and not re.match(r"(#{1,6}\s|```|>|\s*([-*+]|\d+\.)\s|\||\s*(-{3,}|\*{3,})\s*$)", lines[i]):
             buf.append(lines[i].strip()); i += 1
         out.append(f"<p>{inline(' '.join(buf), src_dir, page_dir)}</p>")
     return "\n".join(out), toc
@@ -191,12 +205,12 @@ def render_md(md, src_dir, page_dir):
 
 def sidebar(current, root):
     parts = ['<input class="search" id="search" type="search" placeholder="Search docs  ( / )" aria-label="Search docs">'
-             '<div class="results" id="results"></div>']
+             '<div class="results" id="results" role="listbox" aria-label="Search results"></div>']
     group = None
     for g, title, _, page in PAGES:
         if g != group:
             parts.append(f"<h4>{g}</h4>"); group = g
-        on = ' class="on"' if page == current else ""
+        on = ' class="on" aria-current="page"' if page == current else ""
         parts.append(f'<a{on} href="{root}{page}">{title}</a>')
     return "".join(parts)
 
@@ -216,16 +230,17 @@ Windows and Linux, and a library for Rust programs that execute dex.</p>
 <li><a href="{root}docs/classpath.html">Classpath</a></li>
 <li><a href="{root}docs/embedding.html">Embedding in Rust</a></li>
 <li><a href="{root}docs/ir-builder.html">IR builder</a></li>
-<li><a href="{root}docs/ir-spec.html">Canonical IR spec</a></li></ul></div>
+<li><a href="{root}docs/ir-spec.html">Canonical IR spec</a></li>
+<li><a href="{root}docs/opcode-coverage.html">Opcode coverage</a></li></ul></div>
 <div><h4>Project</h4><ul>
 <li><a href="{GH}">GitHub</a></li>
 <li><a href="{GH}/blob/main/CHANGELOG.md">Changelog</a></li>
 <li><a href="{GH}/blob/main/CONTRIBUTING.md">Contributing</a></li>
 <li><a href="{GH}/blob/main/SECURITY.md">Security</a></li>
 <li><a href="{GH}/blob/main/CODE_OF_CONDUCT.md">Code of conduct</a></li>
-<li><a href="{GH}/blob/main/LICENSE">License (GPL-3.0)</a></li></ul></div>
+<li><a href="{GH}/blob/main/LICENSE">Licence (GPL-3.0-only)</a></li></ul></div>
 </div>
-<div class="footbase"><span>dalvikvm {VERSION}, GPL-3.0</span>
+<div class="footbase"><span>dalvikvm {VERSION}, GPL-3.0-only</span>
 <span>Independent clean-room reimplementation. Not affiliated with Google LLC
 or the Android Open Source Project.</span>
 <span>Android, Dalvik and ART are trademarks of Google LLC, used only to
@@ -236,14 +251,15 @@ TEMPLATE = (SITE / "templates/page.html").read_text()
 CSS = (SITE / "assets/style.css").read_text()
 JS = (SITE / "assets/site.js").read_text()
 
+DESCRIPTIONS = {"dalvikvm":"Run Dalvik dex and smali without Android or a JDK, as a binary or embedded in Rust.","Install":"Install dalvikvm on Linux, Windows or Termux, or use it as a Rust library.","First run":"Run your first dex or smali program with dalvikvm.","Classpath":"How dalvikvm classpath entries, archives, resources and duplicates work.","Examples":"Standalone dalvikvm examples, smallest first, with commands and output.","Embedding in Rust":"Embed dalvikvm in a Rust program and call guest methods.","IR builder":"Build dalvikvm programs in Rust with the IR builder, structs and raw opcodes.","Compatibility":"What dalvikvm proves, what is partial, and how failures are named.","Canonical IR spec":"The canonical Program IR every dalvikvm front door lowers into.","Opcode coverage":"Dalvik opcode coverage and canonicalisation in dalvikvm.","Page not found":"This dalvikvm page does not exist.","Documentation":"dalvikvm documentation guides and reference."}
 def shell(title, body, current, root, toc=(), pager="", layout=True, search_index="[]"):
     toc_html = ""
     if toc:
         toc_html = '<aside class="toc"><h4>On this page</h4>' + "".join(
             f'<a class="l{l}" href="#{s}">{html.escape(re.sub(r"[`*]", "", t))}</a>' for l, t, s in toc) + "</aside>"
-    main = (f'<div class="layout"><aside class="side">{sidebar(current, root)}</aside>'
-            f'<main>{body}{pager}</main>{toc_html}</div>') if layout else f'<div class="home">{body}</div>'
-    page = TEMPLATE.replace("{{TITLE}}", html.escape(title)).replace("{{ROOT}}", root)
+    main = (f'<div class="layout"><aside class="side" aria-label="Documentation">{sidebar(current, root)}</aside>'
+            f'<main id="main">{body}{pager}</main>{toc_html}</div>') if layout else f'<div class="home">{body}</div>'
+    page = TEMPLATE.replace("{{TITLE}}", html.escape(title)).replace("{{ROOT}}", root).replace("{{DESCRIPTION}}", html.escape(DESCRIPTIONS.get(title, DESCRIPTIONS["dalvikvm"]), quote=True))
     page = page.replace("{{VERSION}}", VERSION).replace("{{CSS}}", CSS).replace("{{JS}}", JS)
     page = page.replace("{{MAIN}}", main).replace("{{FOOTER}}", footer(root))
     return page.replace("{{SEARCH_INDEX}}", search_index)
@@ -261,20 +277,20 @@ def audit_terminal_outputs():
         in_bash = False
         for i, line in enumerate(lines):
             if line.strip().startswith("```"):
-                in_bash = line.strip() == "```bash"
+                in_bash = line.strip() in ("```bash", "```powershell")
                 continue
             if not in_bash:
                 continue
             if "..." in line and "(output varies)" not in line:
                 problems.append(f"{md_path.name}:{i+1}: truncated output marker: {line}")
-            if not line.startswith("$ "):
+            if not line.startswith(("$ ", "PS> ")):
                 continue
             commands += 1
             j = i
             while lines[j].rstrip().endswith("\\"):
                 j += 1
             nxt = lines[j + 1].strip() if j + 1 < len(lines) else ""
-            if not nxt or nxt.startswith("$ ") or nxt.startswith("```"):
+            if not nxt or nxt.startswith(("$ ", "PS> ")) or nxt.startswith("```"):
                 problems.append(f"{md_path.name}:{i+1}: command without output: {line}")
     if problems:
         raise SystemExit("terminal output audit failed:\n" + "\n".join(problems))
@@ -289,28 +305,34 @@ def main():
     shutil.copy(SITE / "assets/favicon.svg", OUT / "assets/favicon.svg")
     rendered, index = [], []
     home_md = (DOCS / "index.md").read_text()
-    home_body, _ = render_md(home_md.replace("{{DIAGRAM}}", ""), "", "")
-    home_body = home_body.replace("<h2 id=\"how-it-runs\">How it runs", diagram() + "<h2 id=\"how-it-runs\">How it runs", 1) if "{{DIAGRAM}}" in home_md else home_body
-    # diagram marker was removed before render; insert before its heading text block
-    if 'class="diagram"' not in home_body and "{{DIAGRAM}}" in home_md:
-        home_body = home_body.replace("How it runs", "How it runs", 1)
-    rendered.append(("dalvikvm", home_body, "", "", (), "", False))
-    index.append({"title": "dalvikvm", "page": "Home", "url": "index.html",
-                  "text": re.sub(r"\s+", " ", re.sub(r"[#>*`|\[\]()]", " ", home_md))[:4000]})
+    home_body, home_toc = render_md(home_md, "", "")
+    # {{DIAGRAM}} paragraph becomes the rendered diagram under its heading.
+    home_body = home_body.replace("<p>{{DIAGRAM}}</p>", diagram())
+    rendered.append(("dalvikvm", home_body, "", "", home_toc, "", True))
+    home_clean = re.sub(r"\s+", " ", re.sub(r"[#>*`|\[\]()]", " ", home_md)).strip()
+    index.append({"title": "dalvikvm", "page": "Home", "url": "index.html", "text": home_clean[:4000], "snippet": home_clean[:180]})
+    for level, t, s in home_toc:
+        index.append({"title": re.sub(r"[`*]", "", t), "page": "Home", "url": f"index.html#{s}", "text": t, "snippet": t})
     flat = [(t, p) for _, t, _, p in PAGES]
     for idx, (group, title, src, page) in enumerate(PAGES):
         md = (DOCS / src).read_text()
         body, toc = render_md(md, "", "docs")
         pager = '<div class="pager">'
-        pager += f'<a href="../{flat[idx-1][1]}">&larr; {flat[idx-1][0]}</a>' if idx else "<span></span>"
-        pager += f'<a href="../{flat[idx+1][1]}">{flat[idx+1][0]} &rarr;</a>' if idx + 1 < len(flat) else "<span></span>"
+        pager += f'<a href="../{flat[idx-1][1]}"><small>Previous</small>{flat[idx-1][0]}</a>' if idx else "<span></span>"
+        pager += f'<a href="../{flat[idx+1][1]}" class="next"><small>Next</small>{flat[idx+1][0]}</a>' if idx + 1 < len(flat) else "<span></span>"
         pager += "</div>"
         rendered.append((title, body, page, "../", toc, pager, True))
-        index.append({"title": title, "page": group, "url": page,
-                      "text": re.sub(r"\s+", " ", re.sub(r"[#>*`|\[\]()]", " ", md))[:4000]})
-        for level, t, s in toc:
+        clean = lambda x: re.sub(r"\s+", " ", re.sub(r"[#>*`|\[\]()]", " ", x)).strip()
+        index.append({"title": title, "page": group, "url": page, "text": clean(md)[:4000], "snippet": clean(md)[:180]})
+        sections = re.split(r"(?m)^(#{2,3})\s+(.+)$", md)
+        # sections: pre, hashes, title, body, hashes, title, body...
+        for k in range(1, len(sections) - 2, 3):
+            t = sections[k+1].strip(); body_text = clean(sections[k+2])
             index.append({"title": re.sub(r"[`*]", "", t), "page": title,
-                          "url": f"{page}#{s}", "text": t})
+                          "url": f"{page}#{slug(t)}", "text": body_text[:2000], "snippet": body_text[:180]})
+    docs_index = "<h1>Documentation</h1><p>Guides first, reference when you need exact shapes. Beta 0.1.0-beta.3 is the downloadable release; smali, builder and other dev front doors are labelled where they differ.</p>" + "".join(f'<h2>{g}</h2><ul>' + "".join(f'<li><a href="{p.split("/")[1]}">{t}</a></li>' for gg,t,_,p in PAGES if gg==g) + "</ul>" for g in dict.fromkeys(g for g,_,_,_ in PAGES))
+    rendered.append(("Documentation", docs_index, "docs/index.html", "../", (), "", True))
+    rendered.append(("Page not found", "<h1>Page not found</h1><p>That page does not exist. Start with <a href=\"docs/install.html\">Install</a>, <a href=\"docs/first-run.html\">First run</a>, or the <a href=\"index.html\">home page</a>.</p>", "404.html", "", (), "", True))
     search_index = json.dumps(index)
     for title, body, current, root, toc, pager, layout in rendered:
         out = OUT / (current if current else "index.html")
