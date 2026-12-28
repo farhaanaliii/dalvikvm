@@ -147,11 +147,13 @@ tests/*_security.rs, tests/esec_*, tests/remsec_*, tests/riosec_*,
                      malformed inputs)
 tests/common/mod.rs          shared helpers for the security suites
 scripts/regenerate_fixtures.py      fixture regeneration, authors only
-scripts/bump-version.py             version bump, syncs all repeats
+scripts/render-docs.py              renders README/docs from templates
+scripts/bump-version.py             version bump, one source + render
 scripts/check-version.py            version consistency check, CI
 scripts/bench_stages.py             ECJ/D8/sign stage bench, single or A/B, separate medians
 examples/            library-API examples; keep them compiling
-docs/                user guides + reference summaries, markdown one source
+docs-src/            user guide templates, {{version}} placeholders
+docs/                generated markdown for GitHub, do not edit
 website/             static site generator, template, assets; dist/ generated
 COMPATIBILITY.md     implemented class-library surface, by package
 ```
@@ -766,12 +768,13 @@ or slower. Retrying needs a profile showing the bottleneck moved:
 
 ## Versioning and releases
 
-- Single source of truth: `[package] version` in `Cargo.toml`. Places
-  that repeat it: `Cargo.lock` dalvikvm entry, `README.md` badge,
-  version-output example and release archive names, `docs/*.md`
-  (including prerelease shorthand and pinned git revs), `website/`
-  files, and `CHANGELOG.md` latest release heading. The website
-  generator reads `Cargo.toml` for its header/footer version.
+- Single source of truth: `[package] version` plus
+  `[package.metadata.dalvikvm] pinned_rev` in `Cargo.toml`.
+  `README.template.md` and `docs-src/*.md` use `{{version}}`,
+  `{{version_short}}`, `{{tag}}`, `{{rev}}` placeholders;
+  `scripts/render-docs.py` renders committed `README.md`/`docs/*.md`
+  for GitHub and the website builds from the same templates.
+  Edit templates, never generated files. Historical literals stay.
   Release-notes files, changelog body, test counts, binary sizes
   and `Built:` lines stay manual; see `CONTRIBUTING.md`.
   Historical release notes and old changelog headings never change.
@@ -781,9 +784,9 @@ or slower. Retrying needs a profile showing the bottleneck moved:
   entry.
 - Never edit a repeated version by hand. Bump with
   `python3 scripts/bump-version.py [--rev <commit>] X.Y.Z`, which
-  syncs all repeats including shorthand and, with `--rev`, rev pins.
-  Verify with `python3 scripts/check-version.py`; CI runs it on code
-  commits only, docs-only commits skip CI.
+  writes Cargo.toml only and renders README/docs from templates.
+  Verify with `python3 scripts/check-version.py`; CI runs it when
+  code, templates or generated docs change.
 - Releases are tag-triggered only: push tag `vX.Y.Z` matching
   `Cargo.toml`, the release workflow verifies the match, builds
   archives plus checksums, and creates a draft release. No separate

@@ -1,3 +1,5 @@
+<!-- Generated from docs-src/examples.md by scripts/render-docs.py. Edit the template, not this file. -->
+
 # Examples
 
 Smallest first. Each example is one standalone file in the

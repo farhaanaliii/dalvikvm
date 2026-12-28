@@ -83,31 +83,31 @@ code.
 
 ## Versioning and releases
 
-The single source of truth for the version is `[package] version` in
-`Cargo.toml`. Every other place that repeats it is synced by script,
-never edited by hand:
-
-- `Cargo.lock` (the dalvikvm package entry)
-- `README.md` badge, version-output example, archive names
-- `docs/*.md` banners, archive names, prerelease shorthand
-  (for example `beta.3`), pinned git `rev` values
-- `website/` files (the generator reads `Cargo.toml` for the
-  header and footer version, so those need no repeat)
-- `CHANGELOG.md` latest release heading
+The single source of truth is `Cargo.toml`: `[package] version`
+plus `[package.metadata.dalvikvm] pinned_rev`. Current-version
+spots in `README.template.md` and `docs-src/*.md` are templates
+using `{{version}}`, `{{version_short}}`, `{{version_badge}}`,
+`{{tag}}`, `{{rev}}` and `{{rev_short}}`.
+`scripts/render-docs.py` renders them to committed `README.md`
+and `docs/*.md`, so GitHub markdown reads correctly and the
+website builds from the same templates. Edit templates, never
+generated files. Historical facts (old changelog headings,
+release notes, shipped test counts) stay literal.
 
 Scripts:
 
+- `python3 scripts/render-docs.py [--check]` renders or verifies
+  the generated markdown.
 - `python3 scripts/bump-version.py [--dry-run] [--rev <commit>] X.Y.Z`
-  sets the version in `Cargo.toml` and syncs all of the above,
-  adding the changelog heading under `[Unreleased]`. `--rev` also
-  moves the pinned git revision and its short form in docs; without
-  it the pin is reported unchanged. It does not commit, tag, or
-  release. A stable version while docs still say `beta.N` is refused
-  until that wording is rewritten by hand.
-- `python3 scripts/check-version.py [--list]` verifies every repeat,
-  shorthand and rev pin agrees. CI runs it on code commits, and the
-  release workflow separately verifies the pushed tag matches
-  `Cargo.toml` and derives archive names, checksums and the
+  writes only `Cargo.toml`, `Cargo.lock`, the changelog heading,
+  then renders. `--rev` moves the one `pinned_rev`. It does not
+  commit, tag, or release. A stable version while templates use
+  `{{version_short}}` prerelease wording is refused until that
+  wording is rewritten.
+- `python3 scripts/check-version.py` verifies `Cargo.lock`, the
+  changelog heading and generated docs match the one source. CI
+  runs it; the release workflow verifies the tag matches
+  `Cargo.toml` and derives archives, checksums and the
   prerelease flag from the tag.
 
 Still manual at release time: the new

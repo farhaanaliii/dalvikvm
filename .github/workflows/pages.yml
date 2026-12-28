@@ -4,7 +4,8 @@ on:
   push:
     branches: [main]
     paths:
-      - "docs/**"
+      - "docs-src/**"
+      - "scripts/render-docs.py"
       - "website/**"
       - "Cargo.toml"
       - ".github/workflows/pages.yml"

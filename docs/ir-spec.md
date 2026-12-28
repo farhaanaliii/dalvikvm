@@ -1,3 +1,5 @@
+<!-- Generated from docs-src/ir-spec.md by scripts/render-docs.py. Edit the template, not this file. -->
+
 # Canonical IR spec
 
 Dex and smali are two spellings of the same program.
@@ -5,7 +7,7 @@ dalvikvm makes that literal: on dev, both frontends lower
 into one canonical Program IR, and only the IR executes.
 There is no dex execution path and no smali execution path
 to drift apart. Embedders build the same IR with
-`ProgramBuilder` or from the structs directly. Beta.3 has
+`ProgramBuilder` or from the structs directly. The beta.3 release has
 no IR surface; this page describes dev work, unreleased.
 
 This page is the user-facing summary. The full

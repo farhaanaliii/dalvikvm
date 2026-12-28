@@ -1,3 +1,5 @@
+<!-- Generated from docs-src/index.md by scripts/render-docs.py. Edit the template, not this file. -->
+
 # Run Dalvik dex without Android or a JDK.
 
 dalvikvm executes Dalvik dex bytecode directly on Windows and
@@ -11,7 +13,7 @@ emulator image and no JNI underneath.
 > The downloadable release is `0.1.0-beta.3`. Smali files, the IR
 > builder, IR structs, the `smali!` macro and the raw opcode
 > described on this site are unreleased dev work at `ca4954a`,
-> labelled dev where it matters. Beta.3 runs dex files,
+> labelled dev where it matters. The beta.3 release runs dex files,
 > directories of dex files, and jar/apk containers through the
 > `.dex` entries inside them.
 
@@ -21,6 +23,8 @@ native compilation) · GPL-3.0-only
 [Download](https://github.com/farhaanaliii/dalvikvm/releases) ·
 [First run](first-run.md) ·
 [GitHub](https://github.com/farhaanaliii/dalvikvm)
+
+Built and maintained by [Farhan Ali](https://github.com/farhaanaliii).
 
 ## Install and run
 
@@ -195,7 +199,7 @@ JVM output; shrinking and renaming decisions differ.
 These are not five VMs. Every front door lowers to the same
 canonical Program IR, passes the same central validation,
 and executes on the same register interpreter. A fix or a
-speedup lands for all of them at once. Beta.3 has only the
+speedup lands for all of them at once. The beta.3 release has only the
 dex front door; the other four are dev work, and each page
 says so where it matters.
 

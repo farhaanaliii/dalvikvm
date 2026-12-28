@@ -1,3 +1,5 @@
+<!-- Generated from docs-src/classpath.md by scripts/render-docs.py. Edit the template, not this file. -->
+
 # Classpath
 
 The classpath is where code and resources load from. It is
@@ -20,7 +22,7 @@ On dev, these forms mix freely in one classpath:
 | `tool.jar` / `app.apk` | The `.dex` and `.smali` entries inside, at any path in the archive |
 | `build/classes/` | The top-level `.dex` and `.smali` files in that directory |
 
-Beta.3 is narrower in exactly one way: there is no smali
+The beta.3 release is narrower in exactly one way: there is no smali
 input. A beta.3 classpath is dex files, directories of dex
 files, and jar/apk containers contributing their `.dex`
 entries. Everything else on this page, order, duplicates,
@@ -89,7 +91,7 @@ Archive details that matter:
 A directory entry loads its top-level `.dex` and `.smali`
 files only: no recursion into subdirectories, hidden files
 included, extension match case-insensitive, in sorted
-file-name order on dev. Beta.3 directories load top-level
+file-name order on dev. The beta.3 release's directories load top-level
 `.dex` files the same way, except the order is the
 filesystem's, not sorted, so do not depend on duplicate
 resolution inside a beta.3 directory.

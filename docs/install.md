@@ -1,3 +1,5 @@
+<!-- Generated from docs-src/install.md by scripts/render-docs.py. Edit the template, not this file. -->
+
 # Install
 
 dalvikvm is one binary. There is no JDK to install, no
@@ -129,7 +131,7 @@ Rust toolchain of 1.89 or newer, the same floor as building
 the binary. The [embedding guide](embedding.md) shows the
 smallest complete program, and [Examples](examples.md)
 walks through the runnable examples in the repository.
-Beta.3 as a library exposes dex parsing, the `Vm` and the
+The beta.3 release as a library exposes dex parsing, the `Vm` and the
 interpreter; the `ir` module, builder and `smali!` macro
 are dev-only, so code using them needs the pinned dev
 revision, not the beta.3 tag.
@@ -181,7 +183,7 @@ $ dalvikvm -cp Hello.smali Hello
 hello from smali
 ```
 
-Beta.3 does not load `.smali` files, so on beta.3 use a dex
+The beta.3 release does not load `.smali` files, so on beta.3 use a dex
 you already have instead. The repository ships one, and a
 source clone can run it directly:
 

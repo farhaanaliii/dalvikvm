@@ -12,6 +12,11 @@ on:
       - "build.rs"
       - ".github/workflows/ci.yml"
       - "scripts/check-version.py"
+      - "scripts/render-docs.py"
+      - "README.template.md"
+      - "docs-src/**"
+      - "docs/**"
+      - "README.md"
   pull_request:
     branches: [main, dev]
     paths:
@@ -23,6 +28,11 @@ on:
       - "build.rs"
       - ".github/workflows/ci.yml"
       - "scripts/check-version.py"
+      - "scripts/render-docs.py"
+      - "README.template.md"
+      - "docs-src/**"
+      - "docs/**"
+      - "README.md"
 
 permissions:
   contents: read

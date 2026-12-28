@@ -1,3 +1,5 @@
+<!-- Generated from docs-src/README.md by scripts/render-docs.py. Edit the template, not this file. -->
+
 # dalvikvm documentation
 
 These markdown files are the one source for both GitHub reading and
@@ -8,7 +10,7 @@ markdown here, never generated HTML.
 The downloadable release is `0.1.0-beta.3`. Smali input, the IR
 builder, IR structs, the `smali!` macro and the raw opcode are
 unreleased dev work, and each page labels them dev where it matters.
-Beta.3 runs dex files, directories of dex files, and jar/apk
+The beta.3 release runs dex files, directories of dex files, and jar/apk
 containers through the `.dex` entries inside them.
 
 ## Start

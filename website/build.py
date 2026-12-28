@@ -1,20 +1,25 @@
 #!/usr/bin/env python3
-"""Build the dalvikvm website from docs/ markdown.
+"""Build the dalvikvm website from docs-src/ templates.
 
-One source: docs/*.md render on GitHub as markdown and here as the
-website. Curated guides and reference summaries only; repo files such
+One source: docs-src/*.md templates render to committed docs/*.md
+for GitHub (scripts/render-docs.py) and here as the website. Curated guides and reference summaries only; repo files such
 as changelog, contributing, security and license stay GitHub links.
 Output: website/dist (generated, never committed).
 """
-import html, json, re, shutil
+import html, importlib.util, json, re, shutil
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SITE = Path(__file__).resolve().parent
-DOCS = ROOT / "docs"
+DOCS = ROOT / "docs-src"
 OUT = SITE / "dist"
 GH = "https://github.com/farhaanaliii/dalvikvm"
-VERSION = re.search(r'(?m)^version = "([^"]+)"', (ROOT / "Cargo.toml").read_text()).group(1)
+_spec = importlib.util.spec_from_file_location("render_docs", ROOT / "scripts/render-docs.py")
+_render = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(_render)
+VALUES = _render.values(ROOT)
+VERSION = VALUES["version"]
+def read_doc(name):
+    return _render.render_text((DOCS / name).read_text(), VALUES)
 
 # group, title, markdown source, output page
 PAGES = [
@@ -250,7 +255,8 @@ def footer(root):
 <div><div class="footbrand">dalvikvm</div>
 <p>Run Dalvik dex without Android or a JDK. One Rust binary for
 Windows and Linux, and a library for Rust programs that execute dex.</p>
-<p>Beta software. Coverage is partial and failures are named, never faked.</p></div>
+<p>Beta software. Coverage is partial and failures are named, never faked.</p>
+<p>Built and maintained by <a href="https://github.com/farhaanaliii">Farhan Ali</a>.</p></div>
 <div><h4>Product</h4><ul>
 <li><a href="{root}docs/install.html">Install</a></li>
 <li><a href="{GH}/releases">Download</a></li>
@@ -390,7 +396,7 @@ def main():
     (OUT / "assets").mkdir()
     shutil.copy(SITE / "assets/favicon.svg", OUT / "assets/favicon.svg")
     rendered, index = [], []
-    home_md = (DOCS / "index.md").read_text()
+    home_md = read_doc("index.md")
     home_body, home_toc = render_md(home_md, "", "")
     # {{DIAGRAM}} paragraph becomes the rendered diagram under its heading.
     home_body = home_body.replace("<p>{{DIAGRAM}}</p>", diagram())
@@ -405,7 +411,7 @@ def main():
                       "snippet": snippet(body_text)})
     flat = [(t, p) for _, t, _, p in PAGES]
     for idx, (group, title, src, page) in enumerate(PAGES):
-        md = (DOCS / src).read_text()
+        md = read_doc(src)
         body, toc = render_md(md, "", "docs")
         pager = '<div class="pager">'
         pager += f'<a href="../{flat[idx-1][1]}"><small>Previous</small>{flat[idx-1][0]}</a>' if idx else "<span></span>"
@@ -429,7 +435,7 @@ def main():
     search_index = json.dumps(index)
     for title, body, current, root, toc, pager, layout in rendered:
         page_html = shell(title, body, current, root, toc, pager, layout, search_index)
-        if "opcode-table:" in page_html or "linecount" in page_html or re.search(r">\d+ lines?<", page_html):
+        if re.search(r"\{\{(version|tag|rev)", page_html) or "opcode-table:" in page_html or "linecount" in page_html or re.search(r">\d+ lines?<", page_html):
             raise SystemExit(f"generated marker leak in {current or 'index.html'}")
         out = OUT / (current if current else "index.html")
         out.write_text(page_html)

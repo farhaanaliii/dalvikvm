@@ -1,3 +1,5 @@
+<!-- Generated from docs-src/embedding.md by scripts/render-docs.py. Edit the template, not this file. -->
+
 # Embedding in Rust
 
 dalvikvm is a library first and a binary second. If your
@@ -20,7 +22,7 @@ heap), `interp` (execute methods, initialize classes) and,
 on dev, `ir` (build programs directly). Every other module
 is an implementation detail whose types carry invariants
 safe code must not forge; they are hidden or crate-private
-and may change without notice. Beta.3 exposes `dex`, `vm`
+and may change without notice. The beta.3 release exposes `dex`, `vm`
 and `interp`; the `ir` module, the builder and the
 `smali!` macro are dev-only.
 

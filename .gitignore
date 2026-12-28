@@ -11,3 +11,4 @@
 
 tmp
 website/dist/
+__pycache__/

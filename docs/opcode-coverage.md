@@ -1,3 +1,5 @@
+<!-- Generated from docs-src/opcode-coverage.md by scripts/render-docs.py. Edit the template, not this file. -->
+
 # Opcode coverage
 
 Every standard Dalvik mnemonic in opcode range 0x00 to 0xe2
@@ -10,7 +12,7 @@ it becomes. Quickened odex opcodes are not standard input
 and are not claimed.
 
 This is dev surface: the canonical IR, the smali frontend
-and the raw opcode path are unreleased. Beta.3 executes dex
+and the raw opcode path are unreleased. The beta.3 release executes dex
 through the same interpreter core without exposing the IR,
 so instruction coverage there is a property of the binary,
 not an API.

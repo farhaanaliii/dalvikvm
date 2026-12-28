@@ -1,3 +1,5 @@
+<!-- Generated from docs-src/first-run.md by scripts/render-docs.py. Edit the template, not this file. -->
+
 # First run
 
 You need one dex file and the name of a class with a
