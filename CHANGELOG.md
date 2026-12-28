@@ -2,11 +2,21 @@
 
 ## [Unreleased]
 
+Unreleased on dev, version unchanged. This is the canonical
+IR work: dex and smali are two frontends into one
+`dalvikvm::ir::Program`, embedders can build that IR with
+`ProgramBuilder` and the `ClassDef`/`MethodDef` structs or
+embed smali with `smali!`, and method handles, call sites,
+and lambdas run. No dex writer, no smali writer, no JIT.
+Parameter annotations are in the IR from both frontends and
+do not reach reflection yet. See README Architecture and
+Use as a Library, the central statements.
+
 - Library: `dalvikvm::smali!` embeds a smali string literal
   through the existing `parse_smali` path, with the same
   validation and line errors. See README Use as a Library.
 - Smali input: a `.smali` file on the classpath now runs
-  through a minimal smali frontend into the same canonical IR
+  through the smali frontend into the same canonical IR
   as dex and the same interpreter; unsupported directives and
   mnemonics fail by name. A `.smali` class argument and
   `.class` or `.java` classpath entries fail by name with
@@ -21,9 +31,10 @@
   annotations, parameter names, referenced payloads, and
   debug info lower into the IR; dex parameter annotations
   read into the same aligned IR home and parameter
-  annotations do not reach reflection yet. Static field initial values and method
-  handle and method type annotation values fail by name
-  as having no IR home yet. One
+  annotations do not reach reflection yet. Static field
+  initial values and method handle and method type
+  annotation values have typed IR homes from both
+  frontends. One
   `.smali` file may define several classes in sequence, a
   local extension; a duplicate class inside one file fails
   by name, duplicates across separate units keep the first
