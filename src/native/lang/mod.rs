@@ -659,6 +659,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             let mut param_types = Vec::new();
             let mut access_flags = 0x0001;
             let mut exact_found = false;
+            let mut declaring_desc = class_desc.clone();
 
             for chain_desc in &chain {
                 for dex in &ctx.vm.dex_files {
@@ -674,6 +675,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
 
                                 if is_exact {
                                     exact_found = true;
+                                    declaring_desc = chain_desc.clone();
                                     access_flags = m.access_flags;
 
                                     if let Some(rtype) = dex.get_type_name(proto.return_type_idx) {
@@ -734,6 +736,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                             };
                             if is_exact {
                                 exact_found = true;
+                                declaring_desc = format!("L{clean};");
                                 ret_desc = cand_ret;
                                 param_types = cand_params.iter().map(|ptype| ctx.vm.heap.get_or_create_class_object(ptype)).collect();
                                 access_flags = if is_private {
@@ -761,6 +764,9 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                 }
             }
 
+            if !exact_found {
+                declaring_desc = "Ljava/lang/Object;".to_string();
+            }
             if !exact_found
                 && let Some(want) = &want_params {
                 param_types = want.iter().map(|ptype| ctx.vm.heap.get_or_create_class_object(ptype)).collect();
@@ -774,7 +780,8 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
 
             let mut fields = crate::hash::InternalMap::default();
             fields.insert(crate::vm::FIELD_NAME.to_string(), name_id);
-            fields.insert(crate::vm::FIELD_DECLARING_CLASS.to_string(), class_id);
+            let declaring_id = ctx.vm.get_or_create_class_object(&declaring_desc);
+            fields.insert(crate::vm::FIELD_DECLARING_CLASS.to_string(), declaring_id);
             fields.insert("returnType".to_string(), ret_id);
             fields.insert(crate::vm::FIELD_PARAMETER_TYPES.to_string(), param_arr);
             fields.insert(crate::vm::FIELD_MODIFIERS.to_string(), access_flags);
@@ -1114,10 +1121,51 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
 
         ("java/lang/Class", "getConstructor") | ("java/lang/Class", "getDeclaredConstructor") => {
             let class_id = ctx.this();
+            let class_desc = match ctx.vm.heap.get(class_id) {
+                Some(DalvikObject::Class(desc)) => desc.clone(),
+                _ => String::new(),
+            };
+            let want_params: Vec<String> = match ctx.args.get(1).and_then(|&id| ctx.vm.heap.get(id)) {
+                Some(DalvikObject::Array { data: ArrayData::Object(elems), .. }) => elems.iter().map(|&id| match ctx.vm.heap.get(id) {
+                    Some(DalvikObject::Class(desc)) => desc.clone(),
+                    _ => String::new(),
+                }).collect(),
+                _ => Vec::new(),
+            };
+            let mut modifiers = 0x0001;
+            for dex in &ctx.vm.dex_files {
+                let Some(def) = dex.find_class(&class_desc) else { continue };
+                let mut declared = false;
+                let mut found = None;
+                for method in &def.direct_methods {
+                    let Some((_, name, proto)) = dex.get_method(method.method_idx) else { continue };
+                    if name != "<init>" {
+                        continue;
+                    }
+                    declared = true;
+                    let parameters: Vec<String> = proto.parameters.iter()
+                        .map(|&idx| dex.get_type_name(idx as u32).unwrap_or("").to_string()).collect();
+                    if parameters == want_params {
+                        found = Some(method.access_flags);
+                    }
+                }
+                let found = found.filter(|access| ctx.method == "getDeclaredConstructor" || access & 0x0001 != 0);
+                match found {
+                    Some(access) => modifiers = access,
+                    None if declared || !want_params.is_empty() => {
+                        return Some(Err(format!(
+                            "java.lang.NoSuchMethodException: {}.<init>({})",
+                            clean_class_name(&class_desc).replace('/', "."),
+                            want_params.iter().map(|desc| clean_class_name(desc).replace('/', ".")).collect::<Vec<_>>().join(", ")
+                        )));
+                    }
+                    None => {}
+                }
+                break;
+            }
             let mut c_fields = crate::hash::InternalMap::default();
             c_fields.insert(crate::vm::FIELD_DECLARING_CLASS.to_string(), class_id);
-            c_fields.insert(crate::vm::FIELD_MODIFIERS.to_string(), 0x0001);
-
+            c_fields.insert(crate::vm::FIELD_MODIFIERS.to_string(), modifiers);
             if let Some(&param_arr_id) = ctx.args.get(1) {
                 c_fields.insert(crate::vm::FIELD_PARAMETER_TYPES.to_string(), param_arr_id);
             } else {
@@ -1125,15 +1173,12 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                     element_type: crate::vm::intern_class_name("Ljava/lang/Class;"),
                     data: ArrayData::Object(Vec::new()),
                 });
-
                 c_fields.insert(crate::vm::FIELD_PARAMETER_TYPES.to_string(), empty_arr);
             }
-
             let cid = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/lang/reflect/Constructor;"),
                 fields: c_fields.into(),
             });
-
             Some(ctx.ok_val(cid as u64))
         }
 

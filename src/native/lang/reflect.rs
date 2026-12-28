@@ -1231,28 +1231,43 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/lang/reflect/Method", "getAnnotation")
-        | ("java/lang/reflect/Method", "getDeclaredAnnotation") => {
-            let this_id = ctx.this();
-            let ann_class_id = ctx.arg(1);
-            let ann_obj = super::annotation::get_method_annotation(ctx.vm, this_id, ann_class_id);
-
-            Some(ctx.ok_val(ann_obj as u64))
+        | ("java/lang/reflect/Method", "getDeclaredAnnotation")
+        | ("java/lang/reflect/Constructor", "getAnnotation")
+        | ("java/lang/reflect/Constructor", "getDeclaredAnnotation") => {
+            let constructor = ctx.class == "java/lang/reflect/Constructor";
+            match super::annotation::get_executable_annotation(ctx.vm, ctx.this(), ctx.arg(1), constructor) {
+                Ok(ann_obj) => Some(ctx.ok_val(ann_obj as u64)),
+                Err(err) => Some(Err(err)),
+            }
         }
 
-        ("java/lang/reflect/Method", "isAnnotationPresent") => {
-            let this_id = ctx.this();
-            let ann_class_id = ctx.arg(1);
-            let ann_obj = super::annotation::get_method_annotation(ctx.vm, this_id, ann_class_id);
-
-            Some(ctx.ok_bool(ann_obj != 0))
+        ("java/lang/reflect/Method", "isAnnotationPresent")
+        | ("java/lang/reflect/Constructor", "isAnnotationPresent") => {
+            let constructor = ctx.class == "java/lang/reflect/Constructor";
+            match super::annotation::get_executable_annotation(ctx.vm, ctx.this(), ctx.arg(1), constructor) {
+                Ok(ann_obj) => Some(ctx.ok_bool(ann_obj != 0)),
+                Err(err) => Some(Err(err)),
+            }
         }
 
         ("java/lang/reflect/Method", "getAnnotations")
-        | ("java/lang/reflect/Method", "getDeclaredAnnotations") => {
-            let this_id = ctx.this();
-            let arr_id = super::annotation::get_method_annotations_array(ctx.vm, this_id);
+        | ("java/lang/reflect/Method", "getDeclaredAnnotations")
+        | ("java/lang/reflect/Constructor", "getAnnotations")
+        | ("java/lang/reflect/Constructor", "getDeclaredAnnotations") => {
+            let constructor = ctx.class == "java/lang/reflect/Constructor";
+            match super::annotation::get_executable_annotations_array(ctx.vm, ctx.this(), constructor) {
+                Ok(arr_id) => Some(ctx.ok_val(arr_id as u64)),
+                Err(err) => Some(Err(err)),
+            }
+        }
 
-            Some(ctx.ok_val(arr_id as u64))
+        ("java/lang/reflect/Method", "getParameterAnnotations")
+        | ("java/lang/reflect/Constructor", "getParameterAnnotations") => {
+            let constructor = ctx.class == "java/lang/reflect/Constructor";
+            match super::annotation::get_parameter_annotations_array(ctx.vm, ctx.this(), constructor) {
+                Ok(arr_id) => Some(ctx.ok_val(arr_id as u64)),
+                Err(err) => Some(Err(err)),
+            }
         }
 
         ("java/lang/reflect/Method", "invoke") => {

@@ -308,106 +308,124 @@ pub fn get_field_annotations_array(vm: &mut Vm, field_id: u32) -> u32 {
     })
 }
 
-pub fn get_method_annotation(vm: &mut Vm, method_id: u32, ann_class_id: u32) -> u32 {
-    let (mname, dclass_desc) = match vm.heap.get(method_id) {
-        Some(DalvikObject::Instance { fields, .. }) => {
-            let name_id = fields.get(crate::vm::FIELD_NAME).copied().unwrap_or(0);
-            let name = vm.heap.get_string(name_id).unwrap_or("").to_string();
-            let dclass_id = fields.get(crate::vm::FIELD_DECLARING_CLASS).copied().unwrap_or(0);
-            let dclass = match vm.heap.get(dclass_id) {
-                Some(DalvikObject::Class(d)) => d.clone(),
-                _ => String::new(),
-            };
-
-            (name, dclass)
-        }
-
-        _ => return 0,
-    };
-
-    let req_ann_desc = match vm.heap.get(ann_class_id) {
-        Some(DalvikObject::Class(d)) => d.clone(),
-        Some(DalvikObject::Instance { class_name, .. }) => class_name.to_string(),
-        _ => return 0,
-    };
-
-    let norm_req = normalize_name(&req_ann_desc);
-
-    let mut target_ann = None;
-
-    for dex in &vm.dex_files {
-        if let Some(def) = dex.find_class(&dclass_desc) {
-            for m in def.direct_methods.iter().chain(def.virtual_methods.iter()) {
-                if let Some((_, name, _)) = dex.get_method(m.method_idx)
-                    && name == mname
-                    && let Some(list) = def.method_annotations.get(&m.method_idx) {
-                    for ann in list {
-                        if normalize_name(&ann.type_name) == norm_req {
-                            target_ann = Some(ann.clone());
-                            break;
-                        }
-                    }
-                }
-            }
-
-            break;
-        }
-    }
-
-    if let Some(ann) = target_ann {
-        instantiate_annotation(vm, &ann)
-    } else {
-        0
-    }
+struct Executable {
+    name: String,
+    declaring: String,
+    parameters: Vec<String>,
+    return_type: Option<String>,
 }
 
-pub fn get_method_annotations_array(vm: &mut Vm, method_id: u32) -> u32 {
-    let (mname, dclass_desc) = match vm.heap.get(method_id) {
-        Some(DalvikObject::Instance { fields, .. }) => {
-            let name_id = fields.get(crate::vm::FIELD_NAME).copied().unwrap_or(0);
-            let name = vm.heap.get_string(name_id).unwrap_or("").to_string();
-            let dclass_id = fields.get(crate::vm::FIELD_DECLARING_CLASS).copied().unwrap_or(0);
-            let dclass = match vm.heap.get(dclass_id) {
-                Some(DalvikObject::Class(d)) => d.clone(),
-                _ => String::new(),
-            };
-
-            (name, dclass)
-        }
-
-        _ => return 0,
+fn executable(vm: &Vm, id: u32, constructor: bool) -> Result<Executable, String> {
+    let kind = if constructor { "Constructor" } else { "Method" };
+    let fields = match vm.heap.get(id) {
+        Some(DalvikObject::Instance { fields, .. }) => fields,
+        _ => return Err(format!("java.lang.NoSuchMethodError: {kind} receiver is not a reflection object")),
     };
+    let name = if constructor {
+        "<init>".to_string()
+    } else {
+        fields.get(crate::vm::FIELD_NAME).and_then(|&name_id| vm.heap.get_string(name_id)).filter(|name| !name.is_empty()).map(str::to_string)
+            .ok_or_else(|| "java.lang.NoSuchMethodError: Method has no name".to_string())?
+    };
+    let declaring = fields.get(crate::vm::FIELD_DECLARING_CLASS).and_then(|&class_id| match vm.heap.get(class_id) {
+        Some(DalvikObject::Class(desc)) => Some(desc.clone()),
+        _ => None,
+    }).ok_or_else(|| format!("java.lang.NoSuchMethodError: {kind} {name} has no declaring class"))?;
+    let parameter_types = fields.get(crate::vm::FIELD_PARAMETER_TYPES).copied()
+        .ok_or_else(|| format!("java.lang.NoSuchMethodError: {kind} {declaring}->{name} has no parameter types"))?;
+    let parameters = match vm.heap.get(parameter_types) {
+        Some(DalvikObject::Array { data: ArrayData::Object(elems), .. }) => elems.iter().map(|&class_id| match vm.heap.get(class_id) {
+            Some(DalvikObject::Class(desc)) => Ok(desc.clone()),
+            _ => Err(format!("java.lang.NoSuchMethodError: {kind} {declaring}->{name} parameter type is not a Class")),
+        }).collect::<Result<Vec<_>, _>>()?,
+        _ => return Err(format!("java.lang.NoSuchMethodError: {kind} {declaring}->{name} parameter types are not an array")),
+    };
+    let return_type = if constructor {
+        None
+    } else {
+        Some(fields.get("returnType").and_then(|&class_id| match vm.heap.get(class_id) {
+            Some(DalvikObject::Class(desc)) => Some(desc.clone()),
+            _ => None,
+        }).ok_or_else(|| format!("java.lang.NoSuchMethodError: Method {declaring}->{name} has no return type"))?)
+    };
+    Ok(Executable { name, declaring, parameters, return_type })
+}
 
-    let mut matching_anns = Vec::new();
-
+fn executable_annotations(vm: &Vm, id: u32, constructor: bool) -> Result<(Vec<EncodedAnnotation>, Vec<Vec<EncodedAnnotation>>), String> {
+    let exe = executable(vm, id, constructor)?;
+    let mut class_in_dex = false;
+    let mut declared_constructor = false;
     for dex in &vm.dex_files {
-        if let Some(def) = dex.find_class(&dclass_desc) {
-            for m in def.direct_methods.iter().chain(def.virtual_methods.iter()) {
-                if let Some((_, name, _)) = dex.get_method(m.method_idx)
-                    && name == mname
-                    && let Some(list) = def.method_annotations.get(&m.method_idx) {
-                    for ann in list {
-                        if !ann.type_name.starts_with("Ldalvik/annotation/") {
-                            matching_anns.push(ann.clone());
-                        }
-                    }
-                }
+        let Some(def) = dex.find_class(&exe.declaring) else { continue };
+        class_in_dex = true;
+        for method in def.direct_methods.iter().chain(def.virtual_methods.iter()) {
+            let Some((_, name, proto)) = dex.get_method(method.method_idx) else { continue };
+            if name == "<init>" {
+                declared_constructor = true;
             }
-
-            break;
+            let parameters: Vec<String> = proto.parameters.iter().map(|&idx| dex.get_type_name(idx as u32).unwrap_or("").to_string()).collect();
+            let return_type = dex.get_type_name(proto.return_type_idx).unwrap_or("");
+            if name == exe.name && parameters == exe.parameters
+                && exe.return_type.as_deref().is_none_or(|want| want == return_type) {
+                let annotations = def.method_annotations.get(&method.method_idx).cloned().unwrap_or_default();
+                let mut parameter_annotations = def.parameter_annotations.get(&method.method_idx).cloned()
+                    .unwrap_or_else(|| vec![Vec::new(); exe.parameters.len()]);
+                if parameter_annotations.len() > exe.parameters.len() {
+                    return Err(format!(
+                        "java.lang.NoSuchMethodError: {}->{}{} has {} parameter annotation lists for {} parameters",
+                        exe.declaring, exe.name, exe.parameters.concat(), parameter_annotations.len(), exe.parameters.len()
+                    ));
+                }
+                parameter_annotations.resize_with(exe.parameters.len(), Vec::new);
+                return Ok((annotations, parameter_annotations));
+            }
         }
+        break;
     }
-
-    let mut anns = Vec::new();
-
-    for ann in matching_anns {
-        anns.push(instantiate_annotation(vm, &ann));
+    let signature = format!("({}){}", exe.parameters.concat(), exe.return_type.as_deref().unwrap_or("V"));
+    let native = crate::vm::native_method_overloads(&normalize_name(&exe.declaring), &exe.name)
+        .is_some_and(|(_, overloads)| overloads.contains(&signature.as_str()));
+    if !class_in_dex || native || (constructor && !declared_constructor && exe.parameters.is_empty()) {
+        return Ok((Vec::new(), vec![Vec::new(); exe.parameters.len()]));
     }
+    Err(format!("java.lang.NoSuchMethodError: {}->{}{} is not declared", exe.declaring, exe.name, signature))
+}
 
+fn annotations_array(vm: &mut Vm, annotations: &[EncodedAnnotation]) -> u32 {
+    let anns = annotations.iter()
+        .filter(|ann| !ann.type_name.starts_with("Ldalvik/annotation/"))
+        .map(|ann| instantiate_annotation(vm, ann))
+        .collect();
     vm.heap.alloc(DalvikObject::Array {
         element_type: crate::vm::intern_class_name("Ljava/lang/annotation/Annotation;"),
         data: ArrayData::Object(anns),
     })
+}
+
+pub fn get_executable_annotation(vm: &mut Vm, id: u32, ann_class_id: u32, constructor: bool) -> Result<u32, String> {
+    let req_ann_desc = match vm.heap.get(ann_class_id) {
+        Some(DalvikObject::Class(desc)) => desc.clone(),
+        Some(DalvikObject::Instance { class_name, .. }) => class_name.to_string(),
+        _ => return Err("java.lang.NullPointerException: annotation class is null".to_string()),
+    };
+    let (annotations, _) = executable_annotations(vm, id, constructor)?;
+    let norm_req = normalize_name(&req_ann_desc);
+    Ok(annotations.iter().find(|ann| normalize_name(&ann.type_name) == norm_req)
+        .map(|ann| instantiate_annotation(vm, ann)).unwrap_or(0))
+}
+
+pub fn get_executable_annotations_array(vm: &mut Vm, id: u32, constructor: bool) -> Result<u32, String> {
+    let (annotations, _) = executable_annotations(vm, id, constructor)?;
+    Ok(annotations_array(vm, &annotations))
+}
+
+pub fn get_parameter_annotations_array(vm: &mut Vm, id: u32, constructor: bool) -> Result<u32, String> {
+    let (_, parameter_annotations) = executable_annotations(vm, id, constructor)?;
+    let inner = parameter_annotations.iter().map(|list| annotations_array(vm, list)).collect();
+    Ok(vm.heap.alloc(DalvikObject::Array {
+        element_type: crate::vm::intern_class_name("[Ljava/lang/annotation/Annotation;"),
+        data: ArrayData::Object(inner),
+    }))
 }
 
 pub fn sig_to_type_name(sig: &str) -> String {

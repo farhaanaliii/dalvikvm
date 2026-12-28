@@ -41,8 +41,10 @@ per file is a local extension. Try/catch ranges, class,
 field, method, and parameter annotations, parameter
 names, referenced payloads, and debug info lower into
 the IR; dex parameter annotations read into the same
-aligned IR home and parameter annotations do not reach
-reflection yet.
+aligned IR home; parameter annotations reach reflection
+through `Method.getParameterAnnotations` and
+`Constructor.getParameterAnnotations`, and constructor
+annotations through the `Constructor` annotation methods.
 Static field initial values, including method handle and
 method type values, and method handle and method type
 annotation values have typed IR homes from both frontends.
