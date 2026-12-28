@@ -152,7 +152,7 @@ def code_block(lang, code):
             f'aria-label="{label}" data-label="{label}" '
             f'data-copy="{html.escape(copy_text, quote=True)}">{label}</button></div>'
             f'<pre tabindex="0"><code class="language-{html.escape(lang)}">'
-            f'{numbered_lines(highlight(code, lang))}</code></pre></div>')
+            f'{highlight(code, lang) if term else numbered_lines(highlight(code, lang))}</code></pre></div>')
 
 def diagram():
     boxes = [
