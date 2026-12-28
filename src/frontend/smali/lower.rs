@@ -1557,10 +1557,11 @@ mod tests {
     }
 
     #[test]
-    fn annotation_nesting_has_no_cap_today() {
-        // Current behavior pinned as is: no depth cap in the smali
-        // parser or ast_value. A cap is a separate decision.
-        let depth = 80;
+    fn annotation_nesting_depth_is_bounded() {
+        // Nesting past the dex frontend's depth bound fails by
+        // name instead of overflowing recursive lower and drop;
+        // ordinary nesting under it still lowers whole.
+        let depth = 32;
         let mut text = String::from(".class Lx;\n.super Ljava/lang/Object;\n.annotation runtime LMeta;\n");
         for level in 0..depth {
             text.push_str(&format!("{}n{level} = .subannotation LInner;\n", " ".repeat(level + 1)));
@@ -1577,6 +1578,12 @@ mod tests {
             annotation = next;
         }
         assert_eq!(annotation.elements[0].1, AnnotationValue::Boolean(true));
+        let mut deep = String::from(".class Lx;\n.super Ljava/lang/Object;\n.annotation runtime LMeta;\n");
+        for level in 0..80 {
+            deep.push_str(&format!("n{level} = .subannotation LInner;\n"));
+        }
+        let error = parse_all(&deep).unwrap_err();
+        assert_eq!(error.message, "annotation nesting exceeds depth 64");
     }
 
 
