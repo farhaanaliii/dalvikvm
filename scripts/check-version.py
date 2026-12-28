@@ -18,12 +18,12 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def main():
-    cargo = (ROOT / "Cargo.toml").read_text()
+    cargo = (ROOT / "Cargo.toml").read_bytes().decode("utf-8").replace("\r\n", "\n")
     version = re.search(r'(?m)^version = "([^"]+)"', cargo).group(1)
     lock = re.search(r'(?ms)^name = "dalvikvm"\nversion = "([^"]+)"',
-                     (ROOT / "Cargo.lock").read_text()).group(1)
+                     (ROOT / "Cargo.lock").read_bytes().decode("utf-8").replace("\r\n", "\n")).group(1)
     changelog = re.search(r"(?m)^## \[(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)\]",
-                          (ROOT / "CHANGELOG.md").read_text()).group(1)
+                          (ROOT / "CHANGELOG.md").read_bytes().decode("utf-8").replace("\r\n", "\n")).group(1)
     bad = [f"{name} {found} != Cargo.toml {version}"
            for name, found in [("Cargo.lock", lock), ("CHANGELOG.md", changelog)]
            if found != version]

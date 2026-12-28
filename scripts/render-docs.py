@@ -21,7 +21,7 @@ PASSTHROUGH = {"DIAGRAM"}
 
 
 def values(root=ROOT, version=None, rev=None):
-    cargo = (root / "Cargo.toml").read_text()
+    cargo = (root / "Cargo.toml").read_bytes().decode("utf-8").replace("\r\n", "\n")
     version = version or re.search(r'(?m)^version = "([^"]+)"', cargo).group(1)
     rev = rev or re.search(r'(?m)^pinned_rev = "([0-9a-f]{40})"', cargo).group(1)
     pre = re.search(r"-(beta|rc)\.(\d+)$", version)
@@ -52,9 +52,10 @@ def outputs(root=ROOT, vals=None):
     pairs += [(p, root / "docs" / p.name) for p in sorted((root / "docs-src").glob("*.md"))]
     rendered = {}
     for src, dst in pairs:
-        header = (f"<!-- Generated from {src.relative_to(root)} by "
+        header = (f"<!-- Generated from {src.relative_to(root).as_posix()} by "
                   f"scripts/render-docs.py. Edit the template, not this file. -->\n\n")
-        rendered[dst] = header + render_text(src.read_text(), vals)
+        template = src.read_bytes().decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+        rendered[dst] = header + render_text(template, vals)
     return rendered
 
 
@@ -63,11 +64,12 @@ def main():
     stale = []
     for dst, text in outputs().items():
         if check:
-            if not dst.exists() or dst.read_text() != text:
+            current = dst.read_bytes().decode("utf-8").replace("\r\n", "\n").replace("\r", "\n") if dst.exists() else None
+            if current != text:
                 stale.append(dst.relative_to(ROOT))
         else:
             dst.parent.mkdir(exist_ok=True)
-            dst.write_text(text)
+            dst.write_bytes(text.encode("utf-8"))
     if stale:
         print("stale generated docs, run scripts/render-docs.py: "
               + ", ".join(map(str, stale)), file=sys.stderr)
