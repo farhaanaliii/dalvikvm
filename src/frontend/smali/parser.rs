@@ -234,7 +234,18 @@ fn check_string_token(text: &str, line: u32) -> Result<(), ParseError> {
     unescape(text).map(|_| ()).map_err(|e| err(line, &format!("malformed string escape in {text}: {e}")))
 }
 
+// Same nesting bound the dex frontend puts on encoded
+// annotation values: past it, recursive parse, lower, validate,
+// and drop overflow the stack on hostile input instead of
+// failing by name.
+const MAX_ANNOTATION_DEPTH: usize = 64;
+
 pub(super) fn annotation_value(parts: &[String], index: &mut usize, line: u32) -> Result<AnnotationValue, ParseError> {
+    annotation_value_at(parts, index, line, 0)
+}
+
+fn annotation_value_at(parts: &[String], index: &mut usize, line: u32, depth: usize) -> Result<AnnotationValue, ParseError> {
+    if depth > MAX_ANNOTATION_DEPTH { return Err(err(line, &format!("annotation nesting exceeds depth {MAX_ANNOTATION_DEPTH}"))); }
     let text = parts.get(*index).ok_or_else(|| err(line, "annotation element needs a value"))?.clone();
     *index += 1;
     let unknown = || err(line, &format!("unknown annotation value '{text}'"));
@@ -253,7 +264,7 @@ pub(super) fn annotation_value(parts: &[String], index: &mut usize, line: u32) -
             loop {
                 match parts.get(*index).map(String::as_str) {
                     Some("}") => { *index += 1; return Ok(AnnotationValue::Array(values)); }
-                    Some(_) => values.push(annotation_value(parts, index, line)?),
+                    Some(_) => values.push(annotation_value_at(parts, index, line, depth + 1)?),
                     None => return Err(err(line, "unterminated annotation array value")),
                 }
             }
@@ -671,7 +682,7 @@ pub fn parse_all_charged(source: &str, charged: &mut u64, budget: u64) -> Result
                         }
                     }
                 }
-                if let Some(child) = child { annotations.push(child); }
+                if let Some(child) = child { if annotations.len() >= MAX_ANNOTATION_DEPTH { return Err(err(line, &format!("annotation nesting exceeds depth {MAX_ANNOTATION_DEPTH}"))); } annotations.push(child); }
             } else if head == ".class" {
                 let top = annotations.last().unwrap();
                 return Err(err(line, &format!(".class inside annotation, unterminated annotation {} started at line {}", top.annotation.ty, top.annotation.line)));
@@ -681,6 +692,7 @@ pub fn parse_all_charged(source: &str, charged: &mut u64, budget: u64) -> Result
                 let top = annotations.last().unwrap();
                 return Err(err(line, &format!("unterminated annotation {} started at line {}", top.annotation.ty, top.annotation.line)));
             } else if let Some(child) = annotation_element(annotations.last_mut().unwrap(), tokens, line)? {
+                if annotations.len() >= MAX_ANNOTATION_DEPTH { return Err(err(line, &format!("annotation nesting exceeds depth {MAX_ANNOTATION_DEPTH}"))); }
                 annotations.push(child);
             }
             continue;

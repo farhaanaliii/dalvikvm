@@ -273,6 +273,42 @@ fn amplification_shapes_fail_named_not_allocate() {
         }
     }
 
+    // Annotation nesting is recursive in parse, lower, validate,
+    // and drop: past the dex frontend's depth bound it must fail
+    // by name, not overflow the stack. Both nesting shapes, the
+    // inline array and the multiline subannotation.
+    for (name, source) in [
+        (
+            "deep annotation array",
+            format!(
+                ".class public LRepeat;\n.super Ljava/lang/Object;\n.annotation runtime LAnn;\n    value = {}0x1{}\n.end annotation\n",
+                "{".repeat(100_000),
+                "}".repeat(100_000)
+            ),
+        ),
+        (
+            "deep subannotation",
+            format!(
+                ".class public LRepeat;\n.super Ljava/lang/Object;\n.annotation runtime LAnn;\n{}    value = 0x1\n{}\n.end annotation\n",
+                "    value = .subannotation LAnn;\n".repeat(100_000),
+                "    .end subannotation\n".repeat(100_000)
+            ),
+        ),
+    ] {
+        match catch_unwind(AssertUnwindSafe(|| dalvikvm::parse_smali(&source))) {
+            Ok(Err(err)) => assert!(err.contains("annotation nesting exceeds depth"), "{name}: {err}"),
+            Ok(Ok(_)) => panic!("{name}: hostile nesting accepted"),
+            Err(_) => panic!("{name}: hostile nesting panicked"),
+        }
+    }
+    // Ordinary nesting well under the bound still parses.
+    let source = format!(
+        ".class public LRepeat;\n.super Ljava/lang/Object;\n.annotation runtime LAnn;\n    value = {}0x1{}\n.end annotation\n",
+        "{".repeat(32),
+        "}".repeat(32)
+    );
+    dalvikvm::parse_smali(&source).expect("32-deep annotation array parses");
+
     // Instructions are bounded by their own source bytes, so a
     // long method is accepted whole: exact count, no silent
     // truncation at a round number.
