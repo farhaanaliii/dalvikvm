@@ -116,8 +116,13 @@ def code_block(lang, code):
         copy_text = "\n".join(cmds)
     else:
         copy_text = code
+    label = {"bash": "Copy commands", "sh": "Copy commands", "console": "Copy commands",
+             "terminal": "Copy commands", "powershell": "Copy PowerShell commands",
+             "rust": "Copy Rust code", "toml": "Copy Cargo.toml snippet",
+             "smali": "Copy smali"}.get(lang, "Copy code")
     return (f'<div class="codeblock{term}"><button class="copy" type="button" '
-            f'aria-label="Copy commands" data-copy="{html.escape(copy_text, quote=True)}">Copy</button>'
+            f'aria-label="{label}" data-label="{label}" '
+            f'data-copy="{html.escape(copy_text, quote=True)}">{label}</button>'
             f'<pre tabindex="0"><code class="language-{html.escape(lang)}">{highlight(code, lang)}</code></pre></div>')
 
 def diagram():
@@ -127,15 +132,17 @@ def diagram():
         ("Canonical Program IR", "interned ids, instruction indexes"),
         ("Linker + predecode", "targets resolved, caches baked in"),
         ("Register interpreter", "one execution path, no JIT"),
-        ("Native Rust bodies", "class library calls, served in parallel with guest bytecode"),
     ]
     parts = ['<figure class="diagram" role="img" aria-label="Execution pipeline diagram">']
     for i, (title, sub) in enumerate(boxes):
         if i:
             parts.append('<div class="darrow" aria-hidden="true">&#8595;</div>')
         parts.append(f'<div class="dbox"><strong>{title}</strong><span>{sub}</span></div>')
-    parts.append("<figcaption>Dex and smali lower to one IR and execute through "
-                 "one interpreter. Builder, struct, macro and raw-opcode programs enter at the IR. Native class-library calls are served by Rust bodies during execution, not as a final stage.</figcaption></figure>")
+    parts.append('<div class="dside"><strong>Native Rust bodies</strong> serve '
+                 "class-library calls from inside the interpreter while guest "
+                 "bytecode runs. They are not a pipeline stage after it.</div>")
+    parts.append("<figcaption>Builder, struct, macro and raw-opcode programs "
+                 "enter at the IR.</figcaption></figure>")
     return "".join(parts)
 
 def render_md(md, src_dir, page_dir):
@@ -264,6 +271,28 @@ def shell(title, body, current, root, toc=(), pager="", layout=True, search_inde
     page = page.replace("{{MAIN}}", main).replace("{{FOOTER}}", footer(root))
     return page.replace("{{SEARCH_INDEX}}", search_index)
 
+def clean_text(md):
+    md = re.sub(r"```.*?```", " ", md, flags=re.S)
+    md = md.replace("{{DIAGRAM}}", " ")
+    md = re.sub(r"!\[([^\]]*)\]\([^)]*\)", r"\1", md)
+    md = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", md)
+    md = re.sub(r"\[!(NOTE|IMPORTANT|WARNING|TIP|CAUTION)\]", " ", md)
+    md = re.sub(r"(?m)^\s*#{1,6}\s+", " ", md)
+    md = re.sub(r"(?m)^\s*\|?[\s:|-]+\|\s*$", " ", md)
+    md = md.replace("|", " ").replace("`", "").replace("**", "").replace("~~", "")
+    md = re.sub(r"(?m)^\s*(?:[-*+]|\d+\.)\s+", " ", md)
+    md = re.sub(r"\s+", " ", md).strip()
+    md = re.sub(r"\s+([.,;:!?])(?=\s|$)", r"\1", md)
+    md = re.sub(r"\(\s+", "(", md)
+    md = re.sub(r"\s+\)", ")", md)
+    return md
+
+def snippet(text, limit=170):
+    if len(text) <= limit:
+        return text
+    cut = text[:limit].rsplit(" ", 1)[0].rstrip(".,;:!?")
+    return cut + "\u2026"
+
 SILENT_COMMANDS = ("cd ", "mkdir ", "cp ", "mv ", "rm ", "export ", "tar ", "cat > ", "Expand-Archive ")
 
 def audit_terminal_outputs():
@@ -321,10 +350,14 @@ def main():
     # {{DIAGRAM}} paragraph becomes the rendered diagram under its heading.
     home_body = home_body.replace("<p>{{DIAGRAM}}</p>", diagram())
     rendered.append(("dalvikvm", home_body, "", "", home_toc, "", True))
-    home_clean = re.sub(r"\s+", " ", re.sub(r"[#>*`|\[\]()]", " ", home_md)).strip()
-    index.append({"title": "dalvikvm", "page": "Home", "url": "index.html", "text": home_clean[:4000], "snippet": home_clean[:180]})
-    for level, t, s in home_toc:
-        index.append({"title": re.sub(r"[`*]", "", t), "page": "Home", "url": f"index.html#{s}", "text": t, "snippet": t})
+    home_clean = clean_text(home_md)
+    index.append({"title": "dalvikvm", "page": "Home", "url": "index.html", "text": home_clean[:4000], "snippet": snippet(home_clean)})
+    home_sections = re.split(r"(?m)^(#{2,3})\s+(.+)$", home_md)
+    for k in range(1, len(home_sections) - 2, 3):
+        t = home_sections[k+1].strip(); body_text = clean_text(home_sections[k+2])
+        index.append({"title": re.sub(r"[`*]", "", t), "page": "Home",
+                      "url": f"index.html#{slug(t)}", "text": body_text[:2000],
+                      "snippet": snippet(body_text)})
     flat = [(t, p) for _, t, _, p in PAGES]
     for idx, (group, title, src, page) in enumerate(PAGES):
         md = (DOCS / src).read_text()
@@ -334,17 +367,20 @@ def main():
         pager += f'<a href="../{flat[idx+1][1]}" class="next"><small>Next</small>{flat[idx+1][0]}</a>' if idx + 1 < len(flat) else "<span></span>"
         pager += "</div>"
         rendered.append((title, body, page, "../", toc, pager, True))
-        clean = lambda x: re.sub(r"\s+", " ", re.sub(r"[#>*`|\[\]()]", " ", x)).strip()
-        index.append({"title": title, "page": group, "url": page, "text": clean(md)[:4000], "snippet": clean(md)[:180]})
+        index.append({"title": title, "page": group, "url": page, "text": clean_text(md)[:4000], "snippet": snippet(clean_text(md))})
         sections = re.split(r"(?m)^(#{2,3})\s+(.+)$", md)
         # sections: pre, hashes, title, body, hashes, title, body...
         for k in range(1, len(sections) - 2, 3):
-            t = sections[k+1].strip(); body_text = clean(sections[k+2])
+            t = sections[k+1].strip(); body_text = clean_text(sections[k+2])
             index.append({"title": re.sub(r"[`*]", "", t), "page": title,
-                          "url": f"{page}#{slug(t)}", "text": body_text[:2000], "snippet": body_text[:180]})
+                          "url": f"{page}#{slug(t)}", "text": body_text[:2000], "snippet": snippet(body_text)})
     docs_index = "<h1>Documentation</h1><p>Guides first, reference when you need exact shapes. Beta 0.1.0-beta.3 is the downloadable release; smali, builder and other dev front doors are labelled where they differ.</p>" + "".join(f'<h2>{g}</h2><ul>' + "".join(f'<li><a href="{p.split("/")[1]}">{t}</a></li>' for gg,t,_,p in PAGES if gg==g) + "</ul>" for g in dict.fromkeys(g for g,_,_,_ in PAGES))
     rendered.append(("Documentation", docs_index, "docs/index.html", "../", (), "", True))
-    rendered.append(("Page not found", "<h1>Page not found</h1><p>That page does not exist. Start with <a href=\"docs/install.html\">Install</a>, <a href=\"docs/first-run.html\">First run</a>, or the <a href=\"index.html\">home page</a>.</p>", "404.html", "", (), "", True))
+    rendered.append(("Page not found", "<h1>Page not found</h1><p>That page does not exist. Start with <a href=\"/docs/install.html\">Install</a>, <a href=\"/docs/first-run.html\">First run</a>, the <a href=\"/docs/index.html\">documentation index</a>, or the <a href=\"/index.html\">home page</a>.</p>", "404.html", "", (), "", True))
+    for entry in index:
+        s = entry["snippet"]
+        if any(c in s for c in "`|{}") or "http" in s or " ," in s or " ;" in s:
+            raise SystemExit(f"search snippet leak: {entry['url']}: {s}")
     search_index = json.dumps(index)
     for title, body, current, root, toc, pager, layout in rendered:
         out = OUT / (current if current else "index.html")
