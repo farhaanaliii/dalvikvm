@@ -1,5 +1,3 @@
-<!-- Generated from README.template.md by scripts/render-docs.py. Edit the template, not this file. -->
-
 <div align="center">
 
 # dalvikvm

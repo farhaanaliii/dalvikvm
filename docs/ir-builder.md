@@ -1,5 +1,3 @@
-<!-- Generated from docs-src/ir-builder.md by scripts/render-docs.py. Edit the template, not this file. -->
-
 # IR builder
 
 Dex and smali are not the only front doors. On dev, you can

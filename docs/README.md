@@ -1,5 +1,3 @@
-<!-- Generated from docs-src/README.md by scripts/render-docs.py. Edit the template, not this file. -->
-
 # dalvikvm documentation
 
 These markdown files are the one source for both GitHub reading and

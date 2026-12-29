@@ -1,5 +1,3 @@
-<!-- Generated from docs-src/embedding.md by scripts/render-docs.py. Edit the template, not this file. -->
-
 # Embedding in Rust
 
 dalvikvm is a library first and a binary second. If your

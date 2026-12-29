@@ -1,10 +1,9 @@
 # dalvikvm website
 
-Static site generator. Content lives in `docs-src/` as markdown templates with
-`{{version}}`-style placeholders. `scripts/render-docs.py` renders
-committed `docs/*.md` for GitHub; this generator renders the same
-templates for the website. One source, values from `Cargo.toml`. This folder holds
-only the generator, template and assets.
+Static site generator. Content lives in `docs/` as markdown, the single
+source for GitHub and this website. The version pill is injected from
+`Cargo.toml` at build time. This folder holds only the generator,
+template and assets.
 
 ```bash
 $ python3 website/build.py

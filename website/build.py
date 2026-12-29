@@ -1,25 +1,23 @@
 #!/usr/bin/env python3
-"""Build the dalvikvm website from docs-src/ templates.
+"""Build the dalvikvm website from docs/.
 
-One source: docs-src/*.md templates render to committed docs/*.md
-for GitHub (scripts/render-docs.py) and here as the website. Curated guides and reference summaries only; repo files such
+One source: docs/*.md is the committed documentation and the
+website content. The version pill is injected from Cargo.toml.
+Curated guides and reference summaries only; repo files such
 as changelog, contributing, security and license stay GitHub links.
 Output: website/dist (generated, never committed).
 """
-import html, importlib.util, json, re, shutil
+import html, json, re, shutil
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SITE = Path(__file__).resolve().parent
-DOCS = ROOT / "docs-src"
+DOCS = ROOT / "docs"
 OUT = SITE / "dist"
 GH = "https://github.com/farhaanaliii/dalvikvm"
-_spec = importlib.util.spec_from_file_location("render_docs", ROOT / "scripts/render-docs.py")
-_render = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(_render)
-VALUES = _render.values(ROOT)
-VERSION = VALUES["version"]
+VERSION = re.search(r'(?m)^version = "([^"]+)"', (ROOT / "Cargo.toml").read_text()).group(1)
 def read_doc(name):
-    return _render.render_text((DOCS / name).read_text(), VALUES)
+    return (DOCS / name).read_text()
 
 # group, title, markdown source, output page
 PAGES = [

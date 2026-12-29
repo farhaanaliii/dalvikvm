@@ -1,5 +1,3 @@
-<!-- Generated from docs-src/ir-spec.md by scripts/render-docs.py. Edit the template, not this file. -->
-
 # Canonical IR spec
 
 Dex and smali are two spellings of the same program.

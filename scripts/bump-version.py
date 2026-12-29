@@ -1,23 +1,30 @@
 #!/usr/bin/env python3
-"""Bump the one version source; everything else renders from it.
+"""Bump the version in Cargo and the known current-version files.
 
 Usage: python3 scripts/bump-version.py [--dry-run] [--rev <40-hex>] X.Y.Z[-pre]
 
-Writes only: Cargo.toml version (and pinned_rev with --rev),
-Cargo.lock via cargo update, CHANGELOG new heading, then renders
-README.md and docs/*.md from templates (scripts/render-docs.py).
-No repeat hunting. Historical literals never change.
-Manual still: release-notes file + compare link, changelog body,
-dev-vs-release wording, counts/sizes/Built lines, the tag itself.
-A stable bump while templates use {{version_short}} prerelease
-wording is refused until that wording is rewritten.
+Single docs source: README.md and docs/*.md carry the real current
+version. This replaces exact old forms (version, badge, short
+prerelease, tag, pinned rev) in those known files only, with a
+per-file count. CHANGELOG history is untouched except the new
+heading. --dry-run prints counts and writes nothing.
+Manual still: release-notes file, changelog body, wording, tag.
 """
-import importlib.util, re, shutil, subprocess, sys
+import re, shutil, subprocess, sys
 from datetime import date
 from pathlib import Path
+
 ROOT = Path(__file__).resolve().parent.parent
-spec = importlib.util.spec_from_file_location("render_docs", ROOT / "scripts/render-docs.py")
-render_docs = importlib.util.module_from_spec(spec); spec.loader.exec_module(render_docs)
+KNOWN = [ROOT / "README.md", *sorted((ROOT / "docs").glob("*.md"))]
+
+
+def forms(version, rev):
+    pre = re.search(r"-(beta|rc)\.(\d+)$", version)
+    out = [f"v{version}", version.replace("-", "--"), version]
+    if pre:
+        out.append(f"{pre.group(1)}.{pre.group(2)}")
+    return out + [rev, rev[:7]]
+
 
 def main():
     args = sys.argv[1:]; dry = "--dry-run" in args
@@ -29,34 +36,48 @@ def main():
         rev = args[at + 1]; args = args[:at] + args[at + 2:]
     if len(args) != 1 or not re.fullmatch(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?", args[0]):
         sys.exit("usage: bump-version.py [--dry-run] [--rev <40-hex-commit>] X.Y.Z[-prerelease]")
-    version = args[0]; old = render_docs.values()
-    templates = [ROOT / "README.template.md", *sorted((ROOT / "docs-src").glob("*.md"))]
-    if re.search(r"-(beta|rc)\.", old["version"]) and not re.search(r"-(beta|rc)\.", version):
-        if any("{{version_short}}" in p.read_text() for p in templates):
-            sys.exit("bump-version: templates use {{version_short}} prerelease wording; rewrite it for stable first, nothing written")
+    version = args[0]
+    cargo = (ROOT / "Cargo.toml").read_text()
+    old_version = re.search(r'(?m)^version = "([^"]+)"', cargo).group(1)
+    old_rev = re.search(r'(?m)^pinned_rev = "([0-9a-f]{40})"', cargo).group(1)
+    old_forms = forms(old_version, old_rev)
+    new_forms = forms(version, rev or old_rev)
+    if len(old_forms) != len(new_forms):
+        sys.exit("bump-version: prerelease form changed; rewrite short-version wording manually first, nothing written")
     changelog = (ROOT / "CHANGELOG.md").read_text()
     if "## [Unreleased]" not in changelog or f"## [{version}]" in changelog:
         sys.exit("bump-version: CHANGELOG.md needs [Unreleased] and no heading for the new version, nothing written")
-    vals = render_docs.values(version=version, rev=rev or old["rev"])
-    rendered = render_docs.outputs(vals=vals)
-    changed = [str(p.relative_to(ROOT)) for p, text in rendered.items() if not p.exists() or p.read_text() != text]
+    changed = {}
+    for path in KNOWN:
+        text = path.read_text(); counts = []
+        for old, new in zip(old_forms, new_forms):
+            if old == new:
+                continue
+            pattern = re.compile(r"(?<![0-9A-Za-z.])" + re.escape(old) + r"(?![0-9A-Za-z])")
+            text, count = pattern.subn(new, text)
+            if count:
+                counts.append(f"{old}->{new} x{count}")
+        if counts:
+            changed[path] = (text, counts)
+    print(f"{'dry run: ' if dry else ''}{old_version} -> {version}, rev {(rev or old_rev)[:7]}")
+    for path, (_, counts) in changed.items():
+        print(f"  {path.relative_to(ROOT)}: " + ", ".join(counts))
+    print(f"  manual: .github/release-notes/v{version}.md, changelog body, wording, counts/sizes, tag")
     if dry:
-        print(f"dry run: {old['version']} -> {version}, rev {vals['rev_short']}, nothing written")
-        print("  writes: Cargo.toml, Cargo.lock, CHANGELOG heading, rendered: " + (", ".join(changed) or "none"))
-        print(f"  manual: .github/release-notes/v{version}.md, changelog body, dev wording, counts/sizes/Built lines, tag")
+        print("  nothing written")
         return
     if shutil.which("cargo") is None:
         sys.exit("bump-version: cargo not on PATH, nothing written")
-    cargo = ROOT / "Cargo.toml"
-    text = re.sub(r'(?m)^version = "[^"]+"', f'version = "{version}"', cargo.read_text(), count=1)
+    text = re.sub(r'(?m)^version = "[^"]+"', f'version = "{version}"', cargo, count=1)
     if rev:
         text = re.sub(r'(?m)^pinned_rev = "[0-9a-f]{40}"', f'pinned_rev = "{rev}"', text, count=1)
-    cargo.write_text(text)
+    (ROOT / "Cargo.toml").write_text(text)
     (ROOT / "CHANGELOG.md").write_text(changelog.replace("## [Unreleased]", f"## [Unreleased]\n\n## [{version}] - {date.today().isoformat()}", 1))
-    for path, text in rendered.items(): path.write_text(text)
+    for path, (text, _) in changed.items():
+        path.write_text(text)
     subprocess.run(["cargo", "update", "-p", "dalvikvm"], cwd=ROOT, check=True)
-    print(f"version {version} in Cargo.toml; rendered {len(changed)} generated files")
-    print(f"manual: .github/release-notes/v{version}.md, changelog body, counts/sizes/Built lines")
     print(f"next: review diff, commit, tag v{version}, push tag")
 
-if __name__ == "__main__": main()
+
+if __name__ == "__main__":
+    main()

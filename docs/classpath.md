@@ -1,5 +1,3 @@
-<!-- Generated from docs-src/classpath.md by scripts/render-docs.py. Edit the template, not this file. -->
-
 # Classpath
 
 The classpath is where code and resources load from. It is

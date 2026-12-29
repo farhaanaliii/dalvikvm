@@ -4,8 +4,7 @@ on:
   push:
     branches: [main]
     paths:
-      - "docs-src/**"
-      - "scripts/render-docs.py"
+      - "docs/**"
       - "website/**"
       - "install.sh"
       - "install.ps1"

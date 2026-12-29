@@ -1,5 +1,3 @@
-<!-- Generated from docs-src/index.md by scripts/render-docs.py. Edit the template, not this file. -->
-
 # Run Dalvik dex without Android or a JDK.
 
 dalvikvm executes Dalvik dex bytecode directly on Windows and

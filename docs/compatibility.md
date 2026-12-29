@@ -1,5 +1,3 @@
-<!-- Generated from docs-src/compatibility.md by scripts/render-docs.py. Edit the template, not this file. -->
-
 # Compatibility
 
 Coverage is partial, and this page is the honest map.

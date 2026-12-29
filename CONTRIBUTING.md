@@ -85,27 +85,22 @@ code.
 
 The single source of truth is `Cargo.toml`: `[package] version`
 plus `[package.metadata.dalvikvm] pinned_rev`. Current-version
-spots in `README.template.md` and `docs-src/*.md` are templates
-using `{{version}}`, `{{version_short}}`, `{{version_badge}}`,
-`{{tag}}`, `{{rev}}` and `{{rev_short}}`.
-`scripts/render-docs.py` renders them to committed `README.md`
-and `docs/*.md`, so GitHub markdown reads correctly and the
-website builds from the same templates. Edit templates, never
-generated files. Historical facts (old changelog headings,
+`README.md` and `docs/*.md` are the single docs source and carry
+the real current version, so GitHub markdown reads correctly and
+the website builds from the same files, injecting the version
+pill from `Cargo.toml`. Historical facts (old changelog headings,
 release notes, shipped test counts) stay literal.
 
 Scripts:
 
-- `python3 scripts/render-docs.py [--check]` renders or verifies
-  the generated markdown.
 - `python3 scripts/bump-version.py [--dry-run] [--rev <commit>] X.Y.Z`
-  writes only `Cargo.toml`, `Cargo.lock`, the changelog heading,
-  then renders. `--rev` moves the one `pinned_rev`. It does not
-  commit, tag, or release. A stable version while templates use
-  `{{version_short}}` prerelease wording is refused until that
-  wording is rewritten.
+  replaces exact old version forms in `README.md` and `docs/*.md`
+  known files with per-file counts, plus `Cargo.toml`, `Cargo.lock`
+  and the changelog heading. `--dry-run` prints counts, writes
+  nothing. `--rev` moves the one `pinned_rev`. It does not commit,
+  tag, or release.
 - `python3 scripts/check-version.py` verifies `Cargo.lock`, the
-  changelog heading and generated docs match the one source. CI
+  changelog heading, README badge and docs pinned rev match. CI
   runs it; the release workflow verifies the tag matches
   `Cargo.toml` and derives archives, checksums and the
   prerelease flag from the tag.

@@ -1,5 +1,3 @@
-<!-- Generated from docs-src/opcode-coverage.md by scripts/render-docs.py. Edit the template, not this file. -->
-
 # Opcode coverage
 
 Every standard Dalvik mnemonic in opcode range 0x00 to 0xe2

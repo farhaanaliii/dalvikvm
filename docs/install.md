@@ -1,5 +1,3 @@
-<!-- Generated from docs-src/install.md by scripts/render-docs.py. Edit the template, not this file. -->
-
 # Install
 
 dalvikvm is one binary. There is no JDK to install, no
