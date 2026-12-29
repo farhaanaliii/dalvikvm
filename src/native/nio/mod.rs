@@ -4291,6 +4291,46 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(id as u64)))
         }
 
+        ("java/nio/charset/CharsetEncoder", "canEncode") => {
+            let this_id = ctx.this();
+            let charset_name = charset_name_of(ctx.vm, this_id);
+            let charset = match canonical_charset(&charset_name) {
+                Some(c) => c,
+                None => return Some(Err(format!("java.nio.charset.UnsupportedCharsetException: {}", charset_name))),
+            };
+            let can = |c: u32| -> bool {
+                match charset {
+                    "ISO-8859-1" => c <= 0xff,
+                    "US-ASCII" => c <= 0x7f,
+                    // Unicode charsets encode every scalar; a lone
+                    // surrogate half has no encoding.
+                    _ => !(0xd800..0xe000).contains(&c),
+                }
+            };
+            let result = if ctx.sig.map(|s| s.contains("(C)")).unwrap_or(false) {
+                can(ctx.arg(1))
+            } else {
+                let input_id = ctx.arg(1);
+                if input_id == 0 {
+                    return Some(Err(npe()));
+                }
+                match ctx.vm.heap.get_string(input_id) {
+                    Some(text) => text.chars().all(|c| can(c as u32)),
+                    None => return Some(Err(npe())),
+                }
+            };
+            Some(Ok(Some(if result { 1 } else { 0 })))
+        }
+
+        ("java/nio/charset/CharsetEncoder", "charset") | ("java/nio/charset/CharsetDecoder", "charset") => {
+            let this_id = ctx.this();
+            let charset_id = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_CHARSET).copied().unwrap_or(0),
+                _ => 0,
+            };
+            Some(Ok(Some(charset_id as u64)))
+        }
+
         ("java/nio/charset/Charset", "newDecoder") | ("java/nio/charset/Charset", "newEncoder") => {
             let this_id = ctx.this();
             let charset_name = charset_name_of(ctx.vm, this_id);
