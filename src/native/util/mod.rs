@@ -26,7 +26,7 @@ use crate::interp::{invoke_instance_method, invoke_instance_method_sig};
 use crate::native::invoke_native;
 use super::bodies::{check_receiver_unless_exact, is_unmodifiable_receiver, resolve_view_id, ARRAY_LIST_RECEIVERS, BIT_SET_RECEIVERS, DEQUE_RECEIVERS, LIST_RECEIVERS, MAP_RECEIVERS, SET_RECEIVERS};
 use crate::vm::{ArrayData, CollState, DalvikObject, InstanceFields, NativeResource, Vm};
-use super::common::{coll_equals, coll_hash, field_u32, get_file_path, object_hash, objects_equal, set_field};
+use super::common::{field_u32, get_file_path, object_hash, objects_equal, set_field};
 use super::call::NativeCall;
 use crate::native::common::clean_class_name;
 
@@ -3487,25 +3487,15 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
                 return Some(Ok(Some(0)));
             }
 
-            ctx.vm.ensure_map(this_id);
-            let other_resolved = resolve_view(ctx.vm, other_id);
-            ctx.vm.ensure_map(other_resolved);
-            let equal = match coll_equals(&ctx.vm.heap, this_id, other_resolved) {
-                Some(equal) => equal,
-                None => {
-                    let entries1 = match source_map_entries(ctx.vm, this_id) {
-                        Ok(entries) => entries,
-                        Err(e) => return Some(Err(e)),
-                    };
-
-                    let entries2 = match source_map_entries(ctx.vm, other_id) {
-                        Ok(entries) => entries,
-                        Err(e) => return Some(Err(e)),
-                    };
-
-                    entries1.len() == entries2.len() && entries1.iter().all(|&(k1, v1)| entries2.iter().any(|&(k2, v2)| objects_equal(ctx.vm, k1, k2) && objects_equal(ctx.vm, v1, v2)))
-                }
+            let entries1 = match source_map_entries(ctx.vm, this_id) {
+                Ok(entries) => entries,
+                Err(e) => return Some(Err(e)),
             };
+            let entries2 = match source_map_entries(ctx.vm, other_id) {
+                Ok(entries) => entries,
+                Err(e) => return Some(Err(e)),
+            };
+            let equal = entries1.len() == entries2.len() && entries1.iter().all(|&(k1, v1)| entries2.iter().any(|&(k2, v2)| ctx.vm.key_equals(k1, k2) && ctx.vm.key_equals(v1, v2)));
 
             Some(Ok(Some(if equal { 1 } else { 0 })))
         }
@@ -3541,22 +3531,19 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
                 ctx.vm.ensure_set(this_id);
             }
 
-            let hash = match coll_hash(&ctx.vm.heap, this_id) {
-                Some(hash) => hash,
-                None if ctx.class_name().contains("Map") || ctx.class_name().contains("Hashtable") || ctx.class_name().contains("Properties") => {
-                    let entries = match source_map_entries(ctx.vm, ctx.raw_this()) {
-                        Ok(entries) => entries,
-                        Err(e) => return Some(Err(e)),
-                    };
-
-                    entries.iter().fold(0i32, |h, &(k, v)| h.wrapping_add((crate::native::common::object_hash(ctx.vm, k) ^ crate::native::common::object_hash(ctx.vm, v)) as i32)) as u32
-                }
-                None if ctx.class_name().contains("Set") => {
-                    get_collection_items(ctx.vm, ctx.raw_this()).iter().fold(0i32, |h, &e| h.wrapping_add(crate::native::common::object_hash(ctx.vm, e) as i32)) as u32
-                }
-                None => {
-                    get_collection_items(ctx.vm, ctx.raw_this()).iter().fold(1i32, |h, &e| h.wrapping_mul(31).wrapping_add(crate::native::common::object_hash(ctx.vm, e) as i32)) as u32
-                }
+            // Element hash dispatch, not field comparison: a guest
+            // element may cache its hash in a field, so equal
+            // elements can differ in field state.
+            let hash = if ctx.class_name().contains("Map") || ctx.class_name().contains("Hashtable") || ctx.class_name().contains("Properties") {
+                let entries = match source_map_entries(ctx.vm, ctx.raw_this()) {
+                    Ok(entries) => entries,
+                    Err(e) => return Some(Err(e)),
+                };
+                entries.iter().fold(0i32, |h, &(k, v)| h.wrapping_add((ctx.vm.key_hash(k) ^ ctx.vm.key_hash(v)) as i32)) as u32
+            } else if ctx.class_name().contains("Set") {
+                get_collection_items(ctx.vm, ctx.raw_this()).iter().fold(0i32, |h, &e| h.wrapping_add(ctx.vm.key_hash(e) as i32)) as u32
+            } else {
+                get_collection_items(ctx.vm, ctx.raw_this()).iter().fold(1i32, |h, &e| h.wrapping_mul(31).wrapping_add(ctx.vm.key_hash(e) as i32)) as u32
             };
 
             Some(Ok(Some(hash as u64)))
@@ -3589,7 +3576,7 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
             }
 
             for (&v1, &v2) in elems1.iter().zip(elems2.iter()) {
-                if !objects_equal(ctx.vm, v1, v2) {
+                if !ctx.vm.key_equals(v1, v2) {
                     return Some(Ok(Some(0)));
                 }
             }
@@ -3617,12 +3604,6 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
                 return Some(Ok(Some(0)));
             }
 
-            ctx.vm.ensure_set(this_id);
-            ctx.vm.ensure_set(other_id);
-            if let Some(equal) = coll_equals(&ctx.vm.heap, this_id, other_id) {
-                return Some(Ok(Some(if equal { 1 } else { 0 })));
-            }
-
             let elems1 = get_collection_items(ctx.vm, ctx.raw_this());
             let elems2 = get_collection_items(ctx.vm, other_id);
             if elems1.len() != elems2.len() {
@@ -3633,7 +3614,7 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
             for &v1 in &elems1 {
                 let mut found = false;
                 for (j, &v2) in elems2.iter().enumerate() {
-                    if !used[j] && objects_equal(ctx.vm, v1, v2) {
+                    if !used[j] && ctx.vm.key_equals(v1, v2) {
                         used[j] = true;
                         found = true;
                         break;
@@ -6274,7 +6255,7 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
                     let h = if elem == 0 {
                         0
                     } else {
-                        crate::native::common::object_hash(ctx.vm, elem) as i32
+                        ctx.vm.key_hash(elem) as i32
                     };
 
                     result = result.wrapping_mul(31).wrapping_add(h);
@@ -6287,7 +6268,8 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
         ("java/util/Objects", "deepEquals") => {
             let a = ctx.arg(0);
             let b = ctx.arg(1);
-            Some(ctx.ok_bool(crate::native::common::objects_deep_equal(ctx.vm, a, b)))
+            let eq = deep_equals_key(ctx.vm, a, b);
+            Some(ctx.ok_bool(eq))
         }
 
         ("java/util/Objects", "requireNonNull") => {
@@ -6370,12 +6352,12 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
         ("java/util/Arrays", "deepEquals") => {
             let a_id = ctx.this();
             let b_id = ctx.arg(1);
-            let eq = crate::native::common::arrays_deep_equal(ctx.vm, a_id, b_id);
+            let eq = deep_equals_key(ctx.vm, a_id, b_id);
             Some(Ok(Some(if eq { 1 } else { 0 })))
         }
 
         ("java/util/Arrays", "deepHashCode") => {
-            Some(Ok(Some(crate::native::common::array_hash(ctx.vm, ctx.this(), true) as u64)))
+            Some(Ok(Some(deep_hash_key(ctx.vm, ctx.this()) as u64)))
         }
 
         ("java/util/Arrays", "fill") => {
@@ -8104,17 +8086,58 @@ pub(crate) fn objects_require_non_null<'b>(_vm: &mut crate::vm::Vm, _identity: &
 
 }
 
+fn object_array_elems_opt(vm: &crate::vm::Vm, id: u32) -> Option<Vec<u32>> {
+    match vm.heap.get(id) {
+        Some(DalvikObject::Array { data: ArrayData::Object(elems), .. }) => Some(elems.clone()),
+        _ => None,
+    }
+}
+
+// Element equality and hash must dispatch to the guest equals and
+// hashCode, as the JDK does. Field comparison is not a substitute:
+// a guest class may cache its hash in a field, so two equal objects
+// can differ in field state (hash computed vs not yet computed).
+pub(crate) fn deep_equals_key(vm: &mut crate::vm::Vm, a: u32, b: u32) -> bool {
+    if a == b {
+        return true;
+    }
+    match (object_array_elems_opt(vm, a), object_array_elems_opt(vm, b)) {
+        (Some(x), Some(y)) => x.len() == y.len() && x.iter().zip(y.iter()).all(|(&u, &v)| deep_equals_key(vm, u, v)),
+        (None, None) => {
+            let a_array = matches!(vm.heap.get(a), Some(DalvikObject::Array { .. }));
+            let b_array = matches!(vm.heap.get(b), Some(DalvikObject::Array { .. }));
+            if a_array || b_array {
+                a_array && b_array && crate::native::common::arrays_equal(vm, a, b)
+            } else {
+                vm.key_equals(a, b)
+            }
+        }
+        _ => false,
+    }
+}
+
+pub(crate) fn deep_hash_key(vm: &mut crate::vm::Vm, id: u32) -> u32 {
+    if id == 0 {
+        return 0;
+    }
+    match object_array_elems_opt(vm, id) {
+        Some(elems) => elems.iter().fold(1i32, |r, &e| r.wrapping_mul(31).wrapping_add(deep_hash_key(vm, e) as i32)) as u32,
+        None if matches!(vm.heap.get(id), Some(DalvikObject::Array { .. })) => crate::native::common::array_hash(vm, id, true),
+        None => vm.key_hash(id),
+    }
+}
+
 pub(crate) fn objects_equals<'b>(vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let a = args.first().copied().unwrap_or(0);
     let b = args.get(1).copied().unwrap_or(0);
 
-    Ok(Some(if crate::native::common::objects_equal(vm, a, b) { 1 } else { 0 }))
+    Ok(Some(if vm.key_equals(a, b) { 1 } else { 0 }))
 
 }
 
 pub(crate) fn objects_hash_code<'b>(vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let obj = args.first().copied().unwrap_or(0);
-    let h = if obj == 0 { 0 } else { crate::native::common::object_hash(vm, obj) };
+    let h = if obj == 0 { 0 } else { vm.key_hash(obj) };
 
     Ok(Some(h as u64))
 
@@ -8122,13 +8145,20 @@ pub(crate) fn objects_hash_code<'b>(vm: &mut crate::vm::Vm, _identity: &'b crate
 
 pub(crate) fn arrays_hash_code<'b>(vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let arr_id = args.first().copied().unwrap_or(0);
-    Ok(Some(crate::native::common::array_hash(vm, arr_id, false) as u64))
+    let h = match object_array_elems_opt(vm, arr_id) {
+        Some(elems) => elems.iter().fold(1i32, |r, &e| r.wrapping_mul(31).wrapping_add(if e == 0 { 0 } else { vm.key_hash(e) as i32 })) as u32,
+        None => crate::native::common::array_hash(vm, arr_id, false),
+    };
+    Ok(Some(h as u64))
 }
 
 pub(crate) fn arrays_equals<'b>(vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let a_id = args.first().copied().unwrap_or(0);
     let b_id = args.get(1).copied().unwrap_or(0);
-    let eq = crate::native::common::arrays_equal(vm, a_id, b_id);
+    let eq = match (object_array_elems_opt(vm, a_id), object_array_elems_opt(vm, b_id)) {
+        (Some(x), Some(y)) => x.len() == y.len() && x.iter().zip(y.iter()).all(|(&u, &v)| vm.key_equals(u, v)),
+        _ => crate::native::common::arrays_equal(vm, a_id, b_id),
+    };
 
     Ok(Some(if eq { 1 } else { 0 }))
 
