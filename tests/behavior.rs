@@ -429,6 +429,11 @@ fn collection_equals_behavior() {
 }
 
 #[test]
+fn collection_key_behavior() {
+    check("CollectionKeyBehavior");
+}
+
+#[test]
 fn concurrent_future_behavior() {
     check("ConcurrentFutureBehavior");
 }

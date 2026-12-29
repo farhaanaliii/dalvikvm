@@ -1,0 +1,11 @@
+nativeKeys=3
+abstractListKey=1
+arraysEq=true
+arraysHash=true
+objectsEq=true
+objectsHash=true
+deepEq=true
+listEq=true
+listHash=true
+setEq=true
+intern=1
