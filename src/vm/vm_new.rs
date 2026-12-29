@@ -221,7 +221,7 @@ impl Vm {
         let path_sep_id = heap.alloc_string_owned(path_sep_char.to_string());
         set_static("Ljava/io/File;", "pathSeparator", path_sep_id as u64);
 
-        for (field, charset) in [("UTF_8", "UTF-8"), ("US_ASCII", "US-ASCII")] {
+        for (field, charset) in [("US_ASCII", "US-ASCII"), ("ISO_8859_1", "ISO-8859-1"), ("UTF_8", "UTF-8"), ("UTF_16BE", "UTF-16BE"), ("UTF_16LE", "UTF-16LE"), ("UTF_16", "UTF-16")] {
             let name_id = heap.alloc_string(charset);
             let mut fields = crate::hash::InternalMap::default();
             fields.insert(FIELD_NAME.to_string(), name_id);

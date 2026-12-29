@@ -120,7 +120,9 @@ deep where those programs needed it and thin elsewhere:
   locales are not implemented.
 - `java.text`: date, number, message, and choice formatting.
 - `java.io` and `java.nio`: files, streams, readers and writers,
-  buffers with correct byte order on views, charset encode/decode,
+  buffers with correct byte order on views, charset encode/decode
+  (all six `StandardCharsets`, `Charset.forName`/`isSupported`,
+  `String.getBytes` and `String(byte[], ...)` charset forms),
   `System.console()` with the host terminal state (null when piped,
   UTF-8 charset, reflective `Console.encoding()`), and
   `java.nio.file` basics including `Path.of` and

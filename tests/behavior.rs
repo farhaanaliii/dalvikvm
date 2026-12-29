@@ -419,6 +419,11 @@ fn buffer_and_stream_behavior() {
 }
 
 #[test]
+fn charset_behavior() {
+    check("CharsetBehavior");
+}
+
+#[test]
 fn collection_equals_behavior() {
     check("CollectionEqualsBehavior");
 }

@@ -91,7 +91,7 @@ fn element_text(vm: &crate::vm::Vm, id: u32) -> String {
     format_arg(vm, "LL", &[id])
 }
 
-fn charset_name_of(vm: &crate::vm::Vm, id: u32) -> String {
+pub(crate) fn charset_name_of(vm: &crate::vm::Vm, id: u32) -> String {
     if let Some(s) = vm.heap.get_string(id) {
         return s.to_string();
     }
@@ -117,7 +117,13 @@ fn readonly_err() -> String {
     "java.nio.ReadOnlyBufferException".to_string()
 }
 
-fn canonical_charset(name: &str) -> Option<&'static str> {
+fn legal_charset_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+' | ':'))
+}
+
+pub(crate) fn canonical_charset(name: &str) -> Option<&'static str> {
     match name.to_ascii_uppercase().replace('_', "-").as_str() {
         "UTF-8" | "UTF8" => Some("UTF-8"),
         "ISO-8859-1" | "ISO8859-1" | "ISO88591" | "LATIN1" | "ISO-8859" => Some("ISO-8859-1"),
@@ -146,7 +152,7 @@ fn decode_utf16_units(bytes: &[u8], little_endian: bool) -> String {
     text
 }
 
-fn decode_bytes(bytes: &[u8], charset_name: &str) -> Result<String, String> {
+pub(crate) fn decode_bytes(bytes: &[u8], charset_name: &str) -> Result<String, String> {
     let charset = match canonical_charset(charset_name) {
         Some(c) => c,
         None => return Err(format!("java.nio.charset.UnsupportedCharsetException: {}", charset_name)),
@@ -194,7 +200,7 @@ fn decode_bytes(bytes: &[u8], charset_name: &str) -> Result<String, String> {
     Ok(text)
 }
 
-fn encode_text(text: &str, charset_name: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn encode_text(text: &str, charset_name: &str) -> Result<Vec<u8>, String> {
     let charset = match canonical_charset(charset_name) {
         Some(c) => c,
         None => return Err(format!("java.nio.charset.UnsupportedCharsetException: {}", charset_name)),
@@ -3763,10 +3769,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 None => return Some(Err(npe())),
             };
 
-            let legal = !name.is_empty()
-                && name.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
-                && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+' | ':'));
-            if !legal {
+            if !legal_charset_name(&name) {
                 return Some(Err(format!("java.nio.charset.IllegalCharsetNameException: {}", name)));
             }
 
@@ -3785,6 +3788,24 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             });
 
             Some(Ok(Some(id as u64)))
+        }
+
+        ("java/nio/charset/Charset", "isSupported") => {
+            let name_id = ctx.arg(0);
+            if name_id == 0 {
+                return Some(Err("java.lang.IllegalArgumentException: Null charset name".to_string()));
+            }
+
+            let name = match ctx.vm.heap.get_string(name_id) {
+                Some(name) => name.to_string(),
+                None => return Some(Err(npe())),
+            };
+
+            if !legal_charset_name(&name) {
+                return Some(Err(format!("java.nio.charset.IllegalCharsetNameException: {}", name)));
+            }
+
+            Some(Ok(Some(canonical_charset(&name).is_some() as u64)))
         }
 
         ("java/nio/charset/Charset", "name") => {

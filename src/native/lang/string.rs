@@ -1524,6 +1524,25 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
 
         ("java/lang/String", "<init>") => {
             let this_id = ctx.arg(0);
+
+            let charset_name = if ctx.sig_is(&["([BLjava/nio/charset/Charset;)V"]) {
+                Some(crate::native::nio::charset_name_of(ctx.vm, ctx.arg(2)))
+            } else if ctx.sig_is(&["([BIILjava/nio/charset/Charset;)V"]) {
+                Some(crate::native::nio::charset_name_of(ctx.vm, ctx.arg(4)))
+            } else if ctx.sig_is(&["([BLjava/lang/String;)V"]) {
+                ctx.vm.heap.get_string(ctx.arg(2)).map(|s| s.to_string())
+            } else if ctx.sig_is(&["([BIILjava/lang/String;)V"]) {
+                ctx.vm.heap.get_string(ctx.arg(4)).map(|s| s.to_string())
+            } else {
+                None
+            };
+
+            let decode = |bytes: &[u8]| -> String {
+                match &charset_name {
+                    Some(name) => crate::native::nio::decode_bytes(bytes, name).unwrap_or_else(|_| String::from_utf8_lossy(bytes).into_owned()),
+                    None => String::from_utf8_lossy(bytes).into_owned(),
+                }
+            };
             let init_str = if ctx.args.len() == 1 {
                 String::new()
             } else if ctx.args.len() == 2 {
@@ -1536,7 +1555,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
 
                     Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => {
                         let u8_vec: Vec<u8> = b.iter().map(|&x| x as u8).collect();
-                        String::from_utf8_lossy(&u8_vec).into_owned()
+                        decode(&u8_vec)
                     }
 
                     Some(DalvikObject::Array { data: ArrayData::Char(c), .. }) => {
@@ -1552,7 +1571,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 match ctx.vm.heap.get(arg1) {
                     Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => {
                         let u8_vec: Vec<u8> = b.iter().map(|&x| x as u8).collect();
-                        String::from_utf8_lossy(&u8_vec).into_owned()
+                        decode(&u8_vec)
                     }
 
                     Some(DalvikObject::Array { data: ArrayData::Char(c), .. }) => {
@@ -1593,7 +1612,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                         let end = (offset + count).min(b.len());
                         if offset < b.len() {
                             let u8_vec: Vec<u8> = b[offset..end].iter().map(|&x| x as u8).collect();
-                            String::from_utf8_lossy(&u8_vec).into_owned()
+                            decode(&u8_vec)
                         } else {
                             String::new()
                         }
@@ -1611,7 +1630,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                         let end = (offset + count).min(b.len());
                         if offset < b.len() {
                             let u8_vec: Vec<u8> = b[offset..end].iter().map(|&x| x as u8).collect();
-                            String::from_utf8_lossy(&u8_vec).into_owned()
+                            decode(&u8_vec)
                         } else {
                             String::new()
                         }
@@ -1948,10 +1967,35 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
 
         ("java/lang/String", "getBytes") => {
             let this_id = ctx.arg(0);
-            let bytes = to_i8_vec(ctx.vm.heap.get_string(this_id).unwrap_or("").as_bytes());
+            let text = ctx.vm.heap.get_string(this_id).unwrap_or("").to_string();
+
+            let charset_name = if ctx.sig_is(&["(Ljava/nio/charset/Charset;)[B"]) {
+                if ctx.arg(1) == 0 {
+                    return Some(Err("java.lang.NullPointerException".to_string()));
+                }
+
+                crate::native::nio::charset_name_of(ctx.vm, ctx.arg(1))
+            } else if ctx.sig_is(&["(Ljava/lang/String;)[B"]) {
+                if ctx.arg(1) == 0 {
+                    return Some(Err("java.lang.NullPointerException".to_string()));
+                }
+
+                match ctx.vm.heap.get_string(ctx.arg(1)) {
+                    Some(name) => name.to_string(),
+                    None => return Some(Err("java.lang.NullPointerException".to_string())),
+                }
+            } else {
+                "UTF-8".to_string()
+            };
+
+            let encoded = match crate::native::nio::encode_text(&text, &charset_name) {
+                Ok(bytes) => bytes,
+                Err(_) => return Some(Err(format!("java.io.UnsupportedEncodingException: {}", charset_name))),
+            };
+
             let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
                 element_type: crate::vm::intern_class_name("B"),
-                data: ArrayData::Byte(bytes),
+                data: ArrayData::Byte(to_i8_vec(&encoded)),
             });
 
             Some(ctx.ok_val(arr_id as u64))
