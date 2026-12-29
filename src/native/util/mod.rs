@@ -3796,43 +3796,48 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
 
             let this_id = ctx.this();
             let coll_id = ctx.arg(1);
-            let mut items_to_remove = Vec::new();
-
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(coll_id) {
-                if fields.coll.is_some() {
-                    let size = fields.coll_len() as u32;
-                    for i in 0..size {
-                        if let Some(&val) = fields.elem_ref((i) as usize) {
-                            items_to_remove.push(val);
-                        }
-                    }
-                }
-            } else if let Some(DalvikObject::Array {
-                data: ArrayData::Object(obj_ids),
-                ..
-            }) = ctx.vm.heap.get(coll_id) {
-                items_to_remove.extend(obj_ids.iter().copied());
-            }
-
+            // Element equality and hash dispatch to the guest equals
+            // and hashCode, as the JDK does. Field comparison misses
+            // equal elements whose field state differs, for example a
+            // cached hash computed on one side only.
+            let items_to_remove = get_collection_items(ctx.vm, coll_id);
             let mut listed_by_hash: crate::hash::InternalMap<u32, Vec<u32>> = crate::hash::InternalMap::default();
             for &item in &items_to_remove {
-                listed_by_hash.entry(object_hash(ctx.vm, item)).or_default().push(item);
+                let hash = ctx.vm.key_hash(item);
+                listed_by_hash.entry(hash).or_default().push(item);
             }
 
-            let mut kept = Vec::new();
-            let mut changed = false;
+            let mut current = Vec::new();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
                 let size = fields.coll_len() as u32;
                 for i in 0..size {
                     if let Some(&val) = fields.elem_ref((i) as usize) {
-                        let listed = listed_by_hash.get(&object_hash(ctx.vm, val)).is_some_and(|items| items.iter().any(|&item| val == item || objects_equal(ctx.vm, val, item)));
-                        let remove = if ctx.method == "retainAll" { !listed } else { listed };
-                        if remove {
-                            changed = true;
-                        } else {
-                            kept.push(val);
+                        current.push(val);
+                    }
+                }
+            }
+            if current.is_empty() {
+                current = get_collection_items(ctx.vm, this_id);
+            }
+
+            let mut kept = Vec::new();
+            let mut changed = false;
+            for val in current {
+                let hash = ctx.vm.key_hash(val);
+                let mut listed = false;
+                if let Some(items) = listed_by_hash.get(&hash).cloned() {
+                    for item in items {
+                        if val == item || ctx.vm.key_equals(val, item) {
+                            listed = true;
+                            break;
                         }
                     }
+                }
+                let remove = if ctx.method == "retainAll" { !listed } else { listed };
+                if remove {
+                    changed = true;
+                } else {
+                    kept.push(val);
                 }
             }
 
@@ -4769,6 +4774,106 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
             Some(ctx.ok_void())
         }
 
+        ("java/util/BitSet", "and") | ("java/util/BitSet", "xor") | ("java/util/BitSet", "andNot") | ("java/util/BitSet", "intersects") => {
+            let this_id = ctx.this();
+            let other_id = ctx.arg(1);
+            let words_of = |vm: &Vm, id: u32| -> Vec<u32> {
+                match vm.heap.get(id) {
+                    Some(DalvikObject::Instance { fields, .. }) => {
+                        let len = fields.get(crate::vm::FIELD_WORDS_LEN).copied().unwrap_or(0) as usize;
+                        (0..len).map(|i| fields.get(&format!("word_{}", i)).copied().unwrap_or(0)).collect()
+                    }
+                    _ => Vec::new(),
+                }
+            };
+            let mine = words_of(ctx.vm, this_id);
+            let other = words_of(ctx.vm, other_id);
+            if ctx.method == "intersects" {
+                let hit = mine.iter().zip(other.iter()).any(|(a, b)| a & b != 0);
+                return Some(Ok(Some(if hit { 1 } else { 0 })));
+            }
+            let len = mine.len().max(other.len());
+            let mut out = Vec::with_capacity(len);
+            for i in 0..len {
+                let a = mine.get(i).copied().unwrap_or(0);
+                let b = other.get(i).copied().unwrap_or(0);
+                out.push(match ctx.method {
+                    "and" => a & b,
+                    "xor" => a ^ b,
+                    _ => a & !b,
+                });
+            }
+            while out.last() == Some(&0) {
+                out.pop();
+            }
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                for (i, w) in out.iter().enumerate() {
+                    fields.insert(format!("word_{}", i), *w);
+                }
+                fields.insert(crate::vm::FIELD_WORDS_LEN.to_string(), out.len() as u32);
+            }
+            Some(ctx.ok_void())
+        }
+
+        ("java/util/BitSet", "previousSetBit") | ("java/util/BitSet", "previousClearBit") => {
+            let this_id = ctx.this();
+            let from = ctx.arg(1) as i32;
+            if from < -1 {
+                return Some(Err("java.lang.IndexOutOfBoundsException".to_string()));
+            }
+            if from == -1 {
+                return Some(Ok(Some((-1i32) as u32 as u64)));
+            }
+            let from = from as usize;
+            let word_at = |vm: &Vm, i: usize| -> u32 {
+                match vm.heap.get(this_id) {
+                    Some(DalvikObject::Instance { fields, .. }) => fields.get(&format!("word_{}", i)).copied().unwrap_or(0),
+                    _ => 0,
+                }
+            };
+            let start_word = from / 32;
+            for i in (0..=start_word).rev() {
+                let mut word = word_at(ctx.vm, i);
+                if ctx.method == "previousClearBit" {
+                    word = !word;
+                }
+                if i == start_word {
+                    let bit_off = from % 32;
+                    if bit_off != 31 {
+                        word &= (1u32 << (bit_off + 1)) - 1;
+                    }
+                }
+                if word != 0 {
+                    let bit = 31 - word.leading_zeros() as usize;
+                    return Some(Ok(Some((i * 32 + bit) as u64)));
+                }
+            }
+            Some(Ok(Some((-1i32) as u32 as u64)))
+        }
+
+        ("java/util/BitSet", "flip") => {
+            let this_id = ctx.this();
+            let from = ctx.arg(1) as i32;
+            let to = if ctx.args.len() > 2 { ctx.arg(2) as i32 } else { from + 1 };
+            if from < 0 || to < from {
+                return Some(Err("java.lang.IndexOutOfBoundsException".to_string()));
+            }
+            if to as i64 - from as i64 > 16 * 1024 * 1024 {
+                return Some(Err("java.lang.OutOfMemoryError: BitSet range too large".to_string()));
+            }
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                for bit_idx in from as usize..to as usize {
+                    let word_idx = bit_idx / 32;
+                    let bit_off = bit_idx % 32;
+                    let word = fields.get(&format!("word_{}", word_idx)).copied().unwrap_or(0);
+                    fields.insert(format!("word_{}", word_idx), word ^ (1 << bit_off));
+                    let cur_len = fields.get(crate::vm::FIELD_WORDS_LEN).copied().unwrap_or(0) as usize;
+                    fields.insert(crate::vm::FIELD_WORDS_LEN.to_string(), cur_len.max(word_idx + 1) as u32);
+                }
+            }
+            Some(ctx.ok_void())
+        }
+
         ("java/util/BitSet", "clone") => {
             let this_id = ctx.this();
             let fields_copy = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
@@ -5172,7 +5277,22 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
             let mut comp_id = 0;
             let mut coll_id = 0;
 
-            if ctx.args.len() > 1 {
+            // The constructor signature decides which argument is the
+            // comparator and which is the collection. A guest
+            // comparator class name need not contain "Comparator" or
+            // "Lambda" (obfuscated names do not), and guessing from
+            // the name silently drops the comparator.
+            let sig = ctx.sig.unwrap_or("");
+            if sig.contains("Comparator") {
+                comp_id = if ctx.args.len() > 2 { ctx.arg(2) } else if ctx.args.len() > 1 { ctx.arg(1) } else { 0 };
+            } else if ctx.args.len() > 1
+                && (sig.contains("Collection") || sig.contains("PriorityQueue") || sig.contains("SortedSet"))
+            {
+                coll_id = ctx.arg(1);
+                if sig.contains("SortedSet") {
+                    comp_id = field_u32(ctx.vm, coll_id, crate::vm::FIELD_COMPARATOR);
+                }
+            } else if ctx.sig.is_none() && ctx.args.len() > 1 {
                 let arg = ctx.arg(1);
                 if let Some(DalvikObject::Instance { class_name, .. }) = ctx.vm.heap.get(arg) {
                     if class_name.contains("Comparator") || class_name.contains("Lambda") {
@@ -5180,14 +5300,6 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
                     } else if class_name.contains("Collection") || class_name.contains("List") || class_name.contains("Set") {
                         coll_id = arg;
                     }
-                }
-            }
-
-            if ctx.args.len() > 2 {
-                let arg2 = ctx.arg(2);
-                if let Some(DalvikObject::Instance { class_name, .. }) = ctx.vm.heap.get(arg2)
-                    && (class_name.contains("Comparator") || class_name.contains("Lambda")) {
-                    comp_id = arg2;
                 }
             }
 
@@ -5406,9 +5518,35 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
             };
 
             elems.reverse();
+            // The view orders by the reversed comparator. Keeping the
+            // original comparator and reversing the elements is not
+            // enough: set_add inserts in comparator order, which
+            // sorts the view back to ascending.
+            let comp_class = match ctx.vm.heap.get(comp_id) {
+                Some(DalvikObject::Instance { class_name, .. }) => *class_name,
+                _ => "",
+            };
+            let reversed_comp = if comp_id == 0 {
+                ctx.vm.heap.alloc(DalvikObject::Instance {
+                    class_name: crate::vm::intern_class_name("Ljava/util/Comparator$ReverseOrder;"),
+                    fields: crate::hash::InternalMap::default().into(),
+                })
+            } else if comp_class == "Ljava/util/Comparator$ReverseOrder;" {
+                match ctx.vm.heap.get(comp_id) {
+                    Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_FIRST).copied().unwrap_or(0),
+                    _ => 0,
+                }
+            } else {
+                let mut wrap = crate::hash::InternalMap::default();
+                wrap.insert(crate::vm::FIELD_FIRST.to_string(), comp_id);
+                ctx.vm.heap.alloc(DalvikObject::Instance {
+                    class_name: crate::vm::intern_class_name("Ljava/util/Comparator$ReverseOrder;"),
+                    fields: wrap.into(),
+                })
+            };
             let mut fields = InstanceFields::default();
-            if comp_id != 0 {
-                fields.extra.insert(crate::vm::FIELD_COMPARATOR.to_string(), comp_id);
+            if reversed_comp != 0 {
+                fields.extra.insert(crate::vm::FIELD_COMPARATOR.to_string(), reversed_comp);
             }
 
             fields.extra.insert(crate::vm::FIELD_DESCENDING_SET.to_string(), 1);
@@ -5421,6 +5559,57 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
                 ctx.vm.set_add(set_id, elem);
             }
 
+            Some(Ok(Some(set_id as u64)))
+        }
+
+        (class, method)
+            if matches!(class, "java/util/NavigableMap" | "java/util/TreeMap" | "java/util/concurrent/ConcurrentSkipListMap")
+                && matches!(method, "descendingKeySet" | "navigableKeySet") => {
+            let this_id = ctx.this();
+            ctx.vm.ensure_map(this_id);
+            let (keys, comp_id) = match ctx.vm.heap.coll(this_id) {
+                Some(coll) => (coll.keys.clone(), coll.comparator()),
+                None => (Vec::new(), 0),
+            };
+            let descending = ctx.method == "descendingKeySet";
+            let comp_class = match ctx.vm.heap.get(comp_id) {
+                Some(DalvikObject::Instance { class_name, .. }) => *class_name,
+                _ => "",
+            };
+            let set_comp = if !descending {
+                comp_id
+            } else if comp_id == 0 {
+                ctx.vm.heap.alloc(DalvikObject::Instance {
+                    class_name: crate::vm::intern_class_name("Ljava/util/Comparator$ReverseOrder;"),
+                    fields: crate::hash::InternalMap::default().into(),
+                })
+            } else if comp_class == "Ljava/util/Comparator$ReverseOrder;" {
+                match ctx.vm.heap.get(comp_id) {
+                    Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_FIRST).copied().unwrap_or(0),
+                    _ => 0,
+                }
+            } else {
+                let mut wrap = crate::hash::InternalMap::default();
+                wrap.insert(crate::vm::FIELD_FIRST.to_string(), comp_id);
+                ctx.vm.heap.alloc(DalvikObject::Instance {
+                    class_name: crate::vm::intern_class_name("Ljava/util/Comparator$ReverseOrder;"),
+                    fields: wrap.into(),
+                })
+            };
+            let mut fields = InstanceFields::default();
+            if set_comp != 0 {
+                fields.extra.insert(crate::vm::FIELD_COMPARATOR.to_string(), set_comp);
+            }
+            if descending {
+                fields.extra.insert(crate::vm::FIELD_DESCENDING_SET.to_string(), 1);
+            }
+            let set_id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: crate::vm::intern_class_name("Ljava/util/TreeSet;"),
+                fields,
+            });
+            for key in keys {
+                ctx.vm.set_add(set_id, key);
+            }
             Some(Ok(Some(set_id as u64)))
         }
 
@@ -6319,7 +6508,12 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
         ("java/util/Collections", "frequency") => {
             let coll_id = ctx.arg(0);
             let target = ctx.arg(1);
-            let count = collection_elements(ctx.vm, coll_id).iter().filter(|&&e| e == target || objects_equal(ctx.vm, e, target)).count();
+            let mut count = 0usize;
+            for e in collection_elements(ctx.vm, coll_id) {
+                if e == target || ctx.vm.key_equals(e, target) {
+                    count += 1;
+                }
+            }
             Some(Ok(Some(count as u64)))
         }
 
