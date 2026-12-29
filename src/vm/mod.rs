@@ -4037,8 +4037,67 @@ impl Vm {
         }
 
         let clean = crate::native::common::clean_class_name(class_name).to_string();
-        let hash = self.find_method(&clean, METHOD_HASH_CODE, Some("()I")).is_some();
-        let eq = self.find_method(&clean, METHOD_EQUALS, Some("(Ljava/lang/Object;)Z")).is_some();
+        let mut hash = self.find_method(&clean, METHOD_HASH_CODE, Some("()I")).is_some();
+        let mut eq = self.find_method(&clean, METHOD_EQUALS, Some("(Ljava/lang/Object;)Z")).is_some();
+        if !hash || !eq {
+            // Native collections and their wrappers define hashCode and
+            // equals by content in native dispatch, with no dex method
+            // for find_method to find. That covers the native class
+            // itself and any guest subclass of one (an AbstractList
+            // subclass inherits both). A guest class that only
+            // implements List/Set/Map keeps identity semantics, so
+            // interfaces alone do not count.
+            let native_collection = |name: &str| {
+                if matches!(name, "java/util/AbstractList" | "java/util/AbstractSet" | "java/util/AbstractMap" | "java/util/AbstractCollection") {
+                    return true;
+                }
+                if matches!(name, "java/util/List" | "java/util/Set" | "java/util/Map" | "java/util/Collection" | "java/util/SortedSet" | "java/util/SortedMap" | "java/util/NavigableSet" | "java/util/NavigableMap") {
+                    return false;
+                }
+                let mut stack = vec![name];
+                let mut seen: Vec<&str> = Vec::new();
+                while let Some(n) = stack.pop() {
+                    if seen.contains(&n) {
+                        continue;
+                    }
+                    seen.push(n);
+                    if seen.len() > 1 && matches!(n, "java/util/List" | "java/util/Set" | "java/util/Map") {
+                        return true;
+                    }
+                    stack.extend(crate::native::common::native_parents(n));
+                }
+                false
+            };
+            let mut stack = vec![clean.clone()];
+            let mut seen: Vec<String> = Vec::new();
+            while let Some(name) = stack.pop() {
+                if seen.contains(&name) {
+                    continue;
+                }
+                seen.push(name.clone());
+                if native_collection(&name) {
+                    hash = true;
+                    eq = true;
+                    break;
+                }
+                stack.extend(crate::native::common::native_parents(&name).iter().map(|p| p.to_string()));
+                let desc = format!("L{name};");
+                for dex in &self.dex_files {
+                    if let Some(def) = dex.find_class(&desc) {
+                        if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff
+                            && let Some(super_name) = dex.get_type_name(def.superclass_idx) {
+                            stack.push(crate::native::common::clean_class_name(super_name).to_string());
+                        }
+                        for &iface_idx in &def.interfaces {
+                            if let Some(iface_name) = dex.get_type_name(iface_idx as u32) {
+                                stack.push(crate::native::common::clean_class_name(iface_name).to_string());
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
+        }
         let v = (hash, eq);
         self.key_override_cache.insert(class_name.to_string(), v);
 
@@ -4178,6 +4237,7 @@ crate::interp::invoke_instance_method(self, a, METHOD_COMPARE_TO, &[b]).map(|v| 
             };
         }
 
+        let has_coll = fields.coll.is_some();
         let (hash_overridden, _, kind) = self.key_overrides_for(key);
         match kind {
             1 => {
@@ -4194,6 +4254,10 @@ crate::interp::invoke_instance_method(self, a, METHOD_COMPARE_TO, &[b]).map(|v| 
                 Ok(v) => v as u32,
                 Err(_) => (key as u64).wrapping_mul(0x9E3779B9) as u32,
             },
+            // Native collections carry coll state and define hashCode by
+            // content (AbstractList/AbstractSet/AbstractMap), but no dex
+            // method exists for find_method to report as an override.
+            _ if has_coll => crate::native::common::object_hash_heap(&self.heap, key),
             _ => (key as u64).wrapping_mul(0x9E3779B9) as u32,
         }
     }
@@ -4251,6 +4315,11 @@ crate::interp::invoke_instance_method(self, a, METHOD_COMPARE_TO, &[b]).map(|v| 
                     Ok(v) => v != 0,
                     Err(_) => false,
                 };
+            }
+            // Native collections define equals by content; see key_hash.
+            let has_coll = |id: ObjectId| matches!(self.heap.get(id), Some(DalvikObject::Instance { fields, .. }) if fields.coll.is_some());
+            if has_coll(a) || has_coll(b) {
+                return crate::native::common::objects_equal_heap(&self.heap, a, b);
             }
         }
 
