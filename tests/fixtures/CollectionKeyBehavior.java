@@ -1,11 +1,18 @@
+import java.nio.charset.StandardCharsets;
 import java.util.AbstractList;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.BitSet;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.PriorityQueue;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 
 public class CollectionKeyBehavior {
@@ -119,5 +126,58 @@ public class CollectionKeyBehavior {
             intern.putIfAbsent(tl, tl);
         }
         System.out.println("intern=" + intern.size());
+
+        // removeAll/retainAll with a guest collection argument: the
+        // argument is not backed by native collection state, and its
+        // elements must still be read through its iterator.
+        List<Type> live = new ArrayList<>(List.of(new Type("a"), new Type("b"), new Type("c")));
+        for (Type t : live) {
+            t.hashCode();
+        }
+        boolean removed = live.removeAll(new IList(new Object[] {new Type("a"), new Type("c")}));
+        System.out.println("removeAllGuest=" + removed + ":" + live.size() + ":" + live.get(0).f);
+        List<Type> kept = new ArrayList<>(List.of(new Type("a"), new Type("b"), new Type("c")));
+        boolean retained = kept.retainAll(new IList(new Object[] {new Type("b")}));
+        System.out.println("retainAllGuest=" + retained + ":" + kept.size() + ":" + kept.get(0).f);
+        System.out.println("frequency=" + Collections.frequency(List.of(hashed, unhashed, new Type("x")), new Type("I")));
+
+        // PriorityQueue comparator from the constructor signature,
+        // whatever the comparator class is named.
+        PriorityQueue<Integer> pq = new PriorityQueue<>(new ByValue());
+        pq.addAll(List.of(5, 1, 3));
+        System.out.println("pqComparator=" + pq.poll() + "," + pq.poll() + "," + pq.poll());
+
+        TreeSet<Integer> tree = new TreeSet<>(List.of(1, 3, 2));
+        System.out.println("descendingSet=" + tree.descendingSet());
+        TreeMap<Integer, String> treeMap = new TreeMap<>();
+        treeMap.put(1, "a");
+        treeMap.put(3, "c");
+        treeMap.put(2, "b");
+        System.out.println("descendingKeySet=" + treeMap.descendingKeySet());
+        System.out.println("navigableKeySet=" + treeMap.navigableKeySet());
+
+        BitSet bits = new BitSet();
+        bits.set(0);
+        bits.set(2);
+        bits.set(65);
+        BitSet other = new BitSet();
+        other.set(2);
+        other.set(66);
+        System.out.println("bitSetIntersects=" + bits.intersects(other));
+        System.out.println("bitSetPrevious=" + bits.previousSetBit(64) + "," + bits.previousClearBit(65));
+        bits.and(other);
+        System.out.println("bitSetAnd=" + bits);
+        bits.flip(1, 4);
+        System.out.println("bitSetFlip=" + bits);
+
+        System.out.println("canEncode=" + StandardCharsets.ISO_8859_1.newEncoder().canEncode('a')
+                + "," + StandardCharsets.ISO_8859_1.newEncoder().canEncode('\u20ac')
+                + "," + StandardCharsets.UTF_8.newEncoder().canEncode("\u20ac"));
+    }
+
+    static class ByValue implements Comparator<Integer> {
+        public int compare(Integer a, Integer b) {
+            return Integer.compare(a, b);
+        }
     }
 }
