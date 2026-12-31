@@ -1147,6 +1147,7 @@ pub fn java_regex_translate(pattern: &str) -> String {
     let chars: Vec<char> = pattern.chars().collect();
     let mut out = String::new();
     let mut i = 0;
+    let mut in_class = false;
 
     while i < chars.len() {
         let c = chars[i];
@@ -1205,6 +1206,21 @@ pub fn java_regex_translate(pattern: &str) -> String {
             continue;
         }
 
+        // Atomic groups compile as non-capturing groups: the
+        // finite-automaton engine has no backtracking to cut, so a
+        // pattern whose match depends on refusing to backtrack into
+        // the group can differ from a JDK. Documented in
+        // COMPATIBILITY.md regex limits.
+        if !in_class && c == '(' && i + 2 < chars.len() && chars[i + 1] == '?' && chars[i + 2] == '>' {
+            out.push_str("(?:");
+            i += 3;
+            continue;
+        }
+        if c == '[' {
+            in_class = true;
+        } else if c == ']' {
+            in_class = false;
+        }
         out.push(c);
         i += 1;
     }

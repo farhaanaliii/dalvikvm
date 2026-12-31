@@ -244,7 +244,9 @@ Plenty of methods have never been exercised by a real program yet.
 
 - Regex backreferences and lookarounds do not work. The engine is a
   finite automaton, so patterns using them fail visibly instead of
-  matching wrong.
+  matching wrong. Atomic groups compile as non-capturing groups;
+  a pattern whose match depends on refusing to backtrack into the
+  group can differ from a JDK.
 - Crypto algorithm coverage is narrow and fails visibly outside it:
   Cipher is AES ECB/CBC and RSA/ECB/PKCS1Padding only (no DES,
   ChaCha20, GCM, CTR or RSA OAEP/NoPadding), KeyPairGenerator is RSA
