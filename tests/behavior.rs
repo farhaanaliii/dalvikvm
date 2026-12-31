@@ -682,3 +682,8 @@ fn atomic_unsafe_behavior() {
 fn calendar_reflect_behavior() {
     check("CalendarReflectBehavior");
 }
+
+#[test]
+fn reflect_calendar_map_behavior() {
+    check("ReflectCalendarMapBehavior");
+}

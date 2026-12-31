@@ -1,0 +1,14 @@
+genericReturn=java.util.List<java.lang.String>
+genericParams=[java.util.Map<java.lang.String, java.lang.Integer>]
+typeParams=[T]
+genericPickReturn=T
+exceptionTypes=0
+enumConstants=[RED, GREEN, BLUE]
+nonEnumConstants=true
+pendingCalendar=1700000000000
+resolvedMonth=11 day=1
+resolvedThenSet=2023-12-14
+treeCopyGuest={x=10, y=20}
+treeCopyFirst=x
+treeComparator={b=2, a=1}
+treeCopySorted={b=2, a=1}
