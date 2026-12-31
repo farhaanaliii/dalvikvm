@@ -1,0 +1,15 @@
+atomic=true,/.././
+atomicClass=true
+atomicEscaped=true
+capacity=[a],[b]
+spChars=16 est=9223372036854775807 exact=-1
+split=true chars=16464 est=4
+splitSeen=[1, 2, 3, 4]
+spAdvance=false,[1, 2, 3, 4]
+spRest=[1, 2, 3, 4]
+lazyAdvance=true,[7]
+lazyRest=[7, 8, 9] end=false
+sized=2,2
+arrSp=[p, q]
+back=m,n,false
+codepoints=©A😀 len=4 sub=BC

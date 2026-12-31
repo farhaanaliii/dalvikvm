@@ -664,6 +664,11 @@ fn dates_behavior() {
 }
 
 #[test]
+fn regex_spliterator_behavior() {
+    check("RegexSpliteratorBehavior");
+}
+
+#[test]
 fn generic_reflect_behavior() {
     check("GenericReflectBehavior");
 }
