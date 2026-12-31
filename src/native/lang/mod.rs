@@ -3080,6 +3080,11 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                         crate::threading::set_current_thread(this_id);
                         // SAFETY: run_guest_thread holds the GIL for the whole body, so only one thread uses the Vm at a time. The Vm must outlive this thread: the CLI exits the process rather than dropping the Vm while daemon threads live, and embedders must join_all_threads before dropping it.
                         let vm = unsafe { &mut *(vm_ptr as *mut Vm) };
+                        // A guest thread is a new execution owner: swap
+                        // in its own call stack before running, or its
+                        // frames land on whichever thread ran last and
+                        // outlive their FrameInfo locals.
+                        crate::vm::exec_enter(vm);
                         let run_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match invoke_instance_method(vm, this_id, "run", &[]) {
                             Ok(_) => Ok(()),
                             Err(e) if target_id != 0 => {
@@ -3103,6 +3108,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                             Ok(Err(e)) => eprintln!("Exception in thread \"{}\" {}", this_id, e),
                             Err(_) => eprintln!("Exception in thread \"{}\" host panic caught, thread terminated", this_id),
                         }
+                        crate::vm::exec_exit();
                     });
                 });
 
