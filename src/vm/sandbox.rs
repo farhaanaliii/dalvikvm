@@ -863,6 +863,12 @@ mod tests {
         }
         assert_eq!(classify("sun/misc/Unsafe", "allocateInstance", None), Category::Unsafe);
         assert_eq!(classify("sun/misc/Unsafe", "getUnsafe", None), Category::Unsafe);
+        assert_eq!(classify("sun/misc/Unsafe", "getObject", None), Category::Unsafe);
+        assert_eq!(classify("sun/misc/Unsafe", "compareAndSwapInt", None), Category::Unsafe);
+
+        for class in ["java/util/concurrent/atomic/AtomicReferenceFieldUpdater", "java/util/concurrent/atomic/AtomicIntegerFieldUpdater", "java/util/concurrent/atomic/AtomicLongFieldUpdater"] {
+            assert_eq!(classify(class, "newUpdater", None), Category::Pure, "{class}");
+        }
     }
 
     #[test]
