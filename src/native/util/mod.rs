@@ -1549,29 +1549,26 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
                         _ => "",
                     };
 
-                    if arg_class.contains("TreeMap") || arg_class.contains("SortedMap") {
-                        let inherited = field_u32(ctx.vm, arg, crate::vm::FIELD_COMPARATOR);
-
-                        if inherited != 0 {
-                            set_field(ctx.vm, this_id, crate::vm::FIELD_COMPARATOR, inherited);
+                    // Dispatch on the constructor signature, never on
+                    // the argument class name: a guest map class whose
+                    // name merely contains TreeMap is still a guest
+                    // map whose entries live in dex code.
+                    if ctx.sig.unwrap_or("").contains("Comparator") {
+                        set_field(ctx.vm, this_id, crate::vm::FIELD_COMPARATOR, arg);
+                    } else {
+                        if matches!(arg_class, "Ljava/util/TreeMap;" | "Ljava/util/concurrent/ConcurrentSkipListMap;") {
+                            let inherited = field_u32(ctx.vm, arg, crate::vm::FIELD_COMPARATOR);
+                            if inherited != 0 {
+                                set_field(ctx.vm, this_id, crate::vm::FIELD_COMPARATOR, inherited);
+                            }
                         }
-
-                        ctx.vm.ensure_map(arg);
-                        let pairs: Vec<(u32, u32)> = ctx.vm.heap.map_entries(arg);
-                        for (k, v) in pairs {
-                            ctx.vm.map_put(this_id, k, v);
-                        }
-                    } else if !ctx.sig.unwrap_or("").contains("Comparator") && (arg_class.contains("Map") || is_dex_map_receiver(ctx.vm, arg)) {
                         let pairs = match source_map_entries(ctx.vm, arg) {
                             Ok(entries) => entries,
                             Err(e) => return Some(Err(e)),
                         };
-
                         for (k, v) in pairs {
                             ctx.vm.map_put(this_id, k, v);
                         }
-                    } else {
-                        set_field(ctx.vm, this_id, crate::vm::FIELD_COMPARATOR, arg);
                     }
                 }
             }
