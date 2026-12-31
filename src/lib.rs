@@ -43,7 +43,8 @@
 //!
 //! For untrusted dex that must not reach the host, install a
 //! `vm::SandboxPolicy` with `Vm::set_sandbox`: file, network,
-//! process, and environment natives trap unless scoped-allowed,
+//! process, environment, and unclassified natives trap unless
+//! scoped-allowed or allowlisted by exact identity,
 //! and fuel, deadline, heap, stack, output, and host quotas bound
 //! resource use. Traps panic with `vm::SandboxTrap`, which guest
 //! try/catch cannot catch. This is in-process policy, not OS

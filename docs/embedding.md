@@ -265,10 +265,13 @@ policy.allow_roots.push("/srv/guest-data".into());
 vm.set_sandbox(Some(policy));
 ```
 
-With a policy, file, network, process, and environment
-natives trap unless the call is inside a scoped allow (a
+With a policy, every native is classified centrally: pure
+families run, file, network, and environment natives trap
+unless the call is inside a scoped allow (a
 symlink-resolved root, a host, an env name) or the exact
-native identity is allowlisted. Fuel, deadline, heap, stack,
+native identity is allowlisted, and process, unsafe, other
+host, and unclassified natives trap unless allowlisted by
+exact identity. Fuel, deadline, heap, stack,
 output, file-open, socket-open, thread, and native-call
 quotas bound resource use. A trap panics with
 `dalvikvm::vm::SandboxTrap`; guest try/catch cannot catch

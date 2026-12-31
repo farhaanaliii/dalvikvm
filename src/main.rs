@@ -90,8 +90,9 @@ original single-dash options):
                           backward branches or invokes). Default is
                           unlimited. For untrusted dex that might
                           loop forever.
-  --sandbox               deny guest file, network, process, and
-                          environment access. Scoped allows and
+  --sandbox               deny guest file, network, process,
+                          environment, and unclassified native
+                          access. Scoped allows and
                           quotas below each imply --sandbox. A
                           denied call or exceeded quota is a named
                           sandbox trap the guest cannot catch.

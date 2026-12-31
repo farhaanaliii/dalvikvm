@@ -310,7 +310,7 @@ These use the long `--` form so they can never collide with an original single-d
 | `--profile` | Print runtime profile counters on exit: instructions, invocations, inline-cache hits, native calls, top opcodes. Same as `DALVIKVM_PROFILE=1`. |
 | `--report-unimplemented` | Report each unimplemented native method as it is first hit, plus a counted summary on exit. Same as `DALVIKVM_REPORT_UNIMPLEMENTED=1`. |
 | `--max-steps=<n>` | Abort guest execution after roughly `n` interpreter steps (checked every 1024 backward branches or invokes). Default is unlimited. For untrusted dex that might loop forever. |
-| `--sandbox` | Deny guest file, network, process, and environment access. A denied call or exceeded quota is a named sandbox trap the guest cannot catch, exit 1. In-process policy, not OS isolation. |
+| `--sandbox` | Deny guest file, network, process, environment, and unclassified native access. A denied call or exceeded quota is a named sandbox trap the guest cannot catch, exit 1. In-process policy, not OS isolation. |
 | `--sandbox-fuel=<n>`, `--sandbox-deadline-ms=<n>`, `--sandbox-heap=<size>`, `--sandbox-stack=<n>`, `--sandbox-output=<n>` | Sandbox quotas: interpreter steps, wall clock, heap, call depth, printed output bytes. Each implies `--sandbox`. |
 | `--sandbox-max-file-opens=<n>`, `--sandbox-max-socket-opens=<n>`, `--sandbox-max-threads=<n>`, `--sandbox-max-native-calls=<n>` | Sandbox host quotas, counted over the whole run. Each implies `--sandbox`. |
 | `--sandbox-allow-root=<path>`, `--sandbox-allow-host=<host[:port]>`, `--sandbox-allow-env=<name>`, `--sandbox-allow-native=<class.method>` | Scoped sandbox allows, repeatable. Roots are symlink-resolved; a path outside every root traps. `class.*` allows a whole native class. |
