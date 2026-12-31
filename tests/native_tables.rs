@@ -61,6 +61,17 @@ fn registry_is_sorted_and_unique() {
     assert!(reg.len() > 400, "registry scan found only {}", reg.len());
     let unique: BTreeSet<&String> = reg.iter().collect();
     assert_eq!(reg.len(), unique.len(), "registry names must not duplicate");
+    let hash = |name: &str| {
+        let mut hash: u32 = 0x811c_9dc5;
+        for byte in name.bytes() {
+            hash ^= byte as u32;
+            hash = hash.wrapping_mul(0x0100_0193);
+        }
+        hash
+    };
+    for pair in reg.windows(2) {
+        assert!(hash(&pair[0]) <= hash(&pair[1]), "registry out of hash order: {} before {}", pair[0], pair[1]);
+    }
 }
 
 #[test]
