@@ -513,6 +513,7 @@ pub fn invoke_native_target<const PROFILING: bool>(vm: &mut Vm, target: &crate::
         && (args.len() as u32 == target.expected_args() || (target.allow_short_args() && args.len() as u32 + 1 == target.expected_args()))
         && (target.is_static || target.receiver_class_id != 0)
     {
+        vm.sandbox_gate(target.identity.class, target.identity.method, args, true);
         return match (target.body)(vm, target.identity, args, if target.receiver_exact() { 1 << 32 } else { 0 }) {
             Err(e) if e == UNIMPLEMENTED => native_fallthrough(vm, target.identity, args),
             res => res,
@@ -574,6 +575,8 @@ fn invoke_native_body<const PROFILING: bool>(
         vm.profiler.native_target_invocations += 1;
         *vm.profiler.native_counts.entry((identity.class.to_string(), identity.method.to_string())).or_default() += 1;
     }
+
+    vm.sandbox_gate(identity.class, identity.method, args, true);
 
     if let Some(route_started) = route_started {
         vm.profiler.native_setup_ns += route_started.elapsed().as_nanos() as u64;
@@ -678,6 +681,7 @@ fn ancestor_body_result(vm: &mut Vm, identity: &NativeIdentity, args: &[u32]) ->
             continue;
         }
 
+        vm.sandbox_gate(ancestor, identity.method, args, false);
         let body = resolve_native_body(ancestor, identity.method, identity.sig, identity.is_static);
         let mut ancestor_identity = *identity;
         ancestor_identity.class = ancestor;

@@ -36,6 +36,10 @@ impl Vm {
 
         let limit = self.effective_max_heap_bytes();
         if self.heap.post_gc_bytes > limit {
+            if self.sandbox.as_ref().is_some_and(|state| state.policy.heap_bytes.is_some()) {
+                let used = self.heap.post_gc_bytes;
+                self.sandbox_trap(crate::vm::SandboxTrapKind::Heap, format!("heap quota exceeded: {} bytes live over a limit of {}", used, limit));
+            }
             self.raise_pending_oom();
             return Err(format!("java.lang.OutOfMemoryError: Java heap space ({} bytes live, limit {} bytes)", self.heap.post_gc_bytes, limit));
         }
@@ -104,6 +108,10 @@ impl Vm {
     }
 
     pub(super) fn budget_checkpoint(&mut self) {
+        if self.sandbox_checkpoint() {
+            return;
+        }
+
         let Some(limit) = self.execution_budget else {
             return;
         };

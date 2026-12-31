@@ -18,6 +18,8 @@ mod profiler;
 pub use profiler::*;
 mod targets;
 pub use targets::*;
+mod sandbox;
+pub use sandbox::*;
 mod vm_new;
 mod gc_budget;
 mod trace_report;
@@ -3121,6 +3123,7 @@ pub struct Vm {
     pub execution_budget: Option<u64>,
     pub(crate) budget_steps: u64,
     pub(crate) budget_exceeded: bool,
+    pub(crate) sandbox: Option<SandboxState>,
     pub exit_behavior: ExitBehavior,
     pub requested_exit_code: Option<i32>,
     pub pending_oom: bool,

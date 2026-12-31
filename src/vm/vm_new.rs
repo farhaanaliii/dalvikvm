@@ -448,6 +448,7 @@ impl Vm {
             execution_budget: None,
             budget_steps: 0,
             budget_exceeded: false,
+            sandbox: None,
             exit_behavior: ExitBehavior::Process,
             requested_exit_code: None,
             pending_oom: false,
