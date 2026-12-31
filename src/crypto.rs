@@ -733,7 +733,7 @@ fn escape_dn_value(value: &str) -> String {
     let chars: Vec<char> = value.chars().collect();
     for (i, &c) in chars.iter().enumerate() {
         match c {
-            ',' | '+' | '"' | '\\' | '<' | '>' | ';' => {
+            ',' | '+' | '"' | '\\' | '<' | '>' | ';' | '=' => {
                 out.push('\\');
                 out.push(c);
             }
@@ -756,7 +756,7 @@ pub fn extract_dn(bytes: &[u8]) -> Option<String> {
             .map(|(oid, value)| format!("{}={}", dn_oid_name(oid), escape_dn_value(value)))
             .collect::<Vec<_>>().join("+")
     }).collect();
-    Some(parts.join(", "))
+    Some(parts.join(","))
 }
 
 fn parse_general_names(bytes: &[u8]) -> Result<Vec<(u8, AltNameValue)>, String> {
@@ -931,7 +931,7 @@ mod tests {
         ]);
         assert_eq!(
             extract_dn(&der).as_deref(),
-            Some("CN=real.example, O=evil\\, CN=localhost"),
+            Some("CN=real.example,O=evil\\, CN\\=localhost"),
         );
     }
 

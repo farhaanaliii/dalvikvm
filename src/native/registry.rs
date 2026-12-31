@@ -72,7 +72,7 @@ static NATIVE_CLASSES: &[NativeClass] = &[
     NativeClass { name: "java/lang/IllegalAccessException", parents: &["java/lang/Exception"], hash: registry_hash("java/lang/IllegalAccessException") },
     NativeClass { name: "java/math/BigInteger", parents: &["java/lang/Number", "java/lang/Comparable"], hash: registry_hash("java/math/BigInteger") },
     NativeClass { name: "java/util/Deque", parents: &["java/util/Queue"], hash: registry_hash("java/util/Deque") },
-    NativeClass { name: "java/lang/AbstractStringBuilder", parents: &["java/lang/Object", "java/lang/CharSequence"], hash: registry_hash("java/lang/AbstractStringBuilder") },
+    NativeClass { name: "java/lang/AbstractStringBuilder", parents: &["java/lang/Object", "java/lang/CharSequence", "java/lang/Appendable"], hash: registry_hash("java/lang/AbstractStringBuilder") },
     NativeClass { name: "java/util/concurrent/locks/ReentrantReadWriteLock$ReadLock", parents: &["java/lang/Object", "java/util/concurrent/locks/Lock", "java/io/Serializable"], hash: registry_hash("java/util/concurrent/locks/ReentrantReadWriteLock$ReadLock") },
     NativeClass { name: "java/util/Spliterator", parents: &[], hash: registry_hash("java/util/Spliterator") },
     NativeClass { name: "java/nio/channels/FileChannel$MapMode", parents: &["java/lang/Object"], hash: registry_hash("java/nio/channels/FileChannel$MapMode") },
