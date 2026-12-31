@@ -1042,6 +1042,38 @@ pub(super) fn calendar_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Resul
             Some(ctx.ok_bool(stored != 2))
         }
 
+        ("java/util/GregorianCalendar", "setGregorianChange") => {
+            let date_id = ctx.arg(1);
+            if date_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let ms = cal_get_millis(ctx.vm, date_id);
+            set_field(ctx.vm, ctx.this(), "gregorian_change_low", ms as u32);
+            set_field(ctx.vm, ctx.this(), "gregorian_change_high", (ms >> 32) as u32);
+            set_field(ctx.vm, ctx.this(), "gregorian_change_set", 1);
+            Some(ctx.ok_void())
+        }
+
+        ("java/util/GregorianCalendar", "getGregorianChange") => {
+            let this_id = ctx.this();
+            // Default cutover is 1582-10-15T00:00:00Z in the JDK.
+            let ms = if field_u32(ctx.vm, this_id, "gregorian_change_set") == 1 {
+                let low = field_u32(ctx.vm, this_id, "gregorian_change_low") as u64;
+                let high = field_u32(ctx.vm, this_id, "gregorian_change_high") as u64;
+                low | (high << 32)
+            } else {
+                (-12219292800000i64) as u64
+            };
+            let mut fields = crate::hash::InternalMap::default();
+            fields.insert(crate::vm::FIELD_TIME_LOW.to_string(), ms as u32);
+            fields.insert(crate::vm::FIELD_TIME_HIGH.to_string(), (ms >> 32) as u32);
+            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: crate::vm::intern_class_name("Ljava/util/Date;"),
+                fields: fields.into(),
+            });
+            Some(ctx.ok_val(id as u64))
+        }
+
         ("java/util/Calendar", "getTimeZone") | ("java/util/GregorianCalendar", "getTimeZone") => {
             let this_id = ctx.this();
             let zid = cal_tz_id(ctx.vm, this_id).unwrap_or_else(|| "GMT".to_string());

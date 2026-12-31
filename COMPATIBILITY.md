@@ -138,6 +138,10 @@ deep where those programs needed it and thin elsewhere:
   OffsetTime, zone rules transitions, and non-English formatter
   locales are not implemented.
 - `java.text`: date, number, message, and choice formatting.
+  DateFormat calendar and timezone setters are real and stay in
+  step with each other. GregorianCalendar stores its Gregorian
+  change date, but field conversion stays proleptic Gregorian, so
+  dates before the cutover can differ from a JDK.
 - `java.io` and `java.nio`: files, streams, readers and writers,
   buffers with correct byte order on views, charset encode/decode
   (all six `StandardCharsets`, `Charset.forName`/`isSupported`,
