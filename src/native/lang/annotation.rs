@@ -494,3 +494,328 @@ pub fn get_field_signature(def: &crate::dex::ClassDef, fname: &str) -> Option<St
 
     None
 }
+
+// Central JVM generic-signature parser: one signature string becomes
+// the reflect Type graph (Class, ParameterizedType, TypeVariable,
+// WildcardType, GenericArrayType) every caller shares. Malformed
+// signatures fail closed to Object instead of panicking on guest data.
+struct SigParser<'a> {
+    heap: &'a mut crate::vm::Heap,
+    bytes: &'a [u8],
+    pos: usize,
+    // Class whose type parameters bare T variables refer to.
+    declaration: u32,
+}
+
+impl SigParser<'_> {
+    fn peek(&self) -> u8 {
+        self.bytes.get(self.pos).copied().unwrap_or(0)
+    }
+
+    fn type_array(&mut self, ids: Vec<u32>) -> u32 {
+        self.heap.alloc(DalvikObject::Array {
+            element_type: crate::vm::intern_class_name("Ljava/lang/reflect/Type;"),
+            data: ArrayData::Object(ids),
+        })
+    }
+
+    fn make(&mut self, class: &str, fields: Vec<(&str, u32)>) -> u32 {
+        let mut map = crate::hash::InternalMap::default();
+        for (name, value) in fields {
+            map.insert(name.to_string(), value);
+        }
+        self.heap.alloc(DalvikObject::Instance {
+            class_name: crate::vm::intern_class_name(class),
+            fields: map.into(),
+        })
+    }
+
+    // Parse one type signature. Returns the Type object id.
+    fn parse_type(&mut self) -> u32 {
+        match self.peek() {
+            b'Z' | b'B' | b'C' | b'S' | b'I' | b'J' | b'F' | b'D' | b'V' => {
+                let desc = (self.peek() as char).to_string();
+                self.pos += 1;
+                self.heap.get_or_create_class_object(&desc)
+            }
+            b'[' => {
+                self.pos += 1;
+                let component = self.parse_type();
+                // Plain class/primitive component: a real array Class.
+                let plain = matches!(self.heap.get(component), Some(DalvikObject::Class(_)));
+                if plain {
+                    let comp_desc = match self.heap.get(component) {
+                        Some(DalvikObject::Class(d)) => d.clone(),
+                        _ => "Ljava/lang/Object;".to_string(),
+                    };
+                    self.heap.get_or_create_class_object(&format!("[{}", comp_desc))
+                } else {
+                    self.make("Ljava/lang/reflect/GenericArrayType;", vec![("genericComponentType", component)])
+                }
+            }
+            b'T' => {
+                self.pos += 1;
+                let start = self.pos;
+                while self.peek() != b';' && self.peek() != 0 {
+                    self.pos += 1;
+                }
+                let name = String::from_utf8_lossy(&self.bytes[start..self.pos]).to_string();
+                self.pos += 1;
+                let name_id = self.heap.alloc_string(&name);
+                let object_id = self.heap.get_or_create_class_object("Ljava/lang/Object;");
+                let bounds = self.type_array(vec![object_id]);
+                self.make("Ljava/lang/reflect/TypeVariable;", vec![("name", name_id), ("bounds", bounds), ("genericDeclaration", self.declaration)])
+            }
+            b'*' => {
+                self.pos += 1;
+                let object_id = self.heap.get_or_create_class_object("Ljava/lang/Object;");
+                let upper = self.type_array(vec![object_id]);
+                let lower = self.type_array(Vec::new());
+                self.make("Ljava/lang/reflect/WildcardType;", vec![("upperBounds", upper), ("lowerBounds", lower)])
+            }
+            b'+' | b'-' => {
+                let upper_bound = self.peek() == b'+';
+                self.pos += 1;
+                let bound = self.parse_type();
+                let object_id = self.heap.get_or_create_class_object("Ljava/lang/Object;");
+                let (upper, lower) = if upper_bound {
+                    (self.type_array(vec![bound]), self.type_array(Vec::new()))
+                } else {
+                    (self.type_array(vec![object_id]), self.type_array(vec![bound]))
+                };
+                self.make("Ljava/lang/reflect/WildcardType;", vec![("upperBounds", upper), ("lowerBounds", lower)])
+            }
+            b'L' => self.parse_class_type(),
+            _ => {
+                self.pos += 1;
+                self.heap.get_or_create_class_object("Ljava/lang/Object;")
+            }
+        }
+    }
+
+    fn parse_class_type(&mut self) -> u32 {
+        // Lpkg/Outer<args>.Inner<args>;
+        self.pos += 1;
+        let mut owner: u32 = 0;
+        let mut name = String::new();
+        loop {
+            let start = self.pos;
+            while !matches!(self.peek(), b'<' | b'.' | b';' | 0) {
+                self.pos += 1;
+            }
+            let segment = String::from_utf8_lossy(&self.bytes[start..self.pos]).to_string();
+            if name.is_empty() {
+                name = segment;
+            } else {
+                name = format!("{}${}", name, segment);
+            }
+            let mut args = Vec::new();
+            if self.peek() == b'<' {
+                self.pos += 1;
+                while self.peek() != b'>' && self.peek() != 0 {
+                    args.push(self.parse_type());
+                }
+                self.pos += 1;
+            }
+            let raw_id = self.heap.get_or_create_class_object(&format!("L{};", name));
+            let current = if args.is_empty() && owner == 0 {
+                raw_id
+            } else {
+                let args_arr = self.type_array(args);
+                self.make("Ljava/lang/reflect/ParameterizedType;", vec![
+                    ("rawType", raw_id),
+                    ("ownerType", owner),
+                    ("actualTypeArguments", args_arr),
+                ])
+            };
+            if self.peek() == b'.' {
+                self.pos += 1;
+                owner = current;
+                continue;
+            }
+            if self.peek() == b';' {
+                self.pos += 1;
+            }
+            return current;
+        }
+    }
+}
+
+pub fn type_from_signature(vm: &mut Vm, sig: &str, declaration: u32) -> u32 {
+    type_from_signature_heap(&mut vm.heap, sig, declaration)
+}
+
+pub fn type_from_signature_heap(heap: &mut crate::vm::Heap, sig: &str, declaration: u32) -> u32 {
+    let mut parser = SigParser { heap, bytes: sig.as_bytes(), pos: 0, declaration };
+    parser.parse_type()
+}
+
+// Class signature: [<T:bounds;...>] superclass interfaces...
+// Returns (type parameters, superclass type, interface types).
+pub fn class_signature_types(vm: &mut Vm, sig: &str, declaring_id: u32) -> (Vec<u32>, Option<u32>, Vec<u32>) {
+    let bytes = sig.as_bytes();
+    let mut pos = 0usize;
+    let mut params = Vec::new();
+    if bytes.first() == Some(&b'<') {
+        pos = 1;
+        while pos < bytes.len() && bytes[pos] != b'>' {
+            let start = pos;
+            while pos < bytes.len() && bytes[pos] != b':' {
+                pos += 1;
+            }
+            let name = String::from_utf8_lossy(&bytes[start..pos]).to_string();
+            let mut bounds = Vec::new();
+            while pos < bytes.len() && bytes[pos] == b':' {
+                pos += 1;
+                if pos < bytes.len() && bytes[pos] != b':' && bytes[pos] != b';' {
+                    let mut parser = SigParser { heap: &mut vm.heap, bytes, pos, declaration: declaring_id };
+                    bounds.push(parser.parse_type());
+                    pos = parser.pos;
+                }
+            }
+            if pos < bytes.len() && bytes[pos] == b';' {
+                pos += 1;
+            }
+            if bounds.is_empty() {
+                bounds.push(vm.heap.get_or_create_class_object("Ljava/lang/Object;"));
+            }
+            let name_id = vm.heap.alloc_string(&name);
+            let bounds_arr = vm.heap.alloc(DalvikObject::Array {
+                element_type: crate::vm::intern_class_name("Ljava/lang/reflect/Type;"),
+                data: ArrayData::Object(bounds),
+            });
+            let mut map = crate::hash::InternalMap::default();
+            map.insert("name".to_string(), name_id);
+            map.insert("bounds".to_string(), bounds_arr);
+            map.insert("genericDeclaration".to_string(), declaring_id);
+            params.push(vm.heap.alloc(DalvikObject::Instance {
+                class_name: crate::vm::intern_class_name("Ljava/lang/reflect/TypeVariable;"),
+                fields: map.into(),
+            }));
+        }
+        pos += 1;
+    }
+    let mut parser = SigParser { heap: &mut vm.heap, bytes, pos, declaration: declaring_id };
+    let superclass = if parser.pos < bytes.len() { Some(parser.parse_type()) } else { None };
+    let mut interfaces = Vec::new();
+    while parser.pos < bytes.len() {
+        interfaces.push(parser.parse_type());
+    }
+    (params, superclass, interfaces)
+}
+
+pub fn get_class_signature(def: &crate::dex::ClassDef) -> Option<String> {
+    signature_value(&def.annotations)
+}
+
+pub fn signature_value(annotations: &[EncodedAnnotation]) -> Option<String> {
+    for ann in annotations {
+        if ann.type_name == "Ldalvik/annotation/Signature;"
+            && let Some(AnnotationValue::Array(items)) = ann.elements.get("value") {
+            let mut s = String::new();
+            for item in items {
+                if let AnnotationValue::String(part) = item {
+                    s.push_str(part);
+                }
+            }
+            if !s.is_empty() {
+                return Some(s);
+            }
+        }
+    }
+    None
+}
+
+// Generic signatures for native classes with no dex definition.
+// Reflective generic resolution (serializers resolving
+// Collection<E>/Map<K,V> element types through List/Map) walks
+// getGenericInterfaces/getGenericSuperclass, so these must carry
+// the real JDK type-parameter shapes, not empty answers.
+pub fn native_class_signature(clean: &str) -> Option<&'static str> {
+    Some(match clean {
+        "java/lang/Iterable" => "<T:Ljava/lang/Object;>Ljava/lang/Object;",
+        "java/util/Collection" => "<E:Ljava/lang/Object;>Ljava/lang/Object;Ljava/lang/Iterable<TE;>;",
+        "java/util/List" => "<E:Ljava/lang/Object;>Ljava/lang/Object;Ljava/util/Collection<TE;>;",
+        "java/util/Set" => "<E:Ljava/lang/Object;>Ljava/lang/Object;Ljava/util/Collection<TE;>;",
+        "java/util/SortedSet" => "<E:Ljava/lang/Object;>Ljava/lang/Object;Ljava/util/Set<TE;>;",
+        "java/util/NavigableSet" => "<E:Ljava/lang/Object;>Ljava/lang/Object;Ljava/util/SortedSet<TE;>;",
+        "java/util/Queue" => "<E:Ljava/lang/Object;>Ljava/lang/Object;Ljava/util/Collection<TE;>;",
+        "java/util/Deque" => "<E:Ljava/lang/Object;>Ljava/lang/Object;Ljava/util/Queue<TE;>;",
+        "java/util/Map" => "<K:Ljava/lang/Object;V:Ljava/lang/Object;>Ljava/lang/Object;",
+        "java/util/SortedMap" => "<K:Ljava/lang/Object;V:Ljava/lang/Object;>Ljava/lang/Object;Ljava/util/Map<TK;TV;>;",
+        "java/util/NavigableMap" => "<K:Ljava/lang/Object;V:Ljava/lang/Object;>Ljava/lang/Object;Ljava/util/SortedMap<TK;TV;>;",
+        "java/util/Map$Entry" => "<K:Ljava/lang/Object;V:Ljava/lang/Object;>Ljava/lang/Object;",
+        "java/util/Iterator" => "<E:Ljava/lang/Object;>Ljava/lang/Object;",
+        "java/util/ListIterator" => "<E:Ljava/lang/Object;>Ljava/lang/Object;Ljava/util/Iterator<TE;>;",
+        "java/util/Comparator" => "<T:Ljava/lang/Object;>Ljava/lang/Object;",
+        "java/lang/Comparable" => "<T:Ljava/lang/Object;>Ljava/lang/Object;",
+        "java/util/AbstractCollection" => "<E:Ljava/lang/Object;>Ljava/lang/Object;Ljava/util/Collection<TE;>;",
+        "java/util/AbstractList" => "<E:Ljava/lang/Object;>Ljava/util/AbstractCollection<TE;>;Ljava/util/List<TE;>;",
+        "java/util/AbstractSet" => "<E:Ljava/lang/Object;>Ljava/util/AbstractCollection<TE;>;Ljava/util/Set<TE;>;",
+        "java/util/AbstractMap" => "<K:Ljava/lang/Object;V:Ljava/lang/Object;>Ljava/lang/Object;Ljava/util/Map<TK;TV;>;",
+        "java/util/AbstractQueue" => "<E:Ljava/lang/Object;>Ljava/util/AbstractCollection<TE;>;Ljava/util/Queue<TE;>;",
+        "java/util/AbstractSequentialList" => "<E:Ljava/lang/Object;>Ljava/util/AbstractList<TE;>;",
+        "java/util/ArrayList" => "<E:Ljava/lang/Object;>Ljava/util/AbstractList<TE;>;Ljava/util/List<TE;>;Ljava/util/RandomAccess;Ljava/lang/Cloneable;Ljava/io/Serializable;",
+        "java/util/LinkedList" => "<E:Ljava/lang/Object;>Ljava/util/AbstractSequentialList<TE;>;Ljava/util/List<TE;>;Ljava/util/Deque<TE;>;Ljava/lang/Cloneable;Ljava/io/Serializable;",
+        "java/util/HashSet" => "<E:Ljava/lang/Object;>Ljava/util/AbstractSet<TE;>;Ljava/util/Set<TE;>;Ljava/lang/Cloneable;Ljava/io/Serializable;",
+        "java/util/LinkedHashSet" => "<E:Ljava/lang/Object;>Ljava/util/HashSet<TE;>;Ljava/util/Set<TE;>;Ljava/lang/Cloneable;Ljava/io/Serializable;",
+        "java/util/TreeSet" => "<E:Ljava/lang/Object;>Ljava/util/AbstractSet<TE;>;Ljava/util/NavigableSet<TE;>;Ljava/lang/Cloneable;Ljava/io/Serializable;",
+        "java/util/HashMap" => "<K:Ljava/lang/Object;V:Ljava/lang/Object;>Ljava/util/AbstractMap<TK;TV;>;Ljava/util/Map<TK;TV;>;Ljava/lang/Cloneable;Ljava/io/Serializable;",
+        "java/util/LinkedHashMap" => "<K:Ljava/lang/Object;V:Ljava/lang/Object;>Ljava/util/HashMap<TK;TV;>;Ljava/util/Map<TK;TV;>;",
+        "java/util/TreeMap" => "<K:Ljava/lang/Object;V:Ljava/lang/Object;>Ljava/util/AbstractMap<TK;TV;>;Ljava/util/NavigableMap<TK;TV;>;Ljava/lang/Cloneable;Ljava/io/Serializable;",
+        "java/util/EnumMap" => "<K:Ljava/lang/Enum<TK;>;V:Ljava/lang/Object;>Ljava/util/AbstractMap<TK;TV;>;Ljava/io/Serializable;Ljava/lang/Cloneable;",
+        "java/util/EnumSet" => "<E:Ljava/lang/Enum<TE;>;>Ljava/util/AbstractSet<TE;>;Ljava/lang/Cloneable;Ljava/io/Serializable;",
+        "java/util/IdentityHashMap" => "<K:Ljava/lang/Object;V:Ljava/lang/Object;>Ljava/util/AbstractMap<TK;TV;>;Ljava/util/Map<TK;TV;>;Ljava/io/Serializable;Ljava/lang/Cloneable;",
+        "java/util/WeakHashMap" => "<K:Ljava/lang/Object;V:Ljava/lang/Object;>Ljava/util/AbstractMap<TK;TV;>;Ljava/util/Map<TK;TV;>;",
+        "java/util/Hashtable" => "<K:Ljava/lang/Object;V:Ljava/lang/Object;>Ljava/util/Dictionary<TK;TV;>;Ljava/util/Map<TK;TV;>;Ljava/lang/Cloneable;Ljava/io/Serializable;",
+        "java/util/Dictionary" => "<K:Ljava/lang/Object;V:Ljava/lang/Object;>Ljava/lang/Object;",
+        "java/util/PriorityQueue" => "<E:Ljava/lang/Object;>Ljava/util/AbstractQueue<TE;>;Ljava/io/Serializable;",
+        "java/util/ArrayDeque" => "<E:Ljava/lang/Object;>Ljava/util/AbstractCollection<TE;>;Ljava/util/Deque<TE;>;Ljava/lang/Cloneable;Ljava/io/Serializable;",
+        "java/util/Stack" => "<E:Ljava/lang/Object;>Ljava/util/Vector<TE;>;",
+        "java/util/Vector" => "<E:Ljava/lang/Object;>Ljava/util/AbstractList<TE;>;Ljava/util/List<TE;>;Ljava/util/RandomAccess;Ljava/lang/Cloneable;Ljava/io/Serializable;",
+        "java/util/concurrent/ConcurrentMap" => "<K:Ljava/lang/Object;V:Ljava/lang/Object;>Ljava/lang/Object;Ljava/util/Map<TK;TV;>;",
+        "java/util/concurrent/ConcurrentNavigableMap" => "<K:Ljava/lang/Object;V:Ljava/lang/Object;>Ljava/lang/Object;Ljava/util/concurrent/ConcurrentMap<TK;TV;>;Ljava/util/NavigableMap<TK;TV;>;",
+        "java/util/concurrent/ConcurrentHashMap" => "<K:Ljava/lang/Object;V:Ljava/lang/Object;>Ljava/util/AbstractMap<TK;TV;>;Ljava/util/concurrent/ConcurrentMap<TK;TV;>;Ljava/io/Serializable;",
+        "java/util/concurrent/ConcurrentSkipListMap" => "<K:Ljava/lang/Object;V:Ljava/lang/Object;>Ljava/util/AbstractMap<TK;TV;>;Ljava/util/concurrent/ConcurrentNavigableMap<TK;TV;>;Ljava/lang/Cloneable;Ljava/io/Serializable;",
+        "java/util/concurrent/ConcurrentSkipListSet" => "<E:Ljava/lang/Object;>Ljava/util/AbstractSet<TE;>;Ljava/util/NavigableSet<TE;>;Ljava/lang/Cloneable;Ljava/io/Serializable;",
+        "java/util/concurrent/BlockingQueue" => "<E:Ljava/lang/Object;>Ljava/lang/Object;Ljava/util/Queue<TE;>;",
+        "java/util/concurrent/BlockingDeque" => "<E:Ljava/lang/Object;>Ljava/lang/Object;Ljava/util/concurrent/BlockingQueue<TE;>;Ljava/util/Deque<TE;>;",
+        "java/util/concurrent/Callable" => "<V:Ljava/lang/Object;>Ljava/lang/Object;",
+        "java/util/concurrent/Future" => "<V:Ljava/lang/Object;>Ljava/lang/Object;",
+        "java/util/concurrent/FutureTask" => "<V:Ljava/lang/Object;>Ljava/lang/Object;Ljava/util/concurrent/RunnableFuture<TV;>;",
+        "java/util/Optional" => "<T:Ljava/lang/Object;>Ljava/lang/Object;",
+        "java/lang/Class" => "<T:Ljava/lang/Object;>Ljava/lang/Object;Ljava/io/Serializable;Ljava/lang/reflect/GenericDeclaration;Ljava/lang/reflect/Type;Ljava/lang/reflect/AnnotatedElement;",
+        "java/lang/Enum" => "<E:Ljava/lang/Enum<TE;>;>Ljava/lang/Object;Ljava/lang/Comparable<TE;>;Ljava/io/Serializable;",
+        "java/lang/ThreadLocal" => "<T:Ljava/lang/Object;>Ljava/lang/Object;",
+        "java/lang/InheritableThreadLocal" => "<T:Ljava/lang/Object;>Ljava/lang/ThreadLocal<TT;>;",
+        "java/lang/ref/Reference" => "<T:Ljava/lang/Object;>Ljava/lang/Object;",
+        "java/lang/ref/WeakReference" => "<T:Ljava/lang/Object;>Ljava/lang/ref/Reference<TT;>;",
+        "java/lang/ref/SoftReference" => "<T:Ljava/lang/Object;>Ljava/lang/ref/Reference<TT;>;",
+        "java/lang/ref/PhantomReference" => "<T:Ljava/lang/Object;>Ljava/lang/ref/Reference<TT;>;",
+        "java/util/function/Supplier" => "<T:Ljava/lang/Object;>Ljava/lang/Object;",
+        "java/util/function/Consumer" => "<T:Ljava/lang/Object;>Ljava/lang/Object;",
+        "java/util/function/Predicate" => "<T:Ljava/lang/Object;>Ljava/lang/Object;",
+        "java/util/function/Function" => "<T:Ljava/lang/Object;R:Ljava/lang/Object;>Ljava/lang/Object;",
+        "java/util/function/BiFunction" => "<T:Ljava/lang/Object;U:Ljava/lang/Object;R:Ljava/lang/Object;>Ljava/lang/Object;",
+        "java/util/function/BiConsumer" => "<T:Ljava/lang/Object;U:Ljava/lang/Object;>Ljava/lang/Object;",
+        "java/util/function/BiPredicate" => "<T:Ljava/lang/Object;U:Ljava/lang/Object;>Ljava/lang/Object;",
+        "java/util/function/UnaryOperator" => "<T:Ljava/lang/Object;>Ljava/lang/Object;Ljava/util/function/Function<TT;TT;>;",
+        "java/util/function/BinaryOperator" => "<T:Ljava/lang/Object;>Ljava/lang/Object;Ljava/util/function/BiFunction<TT;TT;TT;>;",
+        "java/util/stream/Stream" => "<T:Ljava/lang/Object;>Ljava/lang/Object;Ljava/util/stream/BaseStream<TT;Ljava/util/stream/Stream<TT;>;>;",
+        "java/util/stream/BaseStream" => "<T:Ljava/lang/Object;S:Ljava/util/stream/BaseStream<TT;TS;>;>Ljava/lang/Object;Ljava/lang/AutoCloseable;",
+        "java/util/Spliterator" => "<T:Ljava/lang/Object;>Ljava/lang/Object;",
+        _ => return None,
+    })
+}
+
+// Inner-class access flags (static, private, ...) live only in the
+// dalvik InnerClass annotation; the class def flags omit them.
+pub fn inner_class_access_flags(def: &crate::dex::ClassDef) -> Option<u32> {
+    for ann in &def.annotations {
+        if ann.type_name == "Ldalvik/annotation/InnerClass;"
+            && let Some(AnnotationValue::Int(flags)) = ann.elements.get("accessFlags") {
+            return Some(*flags as u32);
+        }
+    }
+    None
+}

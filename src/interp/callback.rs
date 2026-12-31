@@ -266,6 +266,14 @@ pub(crate) fn invoke_instance_method_sig_vm_error(
             crate::vm::intern_class_name("Ljava/lang/String;")
         }
 
+        Some(crate::vm::DalvikObject::Class(_)) => {
+            crate::vm::intern_class_name("Ljava/lang/Class;")
+        }
+
+        Some(crate::vm::DalvikObject::Array { .. }) => {
+            crate::vm::intern_class_name("Ljava/lang/Object;")
+        }
+
         _ => return Err(format!("invoke_instance_method: object {} not an instance", this_id).into()),
     };
     if class_name == "Ljava/util/function/Function$Identity;" && method_name == "apply" {

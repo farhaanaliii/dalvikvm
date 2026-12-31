@@ -3,6 +3,169 @@ use crate::native::call::NativeCall;
 use crate::vm::{ArrayData, DalvikObject, Vm};
 use crate::native::common::{clean_class_name, field_u32};
 
+// Structural equality/hash/name for reflect Type graphs, matching
+// JDK ParameterizedType/TypeVariable/WildcardType/GenericArrayType
+// contracts so equal generic types compare equal as map keys.
+fn type_class_name(vm: &Vm, id: u32) -> String {
+    match vm.heap.get(id) {
+        Some(DalvikObject::Instance { class_name, .. }) => class_name.to_string(),
+        Some(DalvikObject::Class(_)) => "Ljava/lang/Class;".to_string(),
+        _ => String::new(),
+    }
+}
+
+fn type_array_elems(vm: &Vm, id: u32) -> Vec<u32> {
+    match vm.heap.get(id) {
+        Some(DalvikObject::Array { data: ArrayData::Object(elems), .. }) => elems.clone(),
+        _ => Vec::new(),
+    }
+}
+
+fn type_equals(vm: &Vm, a: u32, b: u32) -> bool {
+    if a == b {
+        return true;
+    }
+    if a == 0 || b == 0 {
+        return false;
+    }
+    let class_a = type_class_name(vm, a);
+    if class_a != type_class_name(vm, b) {
+        return false;
+    }
+    match class_a.as_str() {
+        "Ljava/lang/reflect/ParameterizedType;" => {
+            field_u32(vm, a, "rawType") == field_u32(vm, b, "rawType")
+                && type_equals(vm, field_u32(vm, a, "ownerType"), field_u32(vm, b, "ownerType"))
+                && type_array_elems(vm, field_u32(vm, a, "actualTypeArguments"))
+                    .iter()
+                    .zip(type_array_elems(vm, field_u32(vm, b, "actualTypeArguments")).iter())
+                    .all(|(&x, &y)| type_equals(vm, x, y))
+                && type_array_elems(vm, field_u32(vm, a, "actualTypeArguments")).len()
+                    == type_array_elems(vm, field_u32(vm, b, "actualTypeArguments")).len()
+        }
+        "Ljava/lang/reflect/TypeVariable;" => {
+            let name_a = vm.heap.get_string(field_u32(vm, a, crate::vm::FIELD_NAME)).unwrap_or("");
+            let name_b = vm.heap.get_string(field_u32(vm, b, crate::vm::FIELD_NAME)).unwrap_or("");
+            let decl_a = field_u32(vm, a, "genericDeclaration");
+            let decl_b = field_u32(vm, b, "genericDeclaration");
+            name_a == name_b && !name_a.is_empty() && (decl_a == 0 || decl_b == 0 || decl_a == decl_b)
+        }
+        "Ljava/lang/reflect/WildcardType;" => {
+            let bounds_eq = |field: &str| {
+                let ea = type_array_elems(vm, field_u32(vm, a, field));
+                let eb = type_array_elems(vm, field_u32(vm, b, field));
+                ea.len() == eb.len() && ea.iter().zip(eb.iter()).all(|(&x, &y)| type_equals(vm, x, y))
+            };
+            bounds_eq("upperBounds") && bounds_eq("lowerBounds")
+        }
+        "Ljava/lang/reflect/GenericArrayType;" => {
+            type_equals(vm, field_u32(vm, a, "genericComponentType"), field_u32(vm, b, "genericComponentType"))
+        }
+        _ => false,
+    }
+}
+
+fn type_hash(vm: &Vm, id: u32) -> u32 {
+    if id == 0 {
+        return 0;
+    }
+    match type_class_name(vm, id).as_str() {
+        "Ljava/lang/reflect/ParameterizedType;" => {
+            let args_hash = type_array_elems(vm, field_u32(vm, id, "actualTypeArguments"))
+                .iter()
+                .fold(0u32, |acc, &arg| acc ^ type_hash(vm, arg));
+            args_hash ^ field_u32(vm, id, "rawType") ^ type_hash(vm, field_u32(vm, id, "ownerType"))
+        }
+        "Ljava/lang/reflect/TypeVariable;" => {
+            vm.heap.get_string(field_u32(vm, id, crate::vm::FIELD_NAME))
+                .map(|s| s.bytes().fold(0u32, |acc, b| acc.wrapping_mul(31).wrapping_add(b as u32)))
+                .unwrap_or(0)
+        }
+        "Ljava/lang/reflect/WildcardType;" => {
+            let bounds_hash = |field: &str| type_array_elems(vm, field_u32(vm, id, field))
+                .iter()
+                .fold(0u32, |acc, &arg| acc ^ type_hash(vm, arg));
+            bounds_hash("upperBounds") ^ bounds_hash("lowerBounds")
+        }
+        "Ljava/lang/reflect/GenericArrayType;" => type_hash(vm, field_u32(vm, id, "genericComponentType")),
+        _ => id,
+    }
+}
+
+fn type_name_of(vm: &Vm, id: u32) -> String {
+    match vm.heap.get(id) {
+        Some(DalvikObject::Class(desc)) => {
+            let clean = clean_class_name(desc);
+            match clean {
+                "Z" => "boolean".to_string(),
+                "B" => "byte".to_string(),
+                "C" => "char".to_string(),
+                "S" => "short".to_string(),
+                "I" => "int".to_string(),
+                "J" => "long".to_string(),
+                "F" => "float".to_string(),
+                "D" => "double".to_string(),
+                "V" => "void".to_string(),
+                _ if desc.starts_with('[') => {
+                    let dims = desc.bytes().take_while(|&b| b == b'[').count();
+                    let elem = clean_class_name(&desc[dims..]);
+                    let elem_name = match elem {
+                        "Z" => "boolean".to_string(),
+                        "B" => "byte".to_string(),
+                        "C" => "char".to_string(),
+                        "S" => "short".to_string(),
+                        "I" => "int".to_string(),
+                        "J" => "long".to_string(),
+                        "F" => "float".to_string(),
+                        "D" => "double".to_string(),
+                        _ => elem.replace('/', "."),
+                    };
+                    format!("{}{}", elem_name, "[]".repeat(dims))
+                }
+                _ => clean.replace('/', "."),
+            }
+        }
+        Some(DalvikObject::Instance { class_name, fields, .. }) => match &**class_name {
+            "Ljava/lang/reflect/ParameterizedType;" => {
+                let raw = type_name_of(vm, field_u32(vm, id, "rawType"));
+                let args: Vec<String> = type_array_elems(vm, field_u32(vm, id, "actualTypeArguments"))
+                    .iter()
+                    .map(|&arg| type_name_of(vm, arg))
+                    .collect();
+                if args.is_empty() {
+                    raw
+                } else {
+                    format!("{}<{}>", raw, args.join(", "))
+                }
+            }
+            "Ljava/lang/reflect/TypeVariable;" => {
+                vm.heap.get_string(field_u32(vm, id, crate::vm::FIELD_NAME)).unwrap_or("").to_string()
+            }
+            "Ljava/lang/reflect/WildcardType;" => {
+                let lower = type_array_elems(vm, field_u32(vm, id, "lowerBounds"));
+                if let Some(&bound) = lower.first() {
+                    return format!("? super {}", type_name_of(vm, bound));
+                }
+                let upper = type_array_elems(vm, field_u32(vm, id, "upperBounds"));
+                match upper.first() {
+                    Some(&bound) if type_name_of(vm, bound) != "java.lang.Object" => {
+                        format!("? extends {}", type_name_of(vm, bound))
+                    }
+                    _ => "?".to_string(),
+                }
+            }
+            "Ljava/lang/reflect/GenericArrayType;" => {
+                format!("{}[]", type_name_of(vm, field_u32(vm, id, "genericComponentType")))
+            }
+            _ => {
+                let _ = fields;
+                clean_class_name(class_name).replace('/', ".")
+            }
+        },
+        _ => "java.lang.Object".to_string(),
+    }
+}
+
 fn alloc_reflect_array(vm: &mut Vm, elem_type: &str, dims: &[i32]) -> u32 {
     let length = dims[0] as usize;
 
@@ -30,6 +193,37 @@ fn alloc_reflect_array(vm: &mut Vm, elem_type: &str, dims: &[i32]) -> u32 {
     }
 
     vm.heap.alloc(DalvikObject::Array { element_type: crate::vm::intern_class_name(&sub_elem_type), data: ArrayData::Object(slots) })
+}
+
+// Method.invoke wraps any target exception in
+// InvocationTargetException with the original as cause. The live
+// caught exception is reused as cause when it matches the error
+// text; otherwise the cause is materialized from the error text.
+fn wrap_invocation_target(vm: &mut Vm, err: String) -> String {
+    let first = err.lines().next().unwrap_or("").trim().to_string();
+    let (class_name, message) = match first.split_once(':') {
+        Some((c, m)) if c.contains('.') => (c.trim().to_string(), m.trim().to_string()),
+        _ if first.contains('.') => (first.clone(), String::new()),
+        _ => ("java.lang.RuntimeException".to_string(), first.clone()),
+    };
+    let cause_desc = format!("L{};", class_name.replace('.', "/"));
+    let cause_id = match vm.caught_exception {
+        Some(id) if matches!(vm.heap.get(id), Some(DalvikObject::Instance { class_name, .. }) if *class_name == cause_desc.as_str()) => id,
+        _ => {
+            let mut fields = crate::hash::InternalMap::default();
+            if !message.is_empty() {
+                let msg_id = vm.heap.alloc_string(&message);
+                fields.insert(crate::vm::FIELD_DETAIL_MESSAGE.to_string(), msg_id);
+            }
+            vm.alloc_instance(&cause_desc, fields.into())
+        }
+    };
+    let mut fields = crate::hash::InternalMap::default();
+    fields.insert("cause".to_string(), cause_id);
+    fields.insert("target".to_string(), cause_id);
+    let wrapper_id = vm.alloc_instance("Ljava/lang/reflect/InvocationTargetException;", fields.into());
+    vm.caught_exception = Some(wrapper_id);
+    "java.lang.reflect.InvocationTargetException".to_string()
 }
 
 fn field_info(vm: &Vm, field_id: u32) -> (String, String, String, u32) {
@@ -879,12 +1073,61 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(field_u32(ctx.vm, ctx.this(), crate::vm::FIELD_MODIFIERS) as u64))
         }
 
+        ("java/lang/reflect/Field", "isSynthetic")
+        | ("java/lang/reflect/Constructor", "isSynthetic")
+        | ("java/lang/reflect/Method", "isSynthetic") => {
+            Some(ctx.ok_bool(field_u32(ctx.vm, ctx.this(), crate::vm::FIELD_MODIFIERS) & 0x1000 != 0))
+        }
+
+        ("java/lang/reflect/Field", "isEnumConstant") => {
+            Some(ctx.ok_bool(field_u32(ctx.vm, ctx.this(), crate::vm::FIELD_MODIFIERS) & 0x4000 != 0))
+        }
+
         ("java/lang/reflect/Field", "setAccessible") | ("java/lang/reflect/Constructor", "setAccessible") | ("java/lang/reflect/Method", "setAccessible") => {
             set_accessible_flag(ctx);
             Some(ctx.ok_void())
         }
 
         ("java/lang/reflect/Field", "isAccessible") | ("java/lang/reflect/Constructor", "isAccessible") | ("java/lang/reflect/Method", "isAccessible") => Some(ctx.ok_val(accessible_flag(ctx))),
+
+        ("java/lang/reflect/AccessibleObject", "setAccessible") => {
+            // Static overload: setAccessible(AccessibleObject[], boolean).
+            // Instance overloads resolve to the declaring member class.
+            let elems = match ctx.vm.heap.get(ctx.arg(0)) {
+                Some(DalvikObject::Array { data: ArrayData::Object(elems), .. }) => elems.clone(),
+                _ => return Some(Err("java.lang.NullPointerException".to_string())),
+            };
+            let flag = ctx.arg(1) & 1;
+            for id in elems {
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(id) {
+                    fields.insert("accessible".to_string(), flag);
+                }
+            }
+            Some(ctx.ok_void())
+        }
+
+        ("java/lang/reflect/Field", "trySetAccessible")
+        | ("java/lang/reflect/Constructor", "trySetAccessible")
+        | ("java/lang/reflect/Method", "trySetAccessible")
+        | ("java/lang/reflect/AccessibleObject", "trySetAccessible") => {
+            let this_id = ctx.this();
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("accessible".to_string(), 1);
+            }
+            Some(ctx.ok_bool(true))
+        }
+
+        ("java/lang/reflect/Field", "canAccess")
+        | ("java/lang/reflect/Constructor", "canAccess")
+        | ("java/lang/reflect/Method", "canAccess")
+        | ("java/lang/reflect/AccessibleObject", "canAccess") => {
+            let modifiers = field_u32(ctx.vm, ctx.this(), crate::vm::FIELD_MODIFIERS);
+            if modifiers & 0x0008 == 0 && ctx.arg(1) == 0 {
+                return Some(Err("java.lang.IllegalArgumentException: null object".to_string()));
+            }
+            let accessible = accessible_flag(ctx) != 0 || modifiers & 0x0001 != 0;
+            Some(ctx.ok_bool(accessible))
+        }
 
         ("java/lang/reflect/Field", "getAnnotation")
         | ("java/lang/reflect/Field", "getDeclaredAnnotation") => {
@@ -1314,7 +1557,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             if target_obj != 0 {
                 let res = match crate::interp::invoke_instance_method_sig(ctx.vm, target_obj, &method_name, &call_args, Some(&sig)) {
                     Ok(v) => v,
-                    Err(e) => return Some(Err(e)),
+                    Err(e) => return Some(Err(wrap_invocation_target(ctx.vm, e))),
                 };
 
                 let boxed = box_result(ctx.vm, &ret_desc, res);
@@ -1351,7 +1594,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                             &call_args,
                         ) {
                             Ok(v) => v,
-                            Err(e) => return Some(Err(e.into_message())),
+                            Err(e) => return Some(Err(wrap_invocation_target(ctx.vm, e.into_message()))),
                         };
 
                         let proto_ret = target_dex.get_type_name(proto.return_type_idx).map(|s| s.to_string()).unwrap_or_else(|| "V".to_string());
@@ -1379,7 +1622,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                         Some(ctx.ok_val(boxed))
                     }
 
-                    Err(e) => Some(Err(e)),
+                    Err(e) => Some(Err(wrap_invocation_target(ctx.vm, e))),
 
                     Ok(None) => {
                         if ret_desc == "V" {
@@ -1417,18 +1660,94 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(id as u64))
         }
 
+        ("java/lang/reflect/RecordComponent", "getName")
+        | ("java/lang/reflect/RecordComponent", "getType")
+        | ("java/lang/reflect/RecordComponent", "getGenericType")
+        | ("java/lang/reflect/RecordComponent", "getAccessor")
+        | ("java/lang/reflect/RecordComponent", "getDeclaringRecord") => {
+            let field = match ctx.method {
+                "getName" => crate::vm::FIELD_NAME,
+                "getType" => "type",
+                "getGenericType" => "genericType",
+                "getAccessor" => "accessor",
+                _ => crate::vm::FIELD_DECLARING_CLASS,
+            };
+            Some(ctx.ok_val(field_u32(ctx.vm, ctx.this(), field) as u64))
+        }
+
         ("java/lang/reflect/ParameterizedType", "getRawType") => {
             Some(ctx.ok_val(field_u32(ctx.vm, ctx.this(), "rawType") as u64))
         }
 
-        ("java/lang/reflect/ParameterizedType", crate::vm::METHOD_TO_STRING) => {
-            let this_id = ctx.this();
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id)
-                && let Some(&tn_id) = fields.get("typeName") {
-                return Some(ctx.ok_val(tn_id as u64));
-            }
+        ("java/lang/reflect/ParameterizedType", "getOwnerType") => {
+            Some(ctx.ok_val(field_u32(ctx.vm, ctx.this(), "ownerType") as u64))
+        }
 
-            let id = ctx.vm.heap.alloc_string("");
+        ("java/lang/reflect/ParameterizedType", "getActualTypeArguments") => {
+            let elems = type_array_elems(ctx.vm, field_u32(ctx.vm, ctx.this(), "actualTypeArguments"));
+            let id = ctx.vm.heap.alloc(DalvikObject::Array {
+                element_type: crate::vm::intern_class_name("Ljava/lang/reflect/Type;"),
+                data: ArrayData::Object(elems),
+            });
+            Some(ctx.ok_val(id as u64))
+        }
+
+        ("java/lang/reflect/TypeVariable", "getName") => {
+            Some(ctx.ok_val(field_u32(ctx.vm, ctx.this(), crate::vm::FIELD_NAME) as u64))
+        }
+
+        ("java/lang/reflect/TypeVariable", "getBounds") => {
+            let elems = type_array_elems(ctx.vm, field_u32(ctx.vm, ctx.this(), "bounds"));
+            let id = ctx.vm.heap.alloc(DalvikObject::Array {
+                element_type: crate::vm::intern_class_name("Ljava/lang/reflect/Type;"),
+                data: ArrayData::Object(elems),
+            });
+            Some(ctx.ok_val(id as u64))
+        }
+
+        ("java/lang/reflect/TypeVariable", "getGenericDeclaration") => {
+            Some(ctx.ok_val(field_u32(ctx.vm, ctx.this(), "genericDeclaration") as u64))
+        }
+
+        ("java/lang/reflect/WildcardType", "getUpperBounds")
+        | ("java/lang/reflect/WildcardType", "getLowerBounds") => {
+            let field = if ctx.method == "getUpperBounds" { "upperBounds" } else { "lowerBounds" };
+            let elems = type_array_elems(ctx.vm, field_u32(ctx.vm, ctx.this(), field));
+            let id = ctx.vm.heap.alloc(DalvikObject::Array {
+                element_type: crate::vm::intern_class_name("Ljava/lang/reflect/Type;"),
+                data: ArrayData::Object(elems),
+            });
+            Some(ctx.ok_val(id as u64))
+        }
+
+        ("java/lang/reflect/GenericArrayType", "getGenericComponentType") => {
+            Some(ctx.ok_val(field_u32(ctx.vm, ctx.this(), "genericComponentType") as u64))
+        }
+
+        ("java/lang/reflect/ParameterizedType", crate::vm::METHOD_EQUALS)
+        | ("java/lang/reflect/TypeVariable", crate::vm::METHOD_EQUALS)
+        | ("java/lang/reflect/WildcardType", crate::vm::METHOD_EQUALS)
+        | ("java/lang/reflect/GenericArrayType", crate::vm::METHOD_EQUALS) => {
+            Some(ctx.ok_bool(type_equals(ctx.vm, ctx.this(), ctx.arg(1))))
+        }
+
+        ("java/lang/reflect/ParameterizedType", crate::vm::METHOD_HASH_CODE)
+        | ("java/lang/reflect/TypeVariable", crate::vm::METHOD_HASH_CODE)
+        | ("java/lang/reflect/WildcardType", crate::vm::METHOD_HASH_CODE)
+        | ("java/lang/reflect/GenericArrayType", crate::vm::METHOD_HASH_CODE) => {
+            Some(ctx.ok_val(type_hash(ctx.vm, ctx.this()) as u64))
+        }
+
+        ("java/lang/reflect/ParameterizedType", crate::vm::METHOD_TO_STRING)
+        | ("java/lang/reflect/TypeVariable", crate::vm::METHOD_TO_STRING)
+        | ("java/lang/reflect/WildcardType", crate::vm::METHOD_TO_STRING)
+        | ("java/lang/reflect/GenericArrayType", crate::vm::METHOD_TO_STRING)
+        | ("java/lang/reflect/ParameterizedType", "getTypeName")
+        | ("java/lang/reflect/TypeVariable", "getTypeName")
+        | ("java/lang/reflect/WildcardType", "getTypeName")
+        | ("java/lang/reflect/GenericArrayType", "getTypeName") => {
+            let name = type_name_of(ctx.vm, ctx.this());
+            let id = ctx.vm.heap.alloc_string(&name);
             Some(ctx.ok_val(id as u64))
         }
 
