@@ -51,7 +51,11 @@
 //! isolation. Layer 2 (`sandbox_process`, CLI `--sandbox-isolate`)
 //! runs the guest in a disposable worker process under a broker
 //! with OS limits, a scrubbed environment, an empty working
-//! directory, and layer 1 still enforced inside the worker.
+//! directory, and layer 1 still enforced inside the worker. On
+//! Linux the worker adds Landlock path/TCP rules, a seccomp
+//! syscall allowlist, and best-effort namespaces, each named
+//! in the `--sandbox-stats` isolation line; macOS is
+//! Unix-basic and Windows fails by name.
 
 #![warn(clippy::undocumented_unsafe_blocks)]
 

@@ -23,9 +23,14 @@ reaching denied file, network, process, environment, or
 unclassified native access, or
 exceeding a quota without a trap, is in scope. That policy
 (layer 1) is in-process, not OS isolation. With
-`--sandbox-isolate` (layer 2, Unix) the guest also runs in a
+`--sandbox-isolate` (layer 2) the guest also runs in a
 disposable worker process under a broker with OS limits, a
-scrubbed environment, and an empty working directory;
+scrubbed environment, and an empty working directory. On
+Linux the worker is further restricted by Landlock path/TCP
+rules, a seccomp syscall allowlist, and best-effort
+namespaces, each reported by name in the `--sandbox-stats`
+isolation line; macOS gets the Unix-basic worker only and
+Windows fails by name instead of falling back in-process;
 guest code escaping the worker, reaching host state the
 policy denies, or exceeding a broker cap or limit without
 being killed and named is in scope.

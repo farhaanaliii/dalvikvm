@@ -126,8 +126,14 @@ original single-dash options):
                           directory, closed stdin, broker output
                           cap and deadline kill, layer 1 policy
                           still enforced inside the worker.
-                          Implies --sandbox. Unix only; fails by
-                          name elsewhere.
+                          Linux adds Landlock path/TCP rules, a
+                          seccomp syscall allowlist, and user/
+                          mount/net/pid/uts/ipc namespaces where
+                          the host permits them, each named in
+                          the --sandbox-stats isolation line.
+                          macOS gets the Unix-basic worker only.
+                          Implies --sandbox. Windows and other
+                          non-Unix platforms fail by name.
   --sandbox-limit-memory=<size>
                           worker address-space limit (default 2g)
   --sandbox-limit-cpu-seconds=<n>

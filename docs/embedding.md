@@ -293,9 +293,30 @@ directory and closed stdin, puts it in its own session and
 process group, and sets OS limits before exec: address
 space (default 2 GiB), CPU seconds (default 120), per-file
 size (default 64 MiB), open files (default 256), no core
-dump, and no-new-privileges plus a seccomp deny list for
-exec, ptrace, mount, module, reboot, keyring, bpf, and
-cross-process memory syscalls on Linux x86_64/aarch64.
+dump, and no-new-privileges on Linux. On Linux the broker
+also tries user (with uid/gid mapping), mount, uts, ipc,
+and pid namespaces, plus a net namespace when the policy
+allows no network; mounts are made private and `/proc` and
+`/sys` are masked with empty tmpfs mounts. After loading,
+before guest code, the worker restricts itself with
+Landlock (classpath and bootclasspath read-only, allow
+roots and the worker cwd read/write, a small system surface
+for resolver, timezone, CA, and shared-library reads, TCP
+bind denied, TCP connect denied or restricted to the
+allow-host ports) and installs a seccomp allowlist on
+x86_64/aarch64: default EPERM, arch checked, clone only
+for threads, prctl only for thread naming, tgkill only to
+itself, no writable+executable mappings, socket syscalls
+only when the policy allows network and then only
+inet/inet6/unix/netlink and never raw. The capability
+bounding set is dropped, dumpable is off, and a host-root
+worker drops to nobody (a root mapped inside a user
+namespace is reported as mapped-root). Every mechanism is
+best-effort where the host decides, and the applied set is
+named in the isolation line printed with `--sandbox-stats`
+(`landlock=`, `seccomp=`, `uid=`, `namespaces=`); an
+unavailable mechanism is reported by name, never silently
+claimed.
 Broker and worker speak a line protocol on inherited fd 3
 (handshake, running, one result frame with exit code, trap
 kind, and counters); a malformed frame or a worker death by
@@ -306,12 +327,23 @@ deadline is exceeded, including while a blocking native
 call is parked. `--sandbox-limit-memory`,
 `--sandbox-limit-cpu-seconds`, `--sandbox-limit-file-size`,
 and `--sandbox-limit-open-files` tune the limits and each
-implies `--sandbox-isolate`. Unix only; on other platforms
-isolation fails by name instead of running in-process.
-Embedders get `dalvikvm::sandbox_process::SandboxLimits`
+implies `--sandbox-isolate`. Linux is the hardened
+platform. macOS gets the Unix-basic worker (process,
+limits, process group, env scrub, layer 1) with Landlock,
+seccomp, and namespaces reported unavailable by name.
+Windows and other non-Unix platforms fail by name instead
+of running in-process; there is no silent fallback.
+Embedders get `dalvikvm::sandbox_process::SandboxLimits`,
+`HardenRequest`/`WorkerHardening` with `harden_worker`,
 and the frame codec; the worker entry point is the CLI's
 reserved `--sandbox-worker` flag, which never runs guest
 code without the broker handshake and a sandbox policy.
+Known limits, stated plainly: the worker keeps the
+operator's kernel uid (a user namespace maps it, it does
+not change it), there is no per-process-count rlimit, stat
+and readlink metadata outside the roots is not governed by
+Landlock, and process execution is unavailable inside the
+worker even for an allowlisted Runtime identity.
 
 ## Where this fits
 
