@@ -1554,7 +1554,8 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             };
 
             let sig = format!("({}){}", param_descs.concat(), ret_desc);
-            if target_obj != 0 {
+            // JDK ignores the target object for a static method.
+            if target_obj != 0 && (method_mods & 0x0008) == 0 {
                 let res = match crate::interp::invoke_instance_method_sig(ctx.vm, target_obj, &method_name, &call_args, Some(&sig)) {
                     Ok(v) => v,
                     Err(e) => return Some(Err(wrap_invocation_target(ctx.vm, e))),
