@@ -350,6 +350,32 @@ pub(super) fn cal_strict_error(vm: &Vm, id: u32) -> Option<String> {
     bad.map(|field| format!("java.lang.IllegalArgumentException: {}", field))
 }
 
+// Pending field parts from consecutive set calls. The JDK resolves
+// calendar fields lazily, so set(YEAR) then set(MONTH) then
+// set(DAY_OF_MONTH) must not normalize an intermediate overflow
+// (December 31 moved to November is not December 1 until a read
+// resolves it, and a later day set still lands in November). The
+// raw parts are that pending state; a resolving read materializes
+// them by clearing raw_present, after which the stored instant is
+// the base for later sets.
+pub(super) fn cal_raw_parts(vm: &Vm, id: u32) -> Option<(i64, i64, i64, i64, i64, i64, i64)> {
+    let fields = match vm.heap.get(id) {
+        Some(DalvikObject::Instance { fields, .. }) => fields,
+        _ => return None,
+    };
+    if fields.get("raw_present").copied().unwrap_or(0) == 0 {
+        return None;
+    }
+    let get = |name: &str| fields.get(name).copied().unwrap_or(0) as i32 as i64;
+    Some((get("raw_year"), get("raw_month"), get("raw_day"), get("raw_hour"), get("raw_minute"), get("raw_second"), get("raw_millis")))
+}
+
+pub(super) fn cal_materialize(vm: &mut Vm, id: u32) {
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(id) {
+        fields.remove("raw_present");
+    }
+}
+
 #[cold]
 #[inline(never)]
 pub(super) fn calendar_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
@@ -377,6 +403,9 @@ pub(super) fn calendar_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Resul
             let this_id = ctx.this();
             if clean != "java/util/Date" && let Some(e) = cal_strict_error(ctx.vm, this_id) {
                 return Some(Err(e));
+            }
+            if clean != "java/util/Date" {
+                cal_materialize(ctx.vm, this_id);
             }
             let ms = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
@@ -693,6 +722,7 @@ pub(super) fn calendar_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Resul
 
         ("java/util/Calendar", "getTime") | ("java/util/GregorianCalendar", "getTime") => {
             let this_id = ctx.this();
+            cal_materialize(ctx.vm, this_id);
             let ms = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
                     let low = fields.get(crate::vm::FIELD_TIME_LOW).copied().unwrap_or(0) as u64;
@@ -739,6 +769,7 @@ pub(super) fn calendar_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Resul
             if let Some(e) = cal_strict_error(ctx.vm, this_id) {
                 return Some(Err(e));
             }
+            cal_materialize(ctx.vm, this_id);
             let field = ctx.arg(1);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id)
                 && let Some(&val) = fields.get(&format!("field_{}", field)) {
@@ -778,7 +809,8 @@ pub(super) fn calendar_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Resul
             let ms = cal_get_millis(ctx.vm, this_id);
             let p = cal_parts(ms, off);
             let (mut year, mut month, mut day, mut hour, mut min, mut sec, mut millis) =
-                (p.year as i64, p.month as i64, p.day as i64, p.hour as i64, p.min as i64, p.sec as i64, p.millis as i64);
+                cal_raw_parts(ctx.vm, this_id)
+                    .unwrap_or((p.year as i64, p.month as i64, p.day as i64, p.hour as i64, p.min as i64, p.sec as i64, p.millis as i64));
 
             if ctx.args.len() == 3 {
                 let field = ctx.arg(1);
@@ -895,6 +927,7 @@ pub(super) fn calendar_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Resul
 
         ("java/util/Calendar", crate::vm::METHOD_ADD) | ("java/util/GregorianCalendar", crate::vm::METHOD_ADD) => {
             let this_id = ctx.this();
+            cal_materialize(ctx.vm, this_id);
             let field = ctx.arg(1);
             let amount = ctx.arg(2) as i32;
             let ms = cal_get_millis(ctx.vm, this_id);
@@ -929,6 +962,7 @@ pub(super) fn calendar_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Resul
 
         ("java/util/Calendar", "roll") | ("java/util/GregorianCalendar", "roll") => {
             let this_id = ctx.this();
+            cal_materialize(ctx.vm, this_id);
             let field = ctx.arg(1);
             let amount = ctx.arg(2) as i32;
             let ms = cal_get_millis(ctx.vm, this_id);
@@ -969,6 +1003,7 @@ pub(super) fn calendar_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Resul
 
         ("java/util/Calendar", crate::vm::METHOD_COMPARE_TO) | ("java/util/GregorianCalendar", crate::vm::METHOD_COMPARE_TO) => {
             let this_id = ctx.this();
+            cal_materialize(ctx.vm, this_id);
             let other_id = ctx.arg(1);
             let t1 = cal_get_millis(ctx.vm, this_id);
             let t2 = cal_get_millis(ctx.vm, other_id);
@@ -1091,6 +1126,7 @@ pub(super) fn calendar_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Resul
 
         ("java/util/GregorianCalendar", "toZonedDateTime") => {
             let this_id = ctx.this();
+            cal_materialize(ctx.vm, this_id);
             let ms = cal_get_millis(ctx.vm, this_id);
             let (off, _, _) = cal_effective_offset(ctx.vm, this_id, ms);
             let p = cal_parts(ms, off);
