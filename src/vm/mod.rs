@@ -3868,7 +3868,7 @@ impl Vm {
             }
             let next = self.dex_files.iter().find_map(|dex| {
                 dex.find_class(current.as_str()).and_then(|def| {
-                    if def.superclass_idx == 0 || def.superclass_idx == 0xffffffff {
+                    if def.superclass_idx == 0xffffffff {
                         None
                     } else {
                         dex.get_type_name(def.superclass_idx).map(|name| name.to_string())
@@ -4140,7 +4140,7 @@ impl Vm {
                 let desc = format!("L{name};");
                 for dex in &self.dex_files {
                     if let Some(def) = dex.find_class(&desc) {
-                        if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff
+                        if def.superclass_idx != 0xffffffff
                             && let Some(super_name) = dex.get_type_name(def.superclass_idx) {
                             stack.push(crate::native::common::clean_class_name(super_name).to_string());
                         }

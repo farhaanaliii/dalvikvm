@@ -182,7 +182,7 @@ pub(crate) fn ensure_class_initialized_vm_error(vm: &mut Vm, class_name: &str) -
         let mut program_error = None;
         for dex in &vm.dex_files {
             if let Some(def) = dex.find_class(desc.as_ref()) {
-                if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff
+                if def.superclass_idx != 0xffffffff
                     && let Some(super_name) = dex.get_type_name(def.superclass_idx) {
                     super_to_init = Some(super_name.to_string());
                 }

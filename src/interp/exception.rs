@@ -332,7 +332,7 @@ pub(super) fn hierarchy_reaches_object(vm: &Vm, actual: &str) -> bool {
 
         for dex in &vm.dex_files {
             if let Some(def) = dex.find_class(&curr) {
-                if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff
+                if def.superclass_idx != 0xffffffff
                     && let Some(super_name) = dex.get_type_name(def.superclass_idx) {
                     queue.push_back(super_name.to_string());
                 }
@@ -458,7 +458,7 @@ pub(super) fn is_type_compatible_uncached(vm: &Vm, actual: &str, target: &str) -
 
         for dex in &vm.dex_files {
             if let Some(def) = dex.find_class(&curr) {
-                if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff
+                if def.superclass_idx != 0xffffffff
                     && let Some(super_name) = dex.get_type_name(def.superclass_idx) {
                     if super_name == target_desc {
                         return true;

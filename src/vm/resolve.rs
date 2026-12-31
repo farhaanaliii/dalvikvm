@@ -217,7 +217,7 @@ impl Vm {
                         }
                     }
 
-                    if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff
+                    if def.superclass_idx != 0xffffffff
                         && let Some(super_name) = dex.get_type_name(def.superclass_idx)
                         && super_name != "Ljava/lang/Object;" {
                         curr = Some(Cow::Borrowed(super_name));
@@ -433,7 +433,7 @@ impl Vm {
                 let mut super_name = None;
                 for dex in &self.dex_files {
                     if let Some(def) = dex.find_class(curr) {
-                        if def.superclass_idx == 0 || def.superclass_idx == 0xffffffff {
+                        if def.superclass_idx == 0xffffffff {
                             eligible = true;
                         } else if let Some(sname) = dex.get_type_name(def.superclass_idx) {
                             if sname == "Ljava/lang/Object;" {
@@ -521,7 +521,7 @@ impl Vm {
                             }
                         }
 
-                        if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff
+                        if def.superclass_idx != 0xffffffff
                             && let Some(super_name) = dex.get_type_name(def.superclass_idx) {
                             class_queue.push(super_name.to_string());
                         }
@@ -581,7 +581,7 @@ impl Vm {
             } else {
                 for dex_check in &self.dex_files {
                     if let Some(def_check) = dex_check.find_class(curr_check.as_ref()) {
-                        if def_check.superclass_idx != 0 && def_check.superclass_idx != 0xffffffff
+                        if def_check.superclass_idx != 0xffffffff
                             && let Some(sname) = dex_check.get_type_name(def_check.superclass_idx) {
                             next_super = Some(Cow::Borrowed(sname));
                         }

@@ -84,7 +84,7 @@ impl Vm {
 
             for dex in &self.dex_files {
                 if let Some(def) = dex.find_class(&current) {
-                    if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff
+                    if def.superclass_idx != 0xffffffff
                         && let Some(sname) = dex.get_type_name(def.superclass_idx) {
                         superclass_name = Some(sname.to_string());
                     }
@@ -130,7 +130,7 @@ impl Vm {
             let mut declared_fields = Vec::new();
             for dex in &self.dex_files {
                 if let Some(def) = dex.find_class(&current) {
-                    if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff
+                    if def.superclass_idx != 0xffffffff
                         && let Some(sname) = dex.get_type_name(def.superclass_idx) {
                         superclass_name = Some(sname.to_string());
                     }
@@ -254,7 +254,7 @@ impl Vm {
                         }
                     }
 
-                    if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff
+                    if def.superclass_idx != 0xffffffff
                         && let Some(super_name) = dex.get_type_name(def.superclass_idx) {
                         queue.push_back(Cow::Borrowed(super_name));
                     }

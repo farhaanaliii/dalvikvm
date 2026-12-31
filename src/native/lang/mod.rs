@@ -1391,7 +1391,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             for dex in &ctx.vm.dex_files {
                 if let Some(def) = dex.find_class(&class_desc) {
                     flags = def.access_flags;
-                    if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff
+                    if def.superclass_idx != 0xffffffff
                         && let Some(s) = dex.get_type_name(def.superclass_idx) {
                         super_desc = s.to_string();
                     }
@@ -1425,7 +1425,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             let mut is_record = false;
             for dex in &ctx.vm.dex_files {
                 let Some(def) = dex.find_class(&class_desc) else { continue };
-                let super_desc = if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff {
+                let super_desc = if def.superclass_idx != 0xffffffff {
                     dex.get_type_name(def.superclass_idx).unwrap_or("")
                 } else {
                     ""
@@ -1986,7 +1986,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                     if def.access_flags & 0x0200 != 0 {
                         return Some(ctx.ok_val(0));
                     }
-                    if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff
+                    if def.superclass_idx != 0xffffffff
                         && let Some(super_name) = dex.get_type_name(def.superclass_idx) {
                         let id = ctx.vm.heap.get_or_create_class_object(super_name);
                         return Some(ctx.ok_val(id as u64));
@@ -2034,7 +2034,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             for dex in &ctx.vm.dex_files {
                 if let Some(def) = dex.find_class(&class_desc) {
                     signature = annotation::get_class_signature(def);
-                    if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff
+                    if def.superclass_idx != 0xffffffff
                         && let Some(s) = dex.get_type_name(def.superclass_idx) {
                         super_desc = s.to_string();
                     }

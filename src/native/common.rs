@@ -442,7 +442,7 @@ pub(crate) fn walk_hierarchy(vm: &Vm, start: &str, walk: HierarchyWalk, mut visi
         }
 
         if let Some((dex, def)) = dex_def {
-            if walk.object_fallback && (def.superclass_idx == 0 || def.superclass_idx == u32::MAX) {
+            if walk.object_fallback && (def.superclass_idx == u32::MAX) {
                 frontier.push("java/lang/Object".to_string());
             } else if def.superclass_idx != u32::MAX
                 && let Some(super_name) = dex.get_type_name(def.superclass_idx) {

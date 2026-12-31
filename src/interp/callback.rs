@@ -397,7 +397,7 @@ pub(crate) fn invoke_instance_method_sig_vm_error(
                 }
 
                 if found.is_some() { break; }
-                if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff
+                if def.superclass_idx != 0xffffffff
                     && let Some(sname) = dex.get_type_name(def.superclass_idx)
                     && sname != "Ljava/lang/Object;" {
                     next_super = Some(crate::vm::intern_class_name(sname));
@@ -464,7 +464,7 @@ pub(crate) fn invoke_instance_method_sig_vm_error(
                 let mut next = None;
                 for dex in &vm.dex_files {
                     if let Some(def) = dex.find_class(cname) {
-                        if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff {
+                        if def.superclass_idx != 0xffffffff {
                             next = dex.get_type_name(def.superclass_idx).map(crate::vm::intern_class_name);
                         }
                         break;
