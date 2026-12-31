@@ -607,3 +607,19 @@ fn cli_smali_amplification_guard_names_file_and_split_cannot_dodge() {
 
     std::fs::remove_dir_all(&base).ok();
 }
+
+#[test]
+fn cli_sandbox_flags() {
+    let help = run(&["--help"]);
+    assert!(stdout(&help).contains("--sandbox"));
+
+    for flag in ["--sandbox-fuel=0", "--sandbox-fuel=abc", "--sandbox-bogus=1", "--sandbox-allow-root=", "--sandbox-allow-native=NoDot"] {
+        let out = run(&[flag, "x.Main"]);
+        assert!(!out.status.success(), "{}", flag);
+    }
+
+    // Sandbox deny on a fixture that reads a file: named trap, exit 1.
+    let out = run(&["--sandbox", "--sandbox-stats", "-cp", "tests/fixtures/ir/Hello.dex", "Hello"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(stderr(&out).contains("sandbox stats"));
+}

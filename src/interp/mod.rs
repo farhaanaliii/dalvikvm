@@ -334,6 +334,10 @@ pub fn execute_method(
 fn execute_method_nested(vm: &mut Vm, call: DexCall<'_>, args: CallArgs) -> Result<u64, VmError> {
     let DexCall { class_name, method_name, .. } = call;
     if vm.call_stack.len() > vm.max_stack_depth {
+        if vm.sandbox_policy().is_some_and(|policy| policy.stack_depth.is_some()) {
+            let used = vm.call_stack.len();
+            vm.sandbox_trap(crate::vm::SandboxTrapKind::Stack, format!("stack quota exceeded: {} frames over a limit of {}", used, vm.max_stack_depth));
+        }
         return Err(format!("java.lang.StackOverflowError: max stack depth exceeded ({}) at {}.{}", vm.max_stack_depth, class_name, method_name).into());
     }
     if vm.profiling {
@@ -2338,6 +2342,10 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, call: TinyCall<'_>, call_args
 
             Opcode::InvokeVirtual | Opcode::InvokeSuper | Opcode::InvokeDirect | Opcode::InvokeStatic | Opcode::InvokeInterface | Opcode::InvokeVirtualRange | Opcode::InvokeSuperRange | Opcode::InvokeDirectRange | Opcode::InvokeStaticRange | Opcode::InvokeInterfaceRange => {
                 if vm.call_stack.len() > vm.max_stack_depth {
+                    if vm.sandbox_policy().is_some_and(|policy| policy.stack_depth.is_some()) {
+                        let used = vm.call_stack.len();
+                        vm.sandbox_trap(crate::vm::SandboxTrapKind::Stack, format!("stack quota exceeded: {} frames over a limit of {}", used, vm.max_stack_depth));
+                    }
                     return Some(Err(format!("java.lang.StackOverflowError: max stack depth exceeded ({}) at {}.{}", vm.max_stack_depth, class_name, method_name).into()));
                 }
                 if vm.profiling {

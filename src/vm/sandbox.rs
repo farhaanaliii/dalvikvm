@@ -447,11 +447,25 @@ impl Vm {
         let allowed = match category {
             Category::File => {
                 let paths = self.call_paths(args);
-                !paths.is_empty() && paths.iter().all(|path| self.path_allowed(&state.policy.allow_roots, path))
+                if paths.is_empty() {
+                    // Already-open stream: the open was gated, reads
+                    // and writes on it carry no new path. Opening
+                    // forms and static file operations always carry
+                    // a path, so an empty candidate set there traps.
+                    method != "<init>" && !matches!(class, "java/nio/file/Files" | "java/lang/ClassLoader" | "java/lang/Class" | "java/util/ResourceBundle")
+                } else {
+                    paths.iter().all(|path| self.path_allowed(&state.policy.allow_roots, path))
+                }
             }
             Category::Net => {
                 let hosts = self.call_hosts(args);
-                self.host_allowed(&state.policy.allow_hosts, args, &hosts)
+                if hosts.is_empty() {
+                    // Established socket traffic and accept on an
+                    // already-gated server socket carry no host.
+                    !matches!(method, "<init>" | "connect" | "bind" | "open" | "getByName" | "getAllByName" | "getLocalHost" | "openStream" | "openConnection" | "getContent" | "getConnection")
+                } else {
+                    self.host_allowed(&state.policy.allow_hosts, args, &hosts)
+                }
             }
             Category::Env => {
                 let names = self.call_hosts(args);

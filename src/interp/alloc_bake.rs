@@ -86,6 +86,9 @@ pub(super) fn alloc_new_array(vm: &mut Vm, entry: &crate::opcode::AllocEntry, le
         _ => 4,
     };
     if len.checked_mul(elem_bytes).is_none_or(|bytes| bytes > vm.effective_max_heap_bytes()) {
+        if vm.sandbox_policy().is_some_and(|policy| policy.heap_bytes.is_some()) {
+            vm.sandbox_trap(crate::vm::SandboxTrapKind::Heap, format!("heap quota exceeded: array of {} elements over a limit of {} bytes", len, vm.effective_max_heap_bytes()));
+        }
         return Err(("Ljava/lang/OutOfMemoryError;", "Java heap space".to_string()));
     }
 
