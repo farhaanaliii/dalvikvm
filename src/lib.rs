@@ -40,6 +40,14 @@
 //! is unlimited. A native operation interrupted mid-update by the
 //! abort may leave the object it was mutating inconsistent, so
 //! dropping the `Vm` after an abort is the safest option.
+//!
+//! For untrusted dex that must not reach the host, install a
+//! `vm::SandboxPolicy` with `Vm::set_sandbox`: file, network,
+//! process, and environment natives trap unless scoped-allowed,
+//! and fuel, deadline, heap, stack, output, and host quotas bound
+//! resource use. Traps panic with `vm::SandboxTrap`, which guest
+//! try/catch cannot catch. This is in-process policy, not OS
+//! isolation.
 
 #![warn(clippy::undocumented_unsafe_blocks)]
 

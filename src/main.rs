@@ -90,6 +90,35 @@ original single-dash options):
                           backward branches or invokes). Default is
                           unlimited. For untrusted dex that might
                           loop forever.
+  --sandbox               deny guest file, network, process, and
+                          environment access. Scoped allows and
+                          quotas below each imply --sandbox. A
+                          denied call or exceeded quota is a named
+                          sandbox trap the guest cannot catch.
+                          In-process policy, not OS isolation.
+  --sandbox-fuel=<n>      interpreter step quota
+  --sandbox-deadline-ms=<n>
+                          wall-clock quota in milliseconds
+  --sandbox-heap=<size>   heap quota, e.g. 64m
+  --sandbox-stack=<n>     call-depth quota
+  --sandbox-output=<n>    printed output quota in bytes
+  --sandbox-max-file-opens=<n>
+  --sandbox-max-socket-opens=<n>
+  --sandbox-max-threads=<n>
+  --sandbox-max-native-calls=<n>
+  --sandbox-allow-root=<path>
+                          allow file access under this root
+                          (repeatable, symlink-resolved)
+  --sandbox-allow-host=<host[:port]>
+                          allow network access to this host
+                          (repeatable)
+  --sandbox-allow-env=<name>
+                          allow System.getenv for this name
+                          (repeatable)
+  --sandbox-allow-native=<class.method>
+                          allow one native identity, or a whole
+                          class with class.* (repeatable)
+  --sandbox-stats         print sandbox counters on exit
   --threads <n>           worker threads for parsing class
   --threads=<n>           definitions in large dex files (512 or
                           more classes; smaller dex parses
@@ -561,6 +590,8 @@ fn run() -> i32 {
     let mut verbose_class = false;
     let mut max_heap_bytes: Option<usize> = None;
     let mut max_stack_depth: Option<usize> = None;
+    let mut sandbox: Option<dalvikvm::vm::SandboxPolicy> = None;
+    let mut sandbox_stats = false;
 
     let mut i = 1;
     while i < args.len() {
@@ -592,6 +623,57 @@ fn run() -> i32 {
             match steps.parse::<u64>() {
                 Ok(n) if n > 0 => execution_budget = Some(n),
                 _ => cli_error(&format!("{}: not a valid step limit", arg)),
+            }
+        } else if arg == "--sandbox" {
+            sandbox.get_or_insert_with(Default::default);
+        } else if arg == "--sandbox-stats" {
+            sandbox_stats = true;
+            sandbox.get_or_insert_with(Default::default);
+        } else if let Some(value) = arg.strip_prefix("--sandbox-allow-root=") {
+            if value.is_empty() {
+                cli_error(&format!("{}: empty root", arg));
+            }
+            sandbox.get_or_insert_with(Default::default).allow_roots.push(std::path::PathBuf::from(value));
+        } else if let Some(value) = arg.strip_prefix("--sandbox-allow-host=") {
+            if value.is_empty() {
+                cli_error(&format!("{}: empty host", arg));
+            }
+            sandbox.get_or_insert_with(Default::default).allow_hosts.push(value.to_string());
+        } else if let Some(value) = arg.strip_prefix("--sandbox-allow-env=") {
+            if value.is_empty() {
+                cli_error(&format!("{}: empty env name", arg));
+            }
+            sandbox.get_or_insert_with(Default::default).allow_env.push(value.to_string());
+        } else if let Some(value) = arg.strip_prefix("--sandbox-allow-native=") {
+            if value.is_empty() || !value.contains('.') {
+                cli_error(&format!("{}: expected class.method or class.*", arg));
+            }
+            sandbox.get_or_insert_with(Default::default).allow_native.push(value.to_string());
+        } else if arg.starts_with("--sandbox-") {
+            let Some((name, value)) = arg.split_once('=') else {
+                cli_error(&format!("{}: expected --sandbox-<name>=<value>", arg));
+            };
+            let policy = sandbox.get_or_insert_with(Default::default);
+            let number = |value: &str| -> u64 {
+                match value.parse::<u64>() {
+                    Ok(n) if n > 0 => n,
+                    _ => cli_error(&format!("{}: not a valid positive number", arg)),
+                }
+            };
+            match name {
+                "--sandbox-fuel" => policy.fuel = Some(number(value)),
+                "--sandbox-deadline-ms" => policy.deadline = Some(std::time::Duration::from_millis(number(value))),
+                "--sandbox-heap" => match parse_size(value) {
+                    Some(bytes) if bytes > 0 => policy.heap_bytes = Some(bytes),
+                    _ => cli_error(&format!("{}: not a valid memory value", arg)),
+                },
+                "--sandbox-stack" => policy.stack_depth = Some(number(value) as usize),
+                "--sandbox-output" => policy.output_bytes = Some(number(value)),
+                "--sandbox-max-file-opens" => policy.max_file_opens = Some(number(value)),
+                "--sandbox-max-socket-opens" => policy.max_socket_opens = Some(number(value)),
+                "--sandbox-max-threads" => policy.max_threads = Some(number(value)),
+                "--sandbox-max-native-calls" => policy.max_native_calls = Some(number(value)),
+                _ => cli_error(&format!("Unknown argument: {}", arg)),
             }
         } else if arg == "--threads" {
             i += 1;
@@ -811,19 +893,33 @@ fn run() -> i32 {
         }
     };
 
+    if let Some(policy) = sandbox {
+        vm.set_sandbox(Some(policy));
+    }
+
     let run_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<_, dalvikvm::vm::VmError> {
         dalvikvm::interp::ensure_class_initialized(&mut vm, &target_desc).map_err(dalvikvm::vm::VmError::from)?;
         execute_method(&mut vm, &dex, &target_desc, "main", &proto, &code, &[args_arr_id])
     }));
     let run_result = match run_result {
         Ok(result) => result,
-        Err(payload) => match payload.downcast::<dalvikvm::vm::ExecutionBudgetExceeded>() {
+        Err(payload) => match payload.downcast::<dalvikvm::vm::SandboxTrap>() {
+            Ok(trap) => {
+                eprintln!("dalvikvm: {}", trap);
+                if sandbox_stats && let Some(stats) = vm.sandbox_stats() {
+                    eprintln!("dalvikvm: sandbox stats native_calls={} denied={} traps={} output_bytes={} file_opens={} socket_opens={} threads_started={} fuel_steps={}", stats.native_calls, stats.denied, stats.traps, stats.output_bytes, stats.file_opens, stats.socket_opens, stats.threads_started, stats.fuel_steps);
+                }
+                vm.print_profile();
+                process::exit(1);
+            }
+            Err(payload) => match payload.downcast::<dalvikvm::vm::ExecutionBudgetExceeded>() {
             Ok(exceeded) => {
                 eprintln!("dalvikvm: {}", exceeded);
                 vm.print_profile();
                 process::exit(1);
             }
-            Err(payload) => std::panic::resume_unwind(payload),
+                Err(payload) => std::panic::resume_unwind(payload),
+            },
         },
     };
 
@@ -852,6 +948,9 @@ fn run() -> i32 {
         process::exit(0);
     }
 
+    if sandbox_stats && let Some(stats) = vm.sandbox_stats() {
+        eprintln!("dalvikvm: sandbox stats native_calls={} denied={} traps={} output_bytes={} file_opens={} socket_opens={} threads_started={} fuel_steps={}", stats.native_calls, stats.denied, stats.traps, stats.output_bytes, stats.file_opens, stats.socket_opens, stats.threads_started, stats.fuel_steps);
+    }
     vm.print_unimplemented_natives_summary();
     vm.print_profile();
 

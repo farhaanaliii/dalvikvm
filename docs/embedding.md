@@ -253,11 +253,35 @@ the `Vm` after an abort is the safest option. The CLI
 `--max-steps` option is this same budget with a named
 error and exit code 1.
 
-A budget is not a security sandbox. Guest code can still
-use the exposed file, network and process-adjacent
-class-library surface with host privileges. Run hostile dex
-in an OS sandbox or a separate process, with the budget as
-a time bound inside that isolation, not instead of it.
+A budget alone is not a security sandbox. For host denial,
+install a sandbox policy before running guest code:
+
+```rust
+let mut policy = dalvikvm::vm::SandboxPolicy::deny_host();
+policy.fuel = Some(1_000_000);
+policy.deadline = Some(std::time::Duration::from_secs(2));
+policy.output_bytes = Some(64 * 1024);
+policy.allow_roots.push("/srv/guest-data".into());
+vm.set_sandbox(Some(policy));
+```
+
+With a policy, file, network, process, and environment
+natives trap unless the call is inside a scoped allow (a
+symlink-resolved root, a host, an env name) or the exact
+native identity is allowlisted. Fuel, deadline, heap, stack,
+output, file-open, socket-open, thread, and native-call
+quotas bound resource use. A trap panics with
+`dalvikvm::vm::SandboxTrap`; guest try/catch cannot catch
+it. Catch it with `catch_unwind`, read `vm.sandbox_stats()`,
+then call `vm.reset_after_budget_abort()` before reusing or
+dropping the Vm. The CLI form is `--sandbox` plus the
+`--sandbox-*` quota and allow flags.
+
+This is layer 1, in-process policy. It is not OS isolation:
+a bug in a native body is an escape, and a blocking native
+call is only checked again after it returns. Run hostile
+dex in an OS sandbox or a separate process as well, with
+this policy as the in-process bound inside that isolation.
 
 ## Where this fits
 

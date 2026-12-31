@@ -17,6 +17,10 @@ dalvikvm runs untrusted bytecode, so these are in scope:
 - Crypto that silently produces wrong signatures or digests.
 
 A guest program doing something the Java library plainly allows, like
-reading a file it was handed, is not a vulnerability by itself.
+reading a file it was handed, is not a vulnerability by itself. With a
+sandbox policy installed (`--sandbox` or `Vm::set_sandbox`), guest code
+reaching denied file, network, process, or environment access, or
+exceeding a quota without a trap, is in scope. The sandbox is
+in-process policy, not OS isolation.
 Unimplemented behavior is listed in COMPATIBILITY.md and is not a
 security issue either.
