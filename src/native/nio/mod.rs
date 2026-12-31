@@ -2504,6 +2504,11 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(id as u64)))
         }
 
+        ("java/nio/ByteOrder", "nativeOrder") => {
+            let ord_field = if cfg!(target_endian = "little") { "LITTLE_ENDIAN" } else { "BIG_ENDIAN" };
+            Some(Ok(Some(ctx.vm.get_static_field("Ljava/nio/ByteOrder;", ord_field))))
+        }
+
         ("java/nio/ByteOrder", crate::vm::METHOD_TO_STRING) => {
             let this_id = ctx.this();
             let name = match ctx.vm.heap.get(this_id) {
