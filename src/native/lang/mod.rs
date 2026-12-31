@@ -2416,8 +2416,10 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
         ("java/lang/System", "arraycopy") => Some(system_arraycopy(&mut *ctx.vm, ctx.identity, ctx.args, ctx.state)),
 
         ("java/lang/System", "getenv") => {
-            if ctx.args.len() > 1 {
-                let name_id = ctx.arg(0);
+            // Guest dispatch carries a receiver slot at arg 0 even
+            // for statics; direct calls pass the name at arg 0.
+            let name_id = if ctx.args.len() > 1 { ctx.arg(1) } else { ctx.arg(0) };
+            if name_id != 0 {
                 let name = ctx.vm.heap.get_string(name_id).unwrap_or("");
                 if let Ok(val) = std::env::var(name) {
                     let id = ctx.vm.heap.alloc_string(&val);

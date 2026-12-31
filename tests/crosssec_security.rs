@@ -85,7 +85,7 @@ fn crosssec_native_dispatch_rejects_forged_signature() {
         true,
         &[name_id],
     );
-    assert_eq!(legit.unwrap(), Some(0), "legit getenv keeps its existing null result");
+    assert!(legit.unwrap().is_some_and(|id| id != 0), "legit getenv returns the host value");
 }
 
 #[test]
