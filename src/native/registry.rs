@@ -39,6 +39,11 @@ pub(crate) fn is_known_native_class(clean: &str) -> bool {
     native_class(clean).is_some()
 }
 
+#[cfg(test)]
+pub(crate) fn native_class_names() -> impl Iterator<Item = &'static str> {
+    NATIVE_CLASSES.iter().map(|entry| entry.name)
+}
+
 pub(crate) fn native_parents(clean: &str) -> &'static [&'static str] {
     match native_class(clean) {
         Some(entry) => entry.parents,

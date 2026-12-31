@@ -2562,7 +2562,7 @@ pub(in crate::interp) fn dispatch_hit<const PROFILING: bool>(vm: &mut Vm, dex: &
                 crate::native::invoke_native(vm, target.class, target.method, target.shorty, target.sig, target.is_static, args.as_slice(&mut args_buf))
             } else {
                 let args = args.as_slice(&mut args_buf);
-                vm.sandbox_gate(target.identity.class, target.identity.method, args, true);
+                vm.sandbox_gate(target.identity.class, target.identity.method, target.identity.sig, target.identity.is_static, args, true);
                 match (target.body)(vm, target.identity, args, (payload as u64 & 2) << 31) {
                     Err(e) if e == crate::native::UNIMPLEMENTED => crate::native::native_fallthrough(vm, target.identity, args),
                     res => res,
