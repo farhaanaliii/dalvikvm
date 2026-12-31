@@ -104,14 +104,28 @@ pub(super) fn find_catch_handler(
 }
 
 pub(super) fn is_exception_subclass(ex: &str, target: &str) -> bool {
-    if ex == target || target == "Ljava/lang/Throwable;" || target == "Ljava/lang/Object;" {
-        return true;
-    }
-
     let ex_clean = clean_class_name(ex).replace('/', ".");
     let target_clean = clean_class_name(target).replace('/', ".");
 
-    if ex_clean == target_clean || target_clean == "java.lang.Throwable" || target_clean == "java.lang.Object" {
+    if ex_clean == target_clean {
+        return true;
+    }
+
+    // This shortcut models the native exception hierarchy by name, so
+    // it only applies when the actual class is exception-shaped.
+    // Without the guard every object was an instance of Throwable
+    // and Exception, which broke instanceof checks on plain objects.
+    // Dex-defined throwable subclasses with other names still resolve
+    // through the hierarchy walk in is_type_compatible.
+    let exception_shaped = ex_clean.ends_with("Exception")
+        || ex_clean.ends_with("Error")
+        || ex_clean.ends_with("Throwable")
+        || ex_clean == "java.lang.ThreadDeath";
+    if !exception_shaped {
+        return false;
+    }
+
+    if target_clean == "java.lang.Throwable" || target_clean == "java.lang.Object" {
         return true;
     }
 
