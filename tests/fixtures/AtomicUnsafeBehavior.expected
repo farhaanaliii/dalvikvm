@@ -1,0 +1,18 @@
+la=3,1234567890123,1234567890123,1234567890124
+laCas=true,7
+ia=2,7,[7, 6]
+ra=2,hi,[hi, null]
+laOob=IndexOutOfBoundsException
+lu=5,5,7
+iu=4
+ru=true,next
+luMissing=RuntimeException
+unsafeLong=7,true,9
+unsafeInt=true,6
+unsafeRef=unsafeRef
+unsafeArr=10,25,true
+iterable=1,2
+queue=a,a,1
+putAll={x=1},{1=x}
+note=k,42,tagged
+exec=MyTask,21

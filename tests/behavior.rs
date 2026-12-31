@@ -667,3 +667,8 @@ fn dates_behavior() {
 fn generic_reflect_behavior() {
     check("GenericReflectBehavior");
 }
+
+#[test]
+fn atomic_unsafe_behavior() {
+    check("AtomicUnsafeBehavior");
+}

@@ -105,8 +105,15 @@ deep where those programs needed it and thin elsewhere:
   isAnonymousClass, isMemberClass) and getRecordComponents are
   real, and Method.invoke wraps target exceptions in
   InvocationTargetException. `sun.misc.Unsafe.allocateInstance`
-  allocates without a constructor; offset-based Unsafe access is
-  not implemented and fails by name.
+  allocates without a constructor; offset-based Unsafe access
+  (objectFieldOffset and staticFieldOffset tokens, get/put and
+  volatile/ordered variants, compareAndSwap and compareAndExchange,
+  getAndAdd and getAndSet, array base and scale, fences) reads and
+  writes the same field and array storage as reflection. Raw
+  memory access by address is not implemented and fails by name.
+  `Iterable.iterator` resolves through the interface, and
+  `Runnable.run` on a dex subclass of a native Runnable runs the
+  receiver's own virtual run.
 - `java.util`: collections (lists, maps, sets, queues, navigable
   sets and maps, views and wrappers, `Collections.newSetFromMap`,
   empty and singleton collections), Arrays, Collections, Objects,
@@ -167,7 +174,8 @@ deep where those programs needed it and thin elsewhere:
   buffering the whole message. `java.util.Base64` is covered under
   `java.util` above.
 - `java.util.concurrent`: atomics (including update, accumulate,
-  compareAndExchange, LongAdder, and LongAccumulator),
+  compareAndExchange, LongAdder, LongAccumulator, the atomic arrays,
+  and the atomic field updaters),
   CountDownLatch, CyclicBarrier, Phaser (parties, arrival, phase
   advance, deregistration, termination, tiered parents),
   ConcurrentHashMap (null keys and values rejected, replace and
