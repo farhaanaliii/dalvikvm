@@ -653,7 +653,7 @@ fn decode_directory_string(tag: u8, bytes: &[u8]) -> Option<String> {
             Some(bytes.iter().map(|&b| b as char).collect())
         }
         0x1e => {
-            if bytes.len() % 2 != 0 {
+            if !bytes.len().is_multiple_of(2) {
                 return None;
             }
             let units: Vec<u16> = bytes.as_chunks::<2>().0.iter()
@@ -661,7 +661,7 @@ fn decode_directory_string(tag: u8, bytes: &[u8]) -> Option<String> {
             String::from_utf16(&units).ok()
         }
         0x1c => {
-            if bytes.len() % 4 != 0 {
+            if !bytes.len().is_multiple_of(4) {
                 return None;
             }
             bytes.as_chunks::<4>().0.iter()
@@ -809,9 +809,9 @@ fn parse_alt_name_extensions(der: &[u8], mut off: usize, tbs_end: usize) -> (Alt
     let mut issuer: AltNames = None;
     while off < tbs_end {
         let Some((tag, content, next)) = der_element(der, off, tbs_end) else { break };
-        if tag == 0xa3 {
-            if let Some((seq_tag, seq_content, seq_next)) = der_element(der, content, next)
-                && seq_tag == 0x30 && seq_next == next {
+        if tag == 0xa3
+            && let Some((seq_tag, seq_content, seq_next)) = der_element(der, content, next)
+            && seq_tag == 0x30 && seq_next == next {
                 let mut ext_off = seq_content;
                 while ext_off < seq_next {
                     let Some((ext_tag, ext_content, ext_next)) =
@@ -823,11 +823,10 @@ fn parse_alt_name_extensions(der: &[u8], mut off: usize, tbs_end: usize) -> (Alt
                         && let Some(oid) = decode_oid(&der[oid_content..oid_next])
                         && (oid == "2.5.29.17" || oid == "2.5.29.18") {
                         let mut value_off = oid_next;
-                        if value_off < ext_next && der[value_off] == 0x01 {
-                            if let Some((_, _, bool_next)) =
+                        if value_off < ext_next && der[value_off] == 0x01
+                            && let Some((_, _, bool_next)) =
                                 der_element(der, value_off, ext_next) {
-                                value_off = bool_next;
-                            }
+                            value_off = bool_next;
                         }
                         let parsed = match der_element(der, value_off, ext_next) {
                             Some((0x04, value_content, value_next)) if value_next == ext_next => {
@@ -844,7 +843,6 @@ fn parse_alt_name_extensions(der: &[u8], mut off: usize, tbs_end: usize) -> (Alt
                     ext_off = ext_next;
                 }
             }
-        }
         off = next;
     }
     (subject, issuer)

@@ -2273,7 +2273,12 @@ fn test_x500_principal_encoded() {
     use dalvikvm::native::invoke_native;
     use dalvikvm::vm::{ArrayData, DalvikObject, Vm};
     let mut vm = Vm::new();
-    let der_bytes = vec![0x30i8, 0x05, 0x13, 0x03, 0x61, 0x62, 0x63];
+    // Valid X.501 Name DER for CN=abc; the JDK rejects a bare
+    // PrintableString sequence as an X500Principal encoding.
+    let der_bytes = vec![
+        0x30i8, 0x0e, 0x31, 0x0c, 0x30, 0x0a, 0x06, 0x03, 0x55, 0x04, 0x03, 0x13, 0x03, 0x61, 0x62,
+        0x63,
+    ];
     let arr_id = vm.heap.alloc(DalvikObject::Array {
         element_type: dalvikvm::vm::intern_class_name("B"),
         data: ArrayData::Byte(der_bytes),
