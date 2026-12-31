@@ -455,3 +455,24 @@ fn classpath_resource_read_is_file_gated() {
 "#);
     expect_trap(&source, SandboxPolicy::deny_host(), SandboxTrapKind::File);
 }
+
+#[test]
+fn static_primitive_arg_is_not_stdin_receiver() {
+    // Integer.valueOf(i) for small i: the argument word can
+    // numerically equal the stdin object's heap id, which must
+    // not reclassify a pure static call as standard-input host
+    // access.
+    let source = program(r#"
+    const/4 v0, 0
+    :loop
+    invoke-static {v0}, Ljava/lang/Integer;->valueOf(I)Ljava/lang/Integer;
+    move-result-object v1
+    add-int/lit8 v0, v0, 1
+    const/16 v2, 128
+    if-lt v0, v2, :loop
+    sget-object v0, Ljava/lang/System;->out:Ljava/io/PrintStream;
+    const-string v1, "valueof-ok"
+    invoke-virtual {v0, v1}, Ljava/io/PrintStream;->println(Ljava/lang/String;)V
+"#);
+    assert_eq!(expect_done(&source, Some(SandboxPolicy::deny_host())), "valueof-ok\n");
+}

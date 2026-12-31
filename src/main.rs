@@ -1053,12 +1053,13 @@ fn run() -> i32 {
             let policy = vm.sandbox_policy().cloned().unwrap_or_default();
             let net_allowed = !policy.allow_hosts.is_empty()
                 || policy.allow_native.iter().any(|entry| entry.starts_with("java/net/") || entry.starts_with("javax/net/") || entry.starts_with("sun/net/") || entry.contains("Socket"));
-            // Landlock TCP port scope only when every allow-host
-            // named a port; any portless allow or allowlisted
-            // socket native leaves connect unhandled at OS level
-            // with the layer 1 host check still applying.
+            // Landlock TCP port scope when every allow-host
+            // named a port, even with an allowlisted socket
+            // native; a portless allow, or an allowlisted socket
+            // native with no allow-host, leaves connect unhandled
+            // at OS level with layer 1 still applying.
             let mut net_ports = Vec::new();
-            if net_allowed && !policy.allow_hosts.is_empty() && policy.allow_native.is_empty() {
+            if net_allowed && !policy.allow_hosts.is_empty() {
                 for entry in &policy.allow_hosts {
                     match entry.rsplit_once(':') {
                         Some((_, port)) if port.parse::<u16>().is_ok() => net_ports.push(port.parse::<u16>().unwrap()),

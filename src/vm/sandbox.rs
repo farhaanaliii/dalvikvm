@@ -604,8 +604,12 @@ impl Vm {
     // host access even though their declaring classes also carry
     // pure forms. XML over a stream or reader stays pure; the
     // stream itself was gated when it opened.
-    fn dynamic_category(&self, class: &str, method: &str, sig: Option<&str>, args: &[u32]) -> Option<Category> {
-        let mut cur = args.first().copied().unwrap_or(0);
+    fn dynamic_category(&self, class: &str, method: &str, sig: Option<&str>, is_static: bool, args: &[u32]) -> Option<Category> {
+        // Standard-input reach is a receiver shape: instance
+        // methods only. A static call's first word is an
+        // argument value, and a small primitive can numerically
+        // collide with the stdin object's heap id.
+        let mut cur = if is_static { 0 } else { args.first().copied().unwrap_or(0) };
         for _ in 0..64 {
             if cur == 0 {
                 break;
@@ -677,7 +681,7 @@ impl Vm {
 
         self.charge_output(class, method, args);
 
-        let category = self.dynamic_category(class, method, sig, args).unwrap_or_else(|| classify(class, method, sig));
+        let category = self.dynamic_category(class, method, sig, is_static, args).unwrap_or_else(|| classify(class, method, sig));
         if category == Category::Pure {
             return;
         }
@@ -779,17 +783,39 @@ fn canonical_candidate(raw: &str) -> Option<PathBuf> {
         std::env::current_dir().ok()?.join(path)
     };
 
-    let mut ancestor = absolute.as_path();
+    let mut ancestor = absolute;
     let mut tail: Vec<std::ffi::OsString> = Vec::new();
-    let resolved = loop {
-        match std::fs::canonicalize(ancestor) {
-            Ok(real) => break real,
+    // Canonicalize can be denied by an OS layer (Landlock in the
+    // layer 2 worker) exactly when the symlink target is outside
+    // every root. Resolve the link target lexically then, so the
+    // root check still sees where the path really goes instead
+    // of treating the link itself as inside the root. Bounded:
+    // a symlink loop denies.
+    let mut resolved = None;
+    for _ in 0..40 {
+        match std::fs::canonicalize(&ancestor) {
+            Ok(real) => {
+                resolved = Some(real);
+                break;
+            }
             Err(_) => {
+                let is_link = std::fs::symlink_metadata(&ancestor).is_ok_and(|meta| meta.file_type().is_symlink());
+                if is_link && let Ok(target) = std::fs::read_link(&ancestor) {
+                    let parent = ancestor.parent().map_or_else(|| PathBuf::from("/"), Path::to_path_buf);
+                    let mut next = if target.is_absolute() { target } else { parent.join(target) };
+                    for part in tail.iter().rev() {
+                        next.push(part);
+                    }
+                    tail.clear();
+                    ancestor = next;
+                    continue;
+                }
                 tail.push(ancestor.file_name()?.to_os_string());
-                ancestor = ancestor.parent()?;
+                ancestor = ancestor.parent()?.to_path_buf();
             }
         }
-    };
+    }
+    let resolved = resolved?;
 
     let mut out = resolved;
     for part in tail.iter().rev() {
