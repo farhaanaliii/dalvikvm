@@ -677,3 +677,8 @@ fn generic_reflect_behavior() {
 fn atomic_unsafe_behavior() {
     check("AtomicUnsafeBehavior");
 }
+
+#[test]
+fn calendar_reflect_behavior() {
+    check("CalendarReflectBehavior");
+}

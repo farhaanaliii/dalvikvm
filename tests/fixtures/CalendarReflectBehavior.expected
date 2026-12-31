@@ -1,0 +1,12 @@
+nativeOrderKnown=true
+recordComponent=java.lang.reflect.RecordComponent
+defaultChange=-12219292800000
+setChange=0
+nullChange=NullPointerException
+formatCalendarSame=true
+formatZone=UTC
+formatted=2023-11-14 22:13:20
+formatZone2=GMT+02:00 calendarZone=GMT+02:00
+formatted2=2023-11-15 00:13:20
+staticInvokeIgnoresTarget=hello
+staticInvokeNull=hello
