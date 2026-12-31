@@ -275,3 +275,348 @@ fn worker_flag_alone_and_bad_limits_fail_by_name() {
     assert!(help.stdout.contains("--sandbox-isolate"), "{}", help.stdout);
     assert!(help.stdout.contains("--sandbox-limit-memory"), "{}", help.stdout);
 }
+
+// The isolation line names what actually applied on this host;
+// unrestricted runs carry no sandbox surface at all.
+#[test]
+fn isolation_report_names_mechanisms_and_unrestricted_is_clean() {
+    let dir = smali_dir("report", &[("Hello", HELLO)]);
+    let path = cp(&dir, "Hello");
+
+    let isolated = run(&["--sandbox-isolate", "--sandbox-stats", "-cp", &path, "Hello"], &[], None);
+    assert_eq!(isolated.code, Some(0), "{}", isolated.stderr);
+    assert!(isolated.stderr.contains("sandbox isolation landlock="), "{}", isolated.stderr);
+    assert!(isolated.stderr.contains("seccomp="), "{}", isolated.stderr);
+    assert!(isolated.stderr.contains("namespaces="), "{}", isolated.stderr);
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    assert!(isolated.stderr.contains("seccomp=allowlist-net-off"), "{}", isolated.stderr);
+    #[cfg(target_os = "macos")]
+    {
+        assert!(isolated.stderr.contains("landlock=unavailable-macos"), "{}", isolated.stderr);
+        assert!(isolated.stderr.contains("seccomp=unavailable-macos"), "{}", isolated.stderr);
+        assert!(isolated.stderr.contains("namespaces=none"), "{}", isolated.stderr);
+    }
+
+    let plain = run(&["-cp", &path, "Hello"], &[], None);
+    assert_eq!(plain.code, Some(0), "{}", plain.stderr);
+    assert_eq!(plain.stdout, "hello-isolated\n");
+    assert!(!plain.stderr.contains("sandbox"), "{}", plain.stderr);
+}
+
+#[cfg(target_os = "linux")]
+fn landlock_applied(dir: &std::path::Path) -> bool {
+    let out = run(&["--sandbox-isolate", "--sandbox-stats", "-cp", &cp(dir, "Hello"), "Hello"], &[], None);
+    out.stderr.contains("landlock=applied")
+}
+
+// Layer 1 bypassed by an explicit allow-native: the OS layer
+// alone must still block reads and writes outside the roots,
+// /proc views, the broker IPC fd, and writes into the
+// classpath directory. Skips by name where Landlock is
+// unavailable on the host; the isolation line says so.
+#[cfg(target_os = "linux")]
+#[test]
+fn os_layer_blocks_allow_native_bypass() {
+    let dir = smali_dir("bypass", &[("Hello", HELLO)]);
+    if !landlock_applied(&dir) {
+        return;
+    }
+    let secret = dir.join("secret.txt");
+    std::fs::write(&secret, b"S").unwrap();
+    let classpath_write = dir.join("pwned-classpath.txt");
+    let outside_write = std::env::temp_dir().join(format!("dalvikvm-sandbox2-pwned-{}.txt", std::process::id()));
+    let _ = std::fs::remove_file(&outside_write);
+
+    let read_block = |label: &str, path: &str| {
+        format!(
+            r#"
+    .try_start :try_{label}
+    new-instance v0, Ljava/io/FileInputStream;
+    const-string v1, "{path}"
+    invoke-direct {{v0, v1}}, Ljava/io/FileInputStream;-><init>(Ljava/lang/String;)V
+    invoke-virtual {{v0}}, Ljava/io/FileInputStream;->read()I
+    move-result v2
+    sget-object v3, Ljava/lang/System;->out:Ljava/io/PrintStream;
+    const-string v1, "{label}-open"
+    invoke-virtual {{v3, v1}}, Ljava/io/PrintStream;->println(Ljava/lang/String;)V
+    .try_end :end_{label}
+    goto :done_{label}
+    :catch_{label}
+    move-exception v2
+    sget-object v3, Ljava/lang/System;->out:Ljava/io/PrintStream;
+    const-string v1, "{label}-blocked"
+    invoke-virtual {{v3, v1}}, Ljava/io/PrintStream;->println(Ljava/lang/String;)V
+    :done_{label}
+    .catch Ljava/io/IOException; {{:try_{label} .. :end_{label}}} :catch_{label}
+"#
+        )
+    };
+    let write_block = |label: &str, path: &str| {
+        format!(
+            r#"
+    .try_start :try_{label}
+    new-instance v0, Ljava/io/PrintStream;
+    const-string v1, "{path}"
+    invoke-direct {{v0, v1}}, Ljava/io/PrintStream;-><init>(Ljava/lang/String;)V
+    sget-object v3, Ljava/lang/System;->out:Ljava/io/PrintStream;
+    const-string v1, "{label}-open"
+    invoke-virtual {{v3, v1}}, Ljava/io/PrintStream;->println(Ljava/lang/String;)V
+    .try_end :end_{label}
+    goto :done_{label}
+    :catch_{label}
+    move-exception v2
+    sget-object v3, Ljava/lang/System;->out:Ljava/io/PrintStream;
+    const-string v1, "{label}-blocked"
+    invoke-virtual {{v3, v1}}, Ljava/io/PrintStream;->println(Ljava/lang/String;)V
+    :done_{label}
+    .catch Ljava/io/IOException; {{:try_{label} .. :end_{label}}} :catch_{label}
+"#
+        )
+    };
+    let body = format!(
+        "{}{}{}{}{}",
+        read_block("secret", &secret.display().to_string()),
+        read_block("proc", "/proc/self/environ"),
+        read_block("fd3", "/proc/self/fd/3"),
+        write_block("classpath", &classpath_write.display().to_string()),
+        write_block("outside", &outside_write.display().to_string()),
+    );
+    std::fs::write(
+        dir.join("Bypass.smali"),
+        format!(".class public LBypass;\n.super Ljava/lang/Object;\n.method public static main([Ljava/lang/String;)V\n    .registers 8\n{body}\n    return-void\n.end method\n"),
+    )
+    .unwrap();
+
+    let out = run(
+        &[
+            "--sandbox-isolate",
+            "--sandbox-allow-native=java/io/FileInputStream.*",
+            "--sandbox-allow-native=java/io/PrintStream.*",
+            "-cp",
+            &cp(&dir, "Bypass"),
+            "Bypass",
+        ],
+        &[],
+        None,
+    );
+    assert_eq!(out.code, Some(0), "{}", out.stderr);
+    assert_eq!(out.stdout, "secret-blocked\nproc-blocked\nfd3-blocked\nclasspath-blocked\noutside-blocked\n", "{}", out.stderr);
+    assert!(!classpath_write.exists(), "guest wrote into the classpath dir");
+    assert!(!outside_write.exists(), "guest wrote outside every root");
+}
+
+#[test]
+fn isolated_symlink_escape_and_stdin_closed() {
+    let dir = smali_dir("symlink", &[("Hello", HELLO)]);
+    let root = dir.join("root");
+    std::fs::create_dir_all(&root).unwrap();
+    let secret = dir.join("secret.txt");
+    std::fs::write(&secret, b"S").unwrap();
+    std::os::unix::fs::symlink(&secret, root.join("link.txt")).unwrap();
+    let read = format!(
+        r#"
+    new-instance v0, Ljava/io/FileInputStream;
+    const-string v1, "{}"
+    invoke-direct {{v0, v1}}, Ljava/io/FileInputStream;-><init>(Ljava/lang/String;)V
+    invoke-virtual {{v0}}, Ljava/io/FileInputStream;->read()I
+    move-result v2
+    sget-object v0, Ljava/lang/System;->out:Ljava/io/PrintStream;
+    invoke-virtual {{v0, v2}}, Ljava/io/PrintStream;->println(I)V
+"#,
+        root.join("link.txt").display()
+    );
+    std::fs::write(
+        dir.join("Read.smali"),
+        format!(".class public LRead;\n.super Ljava/lang/Object;\n.method public static main([Ljava/lang/String;)V\n    .registers 8\n{read}\n    return-void\n.end method\n"),
+    )
+    .unwrap();
+    let out = run(
+        &["--sandbox-isolate", &format!("--sandbox-allow-root={}", root.display()), "-cp", &cp(&dir, "Read"), "Read"],
+        &[],
+        None,
+    );
+    assert_eq!(out.code, Some(1));
+    assert!(out.stderr.contains("sandbox trap (file)"), "{}", out.stderr);
+    assert!(out.stdout.is_empty(), "{}", out.stdout);
+
+    // Standard input is host access at layer 1 and closed at
+    // the OS layer: bypassing the classification reads EOF.
+    let stdin = r#"
+    sget-object v0, Ljava/lang/System;->in:Ljava/io/InputStream;
+    invoke-virtual {v0}, Ljava/io/InputStream;->read()I
+    move-result v2
+    sget-object v0, Ljava/lang/System;->out:Ljava/io/PrintStream;
+    invoke-virtual {v0, v2}, Ljava/io/PrintStream;->println(I)V
+"#;
+    std::fs::write(
+        dir.join("Stdin.smali"),
+        format!(".class public LStdin;\n.super Ljava/lang/Object;\n.method public static main([Ljava/lang/String;)V\n    .registers 8\n{stdin}\n    return-void\n.end method\n"),
+    )
+    .unwrap();
+    let trapped = run(&["--sandbox-isolate", "-cp", &cp(&dir, "Stdin"), "Stdin"], &[], None);
+    assert_eq!(trapped.code, Some(1));
+    assert!(trapped.stderr.contains("sandbox trap (host)"), "{}", trapped.stderr);
+
+    let eof = run(
+        &["--sandbox-isolate", "--sandbox-allow-native=java/io/InputStream.*", "-cp", &cp(&dir, "Stdin"), "Stdin"],
+        &[],
+        None,
+    );
+    assert_eq!(eof.code, Some(0), "{}", eof.stderr);
+    assert_eq!(eof.stdout, "-1\n");
+}
+
+// Network off traps at layer 1; an allow-host with the wrong
+// port plus an allowlisted Socket class is blocked by the
+// Landlock TCP port rule at OS level; the exact allow-host
+// connects. The listener counts accepts so a blocked connect
+// cannot hide behind a refused one.
+#[cfg(target_os = "linux")]
+#[test]
+fn isolated_socket_port_scope_and_allow_host() {
+    let dir = smali_dir("socket", &[("Hello", HELLO)]);
+    if !landlock_applied(&dir) {
+        return;
+    }
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    listener.set_nonblocking(true).unwrap();
+    let accepts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let server = {
+        let accepts = std::sync::Arc::clone(&accepts);
+        let stop = std::sync::Arc::clone(&stop);
+        std::thread::spawn(move || {
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok(_) => {
+                        accepts.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    Err(_) => std::thread::sleep(Duration::from_millis(10)),
+                }
+            }
+        })
+    };
+
+    let body = format!(
+        r#"
+    .try_start :try_connect
+    new-instance v0, Ljava/net/Socket;
+    const-string v1, "127.0.0.1"
+    const v2, {port}
+    invoke-direct {{v0, v1, v2}}, Ljava/net/Socket;-><init>(Ljava/lang/String;I)V
+    invoke-virtual {{v0}}, Ljava/net/Socket;->close()V
+    sget-object v3, Ljava/lang/System;->out:Ljava/io/PrintStream;
+    const-string v1, "connected"
+    invoke-virtual {{v3, v1}}, Ljava/io/PrintStream;->println(Ljava/lang/String;)V
+    .try_end :end_connect
+    goto :done_connect
+    :catch_connect
+    move-exception v2
+    sget-object v3, Ljava/lang/System;->out:Ljava/io/PrintStream;
+    const-string v1, "blocked"
+    invoke-virtual {{v3, v1}}, Ljava/io/PrintStream;->println(Ljava/lang/String;)V
+    :done_connect
+    .catch Ljava/io/IOException; {{:try_connect .. :end_connect}} :catch_connect
+"#
+    );
+    std::fs::write(
+        dir.join("Connect.smali"),
+        format!(".class public LConnect;\n.super Ljava/lang/Object;\n.method public static main([Ljava/lang/String;)V\n    .registers 8\n{body}\n    return-void\n.end method\n"),
+    )
+    .unwrap();
+    let path = cp(&dir, "Connect");
+
+    let denied = run(&["--sandbox-isolate", "-cp", &path, "Connect"], &[], None);
+    assert_eq!(denied.code, Some(1));
+    assert!(denied.stderr.contains("sandbox trap (net)"), "{}", denied.stderr);
+
+    let wrong_port = if port == 1 { 2 } else { port - 1 };
+    let scoped = run(
+        &[
+            "--sandbox-isolate",
+            &format!("--sandbox-allow-host=127.0.0.1:{wrong_port}"),
+            "--sandbox-allow-native=java/net/Socket.*",
+            "-cp",
+            &path,
+            "Connect",
+        ],
+        &[],
+        None,
+    );
+    assert_eq!(scoped.code, Some(0), "{}", scoped.stderr);
+    assert_eq!(scoped.stdout, "blocked\n", "{}", scoped.stderr);
+
+    let allowed = run(
+        &["--sandbox-isolate", &format!("--sandbox-allow-host=127.0.0.1:{port}"), "-cp", &path, "Connect"],
+        &[],
+        None,
+    );
+    assert_eq!(allowed.code, Some(0), "{}", allowed.stderr);
+    assert_eq!(allowed.stdout, "connected\n", "{}", allowed.stderr);
+
+    std::thread::sleep(Duration::from_millis(300));
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let _ = server.join();
+    assert_eq!(accepts.load(std::sync::atomic::Ordering::Relaxed), 1, "only the allowed connect may reach the listener");
+}
+
+// Process execution stays blocked even when the Runtime
+// identity is allowlisted past layer 1: the native is
+// unimplemented and fails by name, and clone is threads-only
+// with execve unlisted in the seccomp filter behind it.
+#[cfg(target_os = "linux")]
+#[test]
+fn isolated_exec_blocked_despite_allow_native() {
+    let dir = smali_dir("exec", &[("Hello", HELLO)]);
+    let target = std::env::temp_dir().join(format!("dalvikvm-sandbox2-exec-{}.txt", std::process::id()));
+    let _ = std::fs::remove_file(&target);
+    let body = format!(
+        r#"
+    .try_start :try_exec
+    invoke-static {{}}, Ljava/lang/Runtime;->getRuntime()Ljava/lang/Runtime;
+    move-result-object v0
+    const-string v1, "/bin/touch {}"
+    invoke-virtual {{v0, v1}}, Ljava/lang/Runtime;->exec(Ljava/lang/String;)Ljava/lang/Process;
+    sget-object v3, Ljava/lang/System;->out:Ljava/io/PrintStream;
+    const-string v1, "exec-open"
+    invoke-virtual {{v3, v1}}, Ljava/io/PrintStream;->println(Ljava/lang/String;)V
+    .try_end :end_exec
+    goto :done_exec
+    :catch_exec
+    move-exception v2
+    sget-object v3, Ljava/lang/System;->out:Ljava/io/PrintStream;
+    const-string v1, "exec-blocked"
+    invoke-virtual {{v3, v1}}, Ljava/io/PrintStream;->println(Ljava/lang/String;)V
+    :done_exec
+    .catch Ljava/lang/Throwable; {{:try_exec .. :end_exec}} :catch_exec
+"#,
+        target.display()
+    );
+    std::fs::write(
+        dir.join("Exec.smali"),
+        format!(".class public LExec;\n.super Ljava/lang/Object;\n.method public static main([Ljava/lang/String;)V\n    .registers 8\n{body}\n    return-void\n.end method\n"),
+    )
+    .unwrap();
+    let out = run(
+        &["--sandbox-isolate", "--sandbox-allow-native=java/lang/Runtime.*", "-cp", &cp(&dir, "Exec"), "Exec"],
+        &[],
+        None,
+    );
+    assert_eq!(out.code, Some(0), "{}", out.stderr);
+    assert_eq!(out.stdout, "exec-blocked\n", "{}", out.stderr);
+    assert!(!target.exists(), "isolated guest executed touch");
+}
+
+// Guest threads run under the allowlist: clone is threads-only
+// and clone3 returns ENOSYS so glibc falls back to it. The
+// fixture output is the JDK-captured expected file.
+#[test]
+fn isolated_guest_threads_match_jdk_fixture() {
+    let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests").join("fixtures");
+    let expected = std::fs::read_to_string(fixtures.join("ThreadCoordinationBehavior.expected")).unwrap();
+    let dex = fixtures.join("ThreadCoordinationBehavior.dex").display().to_string();
+    let out = run(&["--sandbox-isolate", "-cp", &dex, "ThreadCoordinationBehavior"], &[], None);
+    assert_eq!(out.code, Some(0), "{}", out.stderr);
+    assert_eq!(out.stdout.replace("\r\n", "\n"), expected.replace("\r\n", "\n"));
+}
