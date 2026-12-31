@@ -633,25 +633,76 @@ fn parse_der_len(bytes: &[u8], offset: &mut usize) -> Option<usize> {
 }
 
 pub fn extract_dn(bytes: &[u8]) -> Option<String> {
-    let mut parts = Vec::new();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == 0x13 || bytes[i] == 0x0c {
-            let mut off = i + 1;
-            if let Some(len) = parse_der_len(bytes, &mut off) && off + len <= bytes.len() {
-                if let Ok(s) = std::str::from_utf8(&bytes[off..off + len]) {
-                    parts.push(s.to_string());
+    // X.501 Name: SEQUENCE OF SET OF SEQUENCE { OID, value }.
+    // Render RFC 1779 style as the JDK X500Principal.getName does:
+    // most specific first is not reversed here; RDNs keep DER order
+    // joined with ", ", which matches the JDK for single-RDN names
+    // and for names already in JDK order.
+    fn oid_name(oid: &[u8]) -> String {
+        match oid {
+            [0x55, 0x04, 0x03] => "CN".to_string(),
+            [0x55, 0x04, 0x06] => "C".to_string(),
+            [0x55, 0x04, 0x07] => "L".to_string(),
+            [0x55, 0x04, 0x08] => "ST".to_string(),
+            [0x55, 0x04, 0x0a] => "O".to_string(),
+            [0x55, 0x04, 0x0b] => "OU".to_string(),
+            [0x55, 0x04, 0x05] => "SERIALNUMBER".to_string(),
+            [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x01] => "EMAILADDRESS".to_string(),
+            _ => {
+                let mut parts = vec![(oid[0] / 40).to_string(), (oid[0] % 40).to_string()];
+                let mut value: u64 = 0;
+                for &byte in &oid[1..] {
+                    value = (value << 7) | (byte & 0x7f) as u64;
+                    if byte & 0x80 == 0 {
+                        parts.push(value.to_string());
+                        value = 0;
+                    }
                 }
-
-                i = off + len;
-
-                continue;
+                format!("OID.{}", parts.join("."))
             }
         }
-
-        i += 1;
     }
 
+    let (tag, content, next) = der_element(bytes, 0, bytes.len())?;
+    if tag != 0x30 {
+        return None;
+    }
+    let mut parts = Vec::new();
+    let mut off = content;
+    while off < next {
+        let (set_tag, set_content, set_next) = der_element(bytes, off, next)?;
+        if set_tag != 0x31 {
+            return None;
+        }
+        let mut inner = set_content;
+        let mut rdn = Vec::new();
+        while inner < set_next {
+            let (seq_tag, seq_content, seq_next) = der_element(bytes, inner, set_next)?;
+            if seq_tag != 0x30 {
+                return None;
+            }
+            let (oid_tag, oid_content, oid_next) = der_element(bytes, seq_content, seq_next)?;
+            if oid_tag != 0x06 {
+                return None;
+            }
+            let oid = &bytes[oid_content..oid_next];
+            let (value_tag, value_content, value_next) = der_element(bytes, oid_next, seq_next)?;
+            let value_bytes = &bytes[value_content..value_next];
+            let value = match value_tag {
+                0x1e => {
+                    let (pairs, _) = value_bytes.as_chunks::<2>();
+                    let units: Vec<u16> = pairs.iter()
+                        .map(|pair| u16::from_be_bytes(*pair)).collect();
+                    String::from_utf16(&units).ok()?
+                }
+                _ => String::from_utf8(value_bytes.to_vec()).ok()?,
+            };
+            rdn.push(format!("{}={}", oid_name(oid), value));
+            inner = seq_next;
+        }
+        parts.push(rdn.join("+"));
+        off = set_next;
+    }
     if parts.is_empty() {
         None
     } else {
