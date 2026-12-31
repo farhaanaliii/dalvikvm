@@ -69,7 +69,7 @@ fn smali_dir(name: &str, programs: &[(&str, &str)]) -> PathBuf {
     dir
 }
 
-fn cp(dir: &PathBuf, class: &str) -> String {
+fn cp(dir: &std::path::Path, class: &str) -> String {
     dir.join(format!("{class}.smali")).display().to_string()
 }
 

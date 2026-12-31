@@ -21,7 +21,13 @@ reading a file it was handed, is not a vulnerability by itself. With a
 sandbox policy installed (`--sandbox` or `Vm::set_sandbox`), guest code
 reaching denied file, network, process, environment, or
 unclassified native access, or
-exceeding a quota without a trap, is in scope. The sandbox is
-in-process policy, not OS isolation.
+exceeding a quota without a trap, is in scope. That policy
+(layer 1) is in-process, not OS isolation. With
+`--sandbox-isolate` (layer 2, Unix) the guest also runs in a
+disposable worker process under a broker with OS limits, a
+scrubbed environment, and an empty working directory;
+guest code escaping the worker, reaching host state the
+policy denies, or exceeding a broker cap or limit without
+being killed and named is in scope.
 Unimplemented behavior is listed in COMPATIBILITY.md and is not a
 security issue either.

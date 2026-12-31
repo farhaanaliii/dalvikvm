@@ -282,9 +282,36 @@ dropping the Vm. The CLI form is `--sandbox` plus the
 
 This is layer 1, in-process policy. It is not OS isolation:
 a bug in a native body is an escape, and a blocking native
-call is only checked again after it returns. Run hostile
-dex in an OS sandbox or a separate process as well, with
-this policy as the in-process bound inside that isolation.
+call is only checked again after it returns.
+
+Layer 2 is the CLI `--sandbox-isolate` form: the guest runs
+in a disposable worker process under a broker, with the
+layer 1 policy still enforced inside the worker. The broker
+scrubs the environment (only `--sandbox-allow-env` names are
+passed), gives the worker an empty temporary working
+directory and closed stdin, puts it in its own session and
+process group, and sets OS limits before exec: address
+space (default 2 GiB), CPU seconds (default 120), per-file
+size (default 64 MiB), open files (default 256), no core
+dump, and no-new-privileges plus a seccomp deny list for
+exec, ptrace, mount, module, reboot, keyring, bpf, and
+cross-process memory syscalls on Linux x86_64/aarch64.
+Broker and worker speak a line protocol on inherited fd 3
+(handshake, running, one result frame with exit code, trap
+kind, and counters); a malformed frame or a worker death by
+signal is a named broker error. The broker forwards output
+under a byte cap (the policy output quota, or 16 MiB) and
+kills the whole process group when the cap or the policy
+deadline is exceeded, including while a blocking native
+call is parked. `--sandbox-limit-memory`,
+`--sandbox-limit-cpu-seconds`, `--sandbox-limit-file-size`,
+and `--sandbox-limit-open-files` tune the limits and each
+implies `--sandbox-isolate`. Unix only; on other platforms
+isolation fails by name instead of running in-process.
+Embedders get `dalvikvm::sandbox_process::SandboxLimits`
+and the frame codec; the worker entry point is the CLI's
+reserved `--sandbox-worker` flag, which never runs guest
+code without the broker handshake and a sandbox policy.
 
 ## Where this fits
 
