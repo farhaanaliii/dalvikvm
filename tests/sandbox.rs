@@ -244,3 +244,214 @@ fn allow_native_identity() {
     policy.allow_native.push("java/lang/System.getenv".to_string());
     expect_done(&getenv, Some(policy));
 }
+
+#[test]
+fn print_stream_and_writer_path_forms_are_file_gated() {
+    let root = std::env::temp_dir().join(format!("dalvikvm-sandbox-print-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let target = root.join("escape.txt");
+    let path = target.display().to_string();
+
+    // Both classes, both path forms: the gate FAIL shape.
+    for (class, arg) in [
+        ("Ljava/io/PrintStream;", format!("const-string v1, \"{path}\"")),
+        ("Ljava/io/PrintWriter;", format!("const-string v1, \"{path}\"")),
+        ("Ljava/io/PrintStream;", format!("new-instance v1, Ljava/io/File;\n    const-string v2, \"{path}\"\n    invoke-direct {{v1, v2}}, Ljava/io/File;-><init>(Ljava/lang/String;)V")),
+        ("Ljava/io/PrintWriter;", format!("new-instance v1, Ljava/io/File;\n    const-string v2, \"{path}\"\n    invoke-direct {{v1, v2}}, Ljava/io/File;-><init>(Ljava/lang/String;)V")),
+    ] {
+        let source = program(&format!("    new-instance v0, {class}\n    {arg}\n    invoke-direct {{v0, v1}}, {class}-><init>(Ljava/lang/String;)V\n"));
+        // File form has a File signature; rebuild that shape exactly.
+        let source = if arg.contains("Ljava/io/File;") {
+            program(&format!("    new-instance v0, {class}\n    {arg}\n    invoke-direct {{v0, v1}}, {class}-><init>(Ljava/io/File;)V\n"))
+        } else {
+            source
+        };
+        expect_trap(&source, SandboxPolicy::deny_host(), SandboxTrapKind::File);
+        assert!(!target.exists(), "sandbox escape created {path}");
+    }
+
+    // Allowed root: writes, and counts as a file open.
+    let write = program(&format!(r#"
+    new-instance v0, Ljava/io/PrintStream;
+    const-string v1, "{path}"
+    invoke-direct {{v0, v1}}, Ljava/io/PrintStream;-><init>(Ljava/lang/String;)V
+    const-string v1, "inside"
+    invoke-virtual {{v0, v1}}, Ljava/io/PrintStream;->println(Ljava/lang/String;)V
+    invoke-virtual {{v0}}, Ljava/io/PrintStream;->close()V
+"#));
+    let mut policy = SandboxPolicy::deny_host();
+    policy.allow_roots.push(root.clone());
+    match run(&write, Some(policy)) {
+        Outcome::Done(_) => {}
+        Outcome::GuestError(err) => panic!("allowed root write failed: {err}"),
+        Outcome::Trap(kind, _, _) => panic!("allowed root write trapped: {kind:?}"),
+    }
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "inside\n");
+
+    // Stream form only wraps a gated stream: pure under sandbox.
+    let stream_form = program(r#"
+    new-instance v1, Ljava/io/ByteArrayOutputStream;
+    invoke-direct {v1}, Ljava/io/ByteArrayOutputStream;-><init>()V
+    new-instance v0, Ljava/io/PrintStream;
+    invoke-direct {v0, v1}, Ljava/io/PrintStream;-><init>(Ljava/io/OutputStream;)V
+    const-string v1, "wrapped"
+    invoke-virtual {v0, v1}, Ljava/io/PrintStream;->println(Ljava/lang/String;)V
+"#);
+    expect_done(&stream_form, Some(SandboxPolicy::deny_host()));
+
+    // Unrestricted behavior unchanged.
+    let _ = std::fs::remove_file(&target);
+    expect_done(&write, None);
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "inside\n");
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn host_constructors_and_unclassified_natives_are_denied() {
+    // Same-shape host constructors beyond the gate FAIL pair.
+    let scanner = program(r#"
+    new-instance v0, Ljava/util/Scanner;
+    new-instance v1, Ljava/io/File;
+    const-string v2, "/etc/passwd"
+    invoke-direct {v1, v2}, Ljava/io/File;-><init>(Ljava/lang/String;)V
+    invoke-direct {v0, v1}, Ljava/util/Scanner;-><init>(Ljava/io/File;)V
+"#);
+    expect_trap(&scanner, SandboxPolicy::deny_host(), SandboxTrapKind::File);
+
+    let formatter = program(r#"
+    new-instance v0, Ljava/util/Formatter;
+    const-string v1, "/tmp/sandbox-escape-formatter.txt"
+    invoke-direct {v0, v1}, Ljava/util/Formatter;-><init>(Ljava/lang/String;)V
+"#);
+    expect_trap(&formatter, SandboxPolicy::deny_host(), SandboxTrapKind::File);
+    assert!(!std::path::Path::new("/tmp/sandbox-escape-formatter.txt").exists());
+
+    let file_handler = program(r#"
+    new-instance v0, Ljava/util/logging/FileHandler;
+    const-string v1, "/tmp/sandbox-escape-handler.log"
+    invoke-direct {v0, v1}, Ljava/util/logging/FileHandler;-><init>(Ljava/lang/String;)V
+"#);
+    expect_trap(&file_handler, SandboxPolicy::deny_host(), SandboxTrapKind::File);
+    assert!(!std::path::Path::new("/tmp/sandbox-escape-handler.log").exists());
+
+    // ZipInputStream spools the guest stream to a host temp file.
+    let zip_input = program(r#"
+    new-instance v1, Ljava/io/ByteArrayInputStream;
+    const/4 v2, 0
+    new-array v2, v2, [B
+    invoke-direct {v1, v2}, Ljava/io/ByteArrayInputStream;-><init>([B)V
+    new-instance v0, Ljava/util/zip/ZipInputStream;
+    invoke-direct {v0, v1}, Ljava/util/zip/ZipInputStream;-><init>(Ljava/io/InputStream;)V
+"#);
+    expect_trap(&zip_input, SandboxPolicy::deny_host(), SandboxTrapKind::File);
+
+    // Console and standard input are host access, not pure streams.
+    let console = program("    invoke-static {}, Ljava/lang/System;->console()Ljava/io/Console;\n    move-result-object v0\n");
+    expect_trap(&console, SandboxPolicy::deny_host(), SandboxTrapKind::Host);
+
+    let stdin = program(r#"
+    sget-object v0, Ljava/lang/System;->in:Ljava/io/InputStream;
+    invoke-virtual {v0}, Ljava/io/InputStream;->read()I
+    move-result v1
+"#);
+    expect_trap(&stdin, SandboxPolicy::deny_host(), SandboxTrapKind::Host);
+
+    // Host properties are environment reads; writes always trap.
+    let property = program(r#"
+    const-string v0, "user.home"
+    invoke-static {v0}, Ljava/lang/System;->getProperty(Ljava/lang/String;)Ljava/lang/String;
+    move-result-object v0
+"#);
+    expect_trap(&property, SandboxPolicy::deny_host(), SandboxTrapKind::Env);
+    let mut policy = SandboxPolicy::deny_host();
+    policy.allow_env.push("user.home".to_string());
+    expect_done(&property, Some(policy.clone()));
+    let set_property = program(r#"
+    const-string v0, "user.home"
+    const-string v1, "/tmp"
+    invoke-static {v0, v1}, Ljava/lang/System;->setProperty(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;
+    move-result-object v0
+"#);
+    expect_trap(&set_property, policy, SandboxTrapKind::Env);
+
+    // A file: URL is file access even when its host is allowed.
+    let file_url = program(r#"
+    new-instance v0, Ljava/net/URL;
+    const-string v1, "file://localhost/etc/passwd"
+    invoke-direct {v0, v1}, Ljava/net/URL;-><init>(Ljava/lang/String;)V
+    invoke-virtual {v0}, Ljava/net/URL;->openStream()Ljava/io/InputStream;
+    move-result-object v0
+"#);
+    let mut policy = SandboxPolicy::deny_host();
+    policy.allow_hosts.push("localhost".to_string());
+    expect_trap(&file_url, policy, SandboxTrapKind::File);
+
+    // XML parse over a File is file access.
+    let xml_parse = program(r#"
+    invoke-static {}, Ljavax/xml/parsers/DocumentBuilderFactory;->newInstance()Ljavax/xml/parsers/DocumentBuilderFactory;
+    move-result-object v0
+    invoke-virtual {v0}, Ljavax/xml/parsers/DocumentBuilderFactory;->newDocumentBuilder()Ljavax/xml/parsers/DocumentBuilder;
+    move-result-object v0
+    new-instance v1, Ljava/io/File;
+    const-string v2, "/etc/passwd"
+    invoke-direct {v1, v2}, Ljava/io/File;-><init>(Ljava/lang/String;)V
+    invoke-virtual {v0, v1}, Ljavax/xml/parsers/DocumentBuilder;->parse(Ljava/io/File;)Lorg/w3c/dom/Document;
+    move-result-object v0
+"#);
+    expect_trap(&xml_parse, SandboxPolicy::deny_host(), SandboxTrapKind::File);
+
+    // Unclassified native family: denied by default, named, and
+    // runnable only through the exact allowlist (where it then
+    // fails visibly as unimplemented, never silently).
+    let image_io = program(r#"
+    new-instance v1, Ljava/io/File;
+    const-string v2, "/etc/passwd"
+    invoke-direct {v1, v2}, Ljava/io/File;-><init>(Ljava/lang/String;)V
+    invoke-static {v1}, Ljavax/imageio/ImageIO;->read(Ljava/io/File;)Ljava/awt/image/BufferedImage;
+    move-result-object v0
+"#);
+    expect_trap(&image_io, SandboxPolicy::deny_host(), SandboxTrapKind::Unclassified);
+    let mut policy = SandboxPolicy::deny_host();
+    policy.allow_native.push("javax/imageio/ImageIO.read".to_string());
+    match run(&image_io, Some(policy)) {
+        Outcome::GuestError(_) => {}
+        Outcome::Done(stdout) => panic!("allowlisted unclassified ran clean: {stdout:?}"),
+        Outcome::Trap(kind, _, _) => panic!("allowlisted unclassified trapped: {kind:?}"),
+    }
+}
+
+#[test]
+fn pure_families_run_under_sandbox() {
+    let source = program(r#"
+    new-instance v0, Ljava/util/ArrayList;
+    invoke-direct {v0}, Ljava/util/ArrayList;-><init>()V
+    const-string v1, "a"
+    invoke-virtual {v0, v1}, Ljava/util/ArrayList;->add(Ljava/lang/Object;)Z
+    move-result v1
+    invoke-virtual {v0}, Ljava/util/ArrayList;->size()I
+    move-result v1
+    const/4 v2, 3
+    const/4 v3, 7
+    invoke-static {v2, v3}, Ljava/lang/Math;->max(II)I
+    move-result v2
+    add-int v1, v1, v2
+    sget-object v0, Ljava/lang/System;->out:Ljava/io/PrintStream;
+    invoke-virtual {v0, v1}, Ljava/io/PrintStream;->println(I)V
+"#);
+    assert_eq!(expect_done(&source, Some(SandboxPolicy::deny_host())), "8\n");
+    assert_eq!(expect_done(&source, None), "8\n");
+}
+
+#[test]
+fn classpath_resource_read_is_file_gated() {
+    let source = program(r#"
+    invoke-static {}, Ljava/lang/ClassLoader;->getSystemClassLoader()Ljava/lang/ClassLoader;
+    move-result-object v0
+    const-string v1, "secret.txt"
+    invoke-virtual {v0, v1}, Ljava/lang/ClassLoader;->getResourceAsStream(Ljava/lang/String;)Ljava/io/InputStream;
+    move-result-object v0
+"#);
+    expect_trap(&source, SandboxPolicy::deny_host(), SandboxTrapKind::File);
+}
