@@ -120,6 +120,23 @@ original single-dash options):
                           allow one native identity, or a whole
                           class with class.* (repeatable)
   --sandbox-stats         print sandbox counters on exit
+  --sandbox-isolate       run the guest in a disposable worker
+                          process under a broker: OS limits,
+                          scrubbed environment, empty working
+                          directory, closed stdin, broker output
+                          cap and deadline kill, layer 1 policy
+                          still enforced inside the worker.
+                          Implies --sandbox. Unix only; fails by
+                          name elsewhere.
+  --sandbox-limit-memory=<size>
+                          worker address-space limit (default 2g)
+  --sandbox-limit-cpu-seconds=<n>
+                          worker CPU limit (default 120)
+  --sandbox-limit-file-size=<size>
+                          worker per-file size limit (default 64m)
+  --sandbox-limit-open-files=<n>
+                          worker open-file limit (default 256)
+                          Each limit flag implies --sandbox-isolate.
   --threads <n>           worker threads for parsing class
   --threads=<n>           definitions in large dex files (512 or
                           more classes; smaller dex parses
@@ -160,6 +177,38 @@ fn cli_error(message: &str) -> ! {
     eprintln!("{}", message);
     eprintln!("{}", USAGE);
     process::exit(1);
+}
+
+// Layer 2 worker state: the broker IPC stream, set once after the
+// handshake. finish() reports the result frame before returning
+// the exit code, so every worker exit path is broker-visible.
+#[cfg(unix)]
+static WORKER_IPC: std::sync::Mutex<Option<std::os::unix::net::UnixStream>> = std::sync::Mutex::new(None);
+
+fn finish(code: i32, trap: Option<dalvikvm::vm::SandboxTrapKind>, stats: Option<dalvikvm::vm::SandboxStats>) -> i32 {
+    #[cfg(unix)]
+    if let Some(stream) = WORKER_IPC.lock().unwrap().as_mut() {
+        dalvikvm::sandbox_process::send_result(stream, &dalvikvm::sandbox_process::WorkerResult { exit_code: code, trap, stats });
+    }
+    #[cfg(not(unix))]
+    let _ = (trap, stats);
+    code
+}
+
+fn absolutize_entries(value: &str) -> String {
+    let separator = if cfg!(windows) { ";" } else { ":" };
+    split_paths(value)
+        .iter()
+        .map(|entry| {
+            let path = Path::new(entry);
+            if path.is_absolute() {
+                entry.to_string()
+            } else {
+                std::env::current_dir().unwrap_or_default().join(path).display().to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(separator)
 }
 
 const MAX_THREADS: usize = 64;
@@ -543,7 +592,7 @@ fn main() {
     // everything else.
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        if info.payload().downcast_ref::<dalvikvm::vm::ExecutionBudgetExceeded>().is_none() {
+        if info.payload().downcast_ref::<dalvikvm::vm::ExecutionBudgetExceeded>().is_none() && info.payload().downcast_ref::<dalvikvm::vm::SandboxTrap>().is_none() {
             default_hook(info);
         }
     }));
@@ -593,10 +642,19 @@ fn run() -> i32 {
     let mut max_stack_depth: Option<usize> = None;
     let mut sandbox: Option<dalvikvm::vm::SandboxPolicy> = None;
     let mut sandbox_stats = false;
+    let mut sandbox_isolate = false;
+    let mut sandbox_worker = false;
+    let mut sandbox_limits = dalvikvm::sandbox_process::SandboxLimits::default();
+    // Worker argv as parsed: isolation flags consumed by the
+    // broker, paths absolutized, everything else verbatim.
+    let mut worker_args: Vec<std::ffi::OsString> = Vec::new();
+    let mut worker_class_index: Option<usize> = None;
 
     let mut i = 1;
     while i < args.len() {
         let arg = &args[i];
+        let arg_index = i;
+        let mut worker_recorded = false;
 
         if arg == "--" {
             i += 1;
@@ -604,6 +662,11 @@ fn run() -> i32 {
                 cli_error("Class name required");
             } else if i < args.len() {
                 main_class = Some(args[i].clone());
+                worker_class_index = Some(worker_args.len());
+                worker_args.push("--".into());
+                for rem in &args[i..] {
+                    worker_args.push(rem.clone().into());
+                }
                 for rem in &args[i + 1..] {
                     program_args.push(rem.clone());
                 }
@@ -625,16 +688,27 @@ fn run() -> i32 {
                 Ok(n) if n > 0 => execution_budget = Some(n),
                 _ => cli_error(&format!("{}: not a valid step limit", arg)),
             }
+        } else if arg == "--sandbox-worker" {
+            sandbox_worker = true;
+            worker_recorded = true;
+        } else if arg == "--sandbox-isolate" {
+            sandbox_isolate = true;
+            sandbox.get_or_insert_with(Default::default);
+            worker_recorded = true;
         } else if arg == "--sandbox" {
             sandbox.get_or_insert_with(Default::default);
         } else if arg == "--sandbox-stats" {
             sandbox_stats = true;
             sandbox.get_or_insert_with(Default::default);
+            // The broker prints stats from the result frame.
+            worker_recorded = true;
         } else if let Some(value) = arg.strip_prefix("--sandbox-allow-root=") {
             if value.is_empty() {
                 cli_error(&format!("{}: empty root", arg));
             }
             sandbox.get_or_insert_with(Default::default).allow_roots.push(std::path::PathBuf::from(value));
+            worker_args.push(format!("--sandbox-allow-root={}", absolutize_entries(value)).into());
+            worker_recorded = true;
         } else if let Some(value) = arg.strip_prefix("--sandbox-allow-host=") {
             if value.is_empty() {
                 cli_error(&format!("{}: empty host", arg));
@@ -662,6 +736,16 @@ fn run() -> i32 {
                 }
             };
             match name {
+                "--sandbox-limit-memory" => match parse_size(value) {
+                    Some(bytes) if bytes > 0 => { sandbox_limits.memory_bytes = bytes as u64; sandbox_isolate = true; worker_recorded = true; }
+                    _ => cli_error(&format!("{}: not a valid memory value", arg)),
+                },
+                "--sandbox-limit-cpu-seconds" => { sandbox_limits.cpu_seconds = number(value); sandbox_isolate = true; worker_recorded = true; }
+                "--sandbox-limit-file-size" => match parse_size(value) {
+                    Some(bytes) if bytes > 0 => { sandbox_limits.file_size_bytes = bytes as u64; sandbox_isolate = true; worker_recorded = true; }
+                    _ => cli_error(&format!("{}: not a valid memory value", arg)),
+                },
+                "--sandbox-limit-open-files" => { sandbox_limits.open_files = number(value); sandbox_isolate = true; worker_recorded = true; }
                 "--sandbox-fuel" => policy.fuel = Some(number(value)),
                 "--sandbox-deadline-ms" => policy.deadline = Some(std::time::Duration::from_millis(number(value))),
                 "--sandbox-heap" => match parse_size(value) {
@@ -700,12 +784,17 @@ fn run() -> i32 {
             }
 
             classpath = args[i].clone();
+            worker_args.push("-cp".into());
+            worker_args.push(absolutize_entries(&classpath).into());
+            worker_recorded = true;
         } else if let Some(bcp) = arg.strip_prefix("-Xbootclasspath:") {
             if bcp.is_empty() {
                 cli_error("-Xbootclasspath: must be followed by a path");
             }
 
             bootclasspath = bcp.to_string();
+            worker_args.push(format!("-Xbootclasspath:{}", absolutize_entries(bcp)).into());
+            worker_recorded = true;
         } else if let Some(prop) = arg.strip_prefix("-D") {
             if let Some((k, v)) = prop.split_once('=') {
                 if k.is_empty() {
@@ -764,6 +853,10 @@ fn run() -> i32 {
             cli_error("Class name required");
         } else if !arg.starts_with('-') {
             main_class = Some(arg.clone());
+            worker_class_index = Some(worker_args.len());
+            for rem in &args[i..] {
+                worker_args.push(rem.clone().into());
+            }
             for rem in &args[i + 1..] {
                 program_args.push(rem.clone());
             }
@@ -771,6 +864,12 @@ fn run() -> i32 {
             break;
         } else {
             cli_error(&format!("Unknown argument: {}", arg));
+        }
+
+        if !worker_recorded {
+            for rem in &args[arg_index..=i] {
+                worker_args.push(rem.clone().into());
+            }
         }
 
         i += 1;
@@ -804,6 +903,54 @@ fn run() -> i32 {
 
     if classpath.is_empty() {
         classpath = "classes.dex".to_string();
+        if sandbox_isolate && !sandbox_worker {
+            let index = worker_class_index.unwrap_or(worker_args.len());
+            worker_args.insert(index, absolutize_entries(&classpath).into());
+            worker_args.insert(index, "-cp".into());
+        }
+    }
+
+    if sandbox_isolate && sandbox_worker {
+        eprintln!("dalvikvm: sandbox isolation failed: --sandbox-isolate inside a worker is not allowed");
+        return 1;
+    }
+
+    if sandbox_isolate {
+        let policy = sandbox.clone().unwrap_or_default();
+        // Layer 1 always runs inside the worker, even when the
+        // operator named only --sandbox-isolate.
+        worker_args.insert(0, "--sandbox".into());
+        #[cfg(unix)]
+        return dalvikvm::sandbox_process::run_broker(dalvikvm::sandbox_process::BrokerRequest {
+            worker_args,
+            limits: sandbox_limits,
+            deadline: policy.deadline,
+            output_cap: policy.output_bytes.unwrap_or(dalvikvm::sandbox_process::DEFAULT_OUTPUT_CAP),
+            allow_env: policy.allow_env.clone(),
+            show_stats: sandbox_stats,
+        });
+        #[cfg(not(unix))]
+        return dalvikvm::sandbox_process::run_broker_unavailable();
+    }
+
+    if sandbox_worker {
+        if sandbox.is_none() {
+            eprintln!("dalvikvm: sandbox isolation failed: worker requires a sandbox policy");
+            return 1;
+        }
+        #[cfg(unix)]
+        match dalvikvm::sandbox_process::worker_handshake() {
+            Ok(stream) => *WORKER_IPC.lock().unwrap() = Some(stream),
+            Err(message) => {
+                eprintln!("dalvikvm: sandbox isolation failed: {}", message);
+                return 1;
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            eprintln!("dalvikvm: sandbox isolation failed: process isolation is not supported on this platform");
+            return 1;
+        }
     }
 
     let mut entries = split_paths(&bootclasspath);
@@ -841,11 +988,11 @@ fn run() -> i32 {
                 Ok(dex_list) => dex_list.into_iter().for_each(|dex| vm.add_dex(dex)),
                 Err(err) if boot => {
                     eprintln!("dalvikvm: Bootclasspath error: {}", err);
-                    process::exit(1);
+                    return finish(1, None, None);
                 }
                 Err(err) => {
                     eprintln!("dalvikvm: Failed to read classpath entry '{}': {}", entry, err);
-                    process::exit(1);
+                    return finish(1, None, None);
                 }
             }
         }
@@ -890,12 +1037,25 @@ fn run() -> i32 {
         Some(res) => res,
         None => {
             eprintln!("dalvikvm: Class '{}' does not contain public static void main(String[] args)", class_name);
-            process::exit(1);
+            return finish(1, None, None);
         }
     };
 
     if let Some(policy) = sandbox {
         vm.set_sandbox(Some(policy));
+    }
+
+    if sandbox_worker {
+        #[cfg(unix)]
+        {
+            if let Err(message) = dalvikvm::sandbox_process::install_seccomp() {
+                eprintln!("dalvikvm: sandbox isolation failed: {}", message);
+                return finish(1, None, vm.sandbox_stats());
+            }
+            if let Some(stream) = WORKER_IPC.lock().unwrap().as_mut() {
+                dalvikvm::sandbox_process::send_running(stream);
+            }
+        }
     }
 
     let run_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<_, dalvikvm::vm::VmError> {
@@ -911,13 +1071,13 @@ fn run() -> i32 {
                     eprintln!("dalvikvm: sandbox stats native_calls={} denied={} traps={} output_bytes={} file_opens={} socket_opens={} threads_started={} fuel_steps={}", stats.native_calls, stats.denied, stats.traps, stats.output_bytes, stats.file_opens, stats.socket_opens, stats.threads_started, stats.fuel_steps);
                 }
                 vm.print_profile();
-                process::exit(1);
+                return finish(1, Some(trap.kind), vm.sandbox_stats());
             }
             Err(payload) => match payload.downcast::<dalvikvm::vm::ExecutionBudgetExceeded>() {
             Ok(exceeded) => {
                 eprintln!("dalvikvm: {}", exceeded);
                 vm.print_profile();
-                process::exit(1);
+                return finish(1, Some(dalvikvm::vm::SandboxTrapKind::Fuel), vm.sandbox_stats());
             }
                 Err(payload) => std::panic::resume_unwind(payload),
             },
@@ -933,12 +1093,13 @@ fn run() -> i32 {
 
         dalvikvm::threading::join_non_daemon();
         if dalvikvm::threading::has_live_threads() {
+            finish(1, None, vm.sandbox_stats());
             process::exit(1);
         }
 
         vm.print_unimplemented_natives_summary();
         vm.print_profile();
-        process::exit(1);
+        return finish(1, None, vm.sandbox_stats());
     }
 
     dalvikvm::threading::join_non_daemon();
@@ -946,6 +1107,7 @@ fn run() -> i32 {
         // Only daemon threads remain. They hold a raw pointer to vm,
         // so returning here would drop vm under them. Exit the process
         // instead, as Java daemon semantics require, without dropping.
+        finish(0, None, vm.sandbox_stats());
         process::exit(0);
     }
 
@@ -955,5 +1117,5 @@ fn run() -> i32 {
     vm.print_unimplemented_natives_summary();
     vm.print_profile();
 
-    0
+    finish(0, None, vm.sandbox_stats())
 }

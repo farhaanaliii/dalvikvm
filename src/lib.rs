@@ -48,7 +48,10 @@
 //! and fuel, deadline, heap, stack, output, and host quotas bound
 //! resource use. Traps panic with `vm::SandboxTrap`, which guest
 //! try/catch cannot catch. This is in-process policy, not OS
-//! isolation.
+//! isolation. Layer 2 (`sandbox_process`, CLI `--sandbox-isolate`)
+//! runs the guest in a disposable worker process under a broker
+//! with OS limits, a scrubbed environment, an empty working
+//! directory, and layer 1 still enforced inside the worker.
 
 #![warn(clippy::undocumented_unsafe_blocks)]
 
@@ -56,6 +59,7 @@ pub mod dex;
 #[doc(hidden)]
 pub mod opcode;
 
+pub mod sandbox_process;
 pub mod vm;
 pub mod interp;
 #[doc(hidden)]
