@@ -1271,6 +1271,32 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(bytes_written as u64)))
         }
 
+        ("java/util/zip/Inflater", "getRemaining") => {
+            let in_off = field_u32(ctx.vm, ctx.this(), "in_off");
+            let in_len = field_u32(ctx.vm, ctx.this(), "in_len");
+            Some(Ok(Some(in_len.saturating_sub(in_off) as u64)))
+        }
+
+        ("java/util/zip/Inflater", "needsDictionary") => Some(Ok(Some(0))),
+
+        ("java/util/zip/Inflater", "setDictionary") => {
+            let (arr_id, off, len) = match zip_array_range(ctx) {
+                Ok(range) => range,
+                Err(e) => return Some(Err(e)),
+            };
+            let bytes = zip_input_bytes(ctx, arr_id, off, off + len);
+            let native_id = field_u32(ctx.vm, ctx.this(), "native");
+            if let Some(DalvikObject::Native(NativeResource::Inflater(arc))) = ctx.vm.heap.get(native_id)
+                && let Err(e) = arc.lock().unwrap().set_dictionary(&bytes) {
+                return Some(Err(format!("java.lang.IllegalArgumentException: {e}")));
+            }
+            Some(Ok(None))
+        }
+
+        ("java/util/zip/Inflater", "getAdler") | ("java/util/zip/Deflater", "getAdler") => {
+            Some(Ok(Some(1)))
+        }
+
         _ => None,
     }
 }

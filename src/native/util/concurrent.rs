@@ -2206,6 +2206,100 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             }
         }
 
+// CopyOnWriteArraySet: same snapshot state as the list,
+        // set semantics: add dedupes by guest equals.
+        ("java/util/concurrent/CopyOnWriteArraySet", "<init>") => {
+            let this_id = ctx.this();
+            let mut elems: Vec<u32> = Vec::new();
+            if ctx.args.len() > 1 {
+                let source_id = ctx.arg(1);
+                if source_id == 0 {
+                    return Some(Err("java.lang.NullPointerException".to_string()));
+                }
+                for elem in super::get_collection_items(ctx.vm, source_id) {
+                    if !elems.iter().any(|&id| super::super::common::objects_equal(ctx.vm, id, elem)) {
+                        elems.push(elem);
+                    }
+                }
+            }
+            queue_store(ctx, this_id, &elems);
+            Some(Ok(None))
+        }
+
+        ("java/util/concurrent/CopyOnWriteArraySet", crate::vm::METHOD_ADD)
+        | ("java/util/concurrent/CopyOnWriteArraySet", "addAll") => {
+            let this_id = ctx.this();
+            let mut elems = queue_elems(ctx, this_id);
+            let incoming = if ctx.method == "addAll" {
+                if ctx.arg(1) == 0 {
+                    return Some(Err("java.lang.NullPointerException".to_string()));
+                }
+                super::get_collection_items(ctx.vm, ctx.arg(1))
+            } else {
+                vec![ctx.arg(1)]
+            };
+            let mut added = false;
+            for elem in incoming {
+                if !elems.iter().any(|&id| super::super::common::objects_equal(ctx.vm, id, elem)) {
+                    elems.push(elem);
+                    added = true;
+                }
+            }
+            queue_store(ctx, this_id, &elems);
+            Some(ctx.ok_bool(added))
+        }
+
+        ("java/util/concurrent/CopyOnWriteArraySet", crate::vm::METHOD_REMOVE)
+        | ("java/util/concurrent/CopyOnWriteArraySet", "removeAll")
+        | ("java/util/concurrent/CopyOnWriteArraySet", "retainAll")
+        | ("java/util/concurrent/CopyOnWriteArraySet", "contains")
+        | ("java/util/concurrent/CopyOnWriteArraySet", "containsAll")
+        | ("java/util/concurrent/CopyOnWriteArraySet", crate::vm::METHOD_SIZE)
+        | ("java/util/concurrent/CopyOnWriteArraySet", crate::vm::METHOD_IS_EMPTY)
+        | ("java/util/concurrent/CopyOnWriteArraySet", crate::vm::METHOD_CLEAR)
+        | ("java/util/concurrent/CopyOnWriteArraySet", crate::vm::METHOD_ITERATOR) => {
+            let this_id = ctx.this();
+            let mut elems = queue_elems(ctx, this_id);
+            match ctx.method {
+                crate::vm::METHOD_SIZE => Some(Ok(Some(elems.len() as u64))),
+                crate::vm::METHOD_IS_EMPTY => Some(ctx.ok_bool(elems.is_empty())),
+                crate::vm::METHOD_CLEAR => {
+                    queue_store(ctx, this_id, &[]);
+                    Some(Ok(None))
+                }
+                crate::vm::METHOD_ITERATOR => Some(Ok(Some(super::snapshot_iterator(ctx.vm, this_id, 0)))),
+                "contains" => {
+                    let elem = ctx.arg(1);
+                    Some(ctx.ok_bool(elems.iter().any(|&id| super::super::common::objects_equal(ctx.vm, id, elem))))
+                }
+                "containsAll" => {
+                    if ctx.arg(1) == 0 {
+                        return Some(Err("java.lang.NullPointerException".to_string()));
+                    }
+                    let incoming = super::get_collection_items(ctx.vm, ctx.arg(1));
+                    Some(ctx.ok_bool(incoming.iter().all(|&elem| elems.iter().any(|&id| super::super::common::objects_equal(ctx.vm, id, elem)))))
+                }
+                _ => {
+                    if ctx.method != crate::vm::METHOD_REMOVE && ctx.arg(1) == 0 {
+                        return Some(Err("java.lang.NullPointerException".to_string()));
+                    }
+                    let targets = if ctx.method == crate::vm::METHOD_REMOVE {
+                        vec![ctx.arg(1)]
+                    } else {
+                        super::get_collection_items(ctx.vm, ctx.arg(1))
+                    };
+                    let before = elems.len();
+                    elems.retain(|&id| {
+                        let hit = targets.iter().any(|&t| super::super::common::objects_equal(ctx.vm, id, t));
+                        if ctx.method == "retainAll" { hit } else { !hit }
+                    });
+                    let changed = elems.len() != before;
+                    queue_store(ctx, this_id, &elems);
+                    Some(ctx.ok_bool(changed))
+                }
+            }
+        }
+
         ("java/util/concurrent/atomic/AtomicInteger", "<init>")
         | ("java/util/concurrent/atomic/AtomicInteger", crate::vm::METHOD_GET)
         | ("java/util/concurrent/atomic/AtomicInteger", "intValue")

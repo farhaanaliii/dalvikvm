@@ -298,6 +298,87 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         | ("java/util/logging/Logger", "finest")
         | ("java/util/logging/Logger", "config") => Some(Ok(None)),
 
+        ("java/util/logging/Logger", "setUseParentHandlers") => {
+            set_field(ctx.vm, ctx.this(), "useParentHandlers", ctx.arg(1));
+            Some(Ok(None))
+        }
+        ("java/util/logging/Logger", "getUseParentHandlers") => {
+            Some(Ok(Some(field_u32(ctx.vm, ctx.this(), "useParentHandlers") as u64)))
+        }
+        ("java/util/logging/Logger", "addHandler") => {
+            if ctx.arg(1) == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let count = field_u32(ctx.vm, ctx.this(), "handlerCount");
+            set_field(ctx.vm, ctx.this(), &format!("handler{count}"), ctx.arg(1));
+            set_field(ctx.vm, ctx.this(), "handlerCount", count + 1);
+            Some(Ok(None))
+        }
+        ("java/util/logging/Logger", "removeHandler") => {
+            let count = field_u32(ctx.vm, ctx.this(), "handlerCount");
+            let mut kept = 0u32;
+            for i in 0..count {
+                let handler = field_u32(ctx.vm, ctx.this(), &format!("handler{i}"));
+                if handler != ctx.arg(1) {
+                    set_field(ctx.vm, ctx.this(), &format!("handler{kept}"), handler);
+                    kept += 1;
+                }
+            }
+            set_field(ctx.vm, ctx.this(), "handlerCount", kept);
+            Some(Ok(None))
+        }
+        ("java/util/logging/Logger", "getHandlers") => {
+            let count = field_u32(ctx.vm, ctx.this(), "handlerCount");
+            let ids: Vec<u32> = (0..count).map(|i| field_u32(ctx.vm, ctx.this(), &format!("handler{i}"))).collect();
+            let id = ctx.vm.heap.alloc(DalvikObject::Array {
+                element_type: crate::vm::intern_class_name("Ljava/util/logging/Handler;"),
+                data: ArrayData::Object(ids),
+            });
+            Some(Ok(Some(id as u64)))
+        }
+        ("java/util/logging/Logger", "setLevel") => {
+            set_field(ctx.vm, ctx.this(), "level", ctx.arg(1));
+            Some(Ok(None))
+        }
+        ("java/util/logging/Logger", "getLevel") => {
+            Some(Ok(Some(field_u32(ctx.vm, ctx.this(), "level") as u64)))
+        }
+        ("java/util/logging/Logger", "getName") => {
+            Some(Ok(Some(field_u32(ctx.vm, ctx.this(), crate::vm::FIELD_NAME) as u64)))
+        }
+        ("java/util/logging/Logger", "setFilter") => {
+            set_field(ctx.vm, ctx.this(), "filter", ctx.arg(1));
+            Some(Ok(None))
+        }
+        ("java/util/logging/Logger", "getFilter") => {
+            Some(Ok(Some(field_u32(ctx.vm, ctx.this(), "filter") as u64)))
+        }
+        ("java/util/logging/Logger", "getParent") => Some(Ok(Some(0))),
+        ("java/util/logging/Logger", "setParent") => Some(Ok(None)),
+        ("java/util/logging/Handler", "<init>") => Some(Ok(None)),
+        ("java/util/logging/Handler", "setLevel") => {
+            set_field(ctx.vm, ctx.this(), "level", ctx.arg(1));
+            Some(Ok(None))
+        }
+        ("java/util/logging/Handler", "getLevel") => {
+            Some(Ok(Some(field_u32(ctx.vm, ctx.this(), "level") as u64)))
+        }
+        ("java/util/logging/Handler", "setFormatter") => {
+            set_field(ctx.vm, ctx.this(), "formatter", ctx.arg(1));
+            Some(Ok(None))
+        }
+        ("java/util/logging/Handler", "getFormatter") => {
+            Some(Ok(Some(field_u32(ctx.vm, ctx.this(), "formatter") as u64)))
+        }
+        ("java/util/logging/Handler", "setFilter") => {
+            set_field(ctx.vm, ctx.this(), "filter", ctx.arg(1));
+            Some(Ok(None))
+        }
+        ("java/util/logging/Handler", "getFilter") => {
+            Some(Ok(Some(field_u32(ctx.vm, ctx.this(), "filter") as u64)))
+        }
+        ("java/util/logging/Handler", "isLoggable") => Some(Ok(Some(1))),
+        ("java/util/logging/Handler", "flush") | ("java/util/logging/Handler", "close") => Some(Ok(None)),
         ("java/util/Base64$Encoder", "encodeToString") => {
             let arr_id = ctx.arg(1);
             if arr_id == 0 {

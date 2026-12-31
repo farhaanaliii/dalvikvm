@@ -110,6 +110,14 @@ pub(super) fn matcher_group_field(
     Ok(value)
 }
 
+
+pub(super) fn matcher_region(vm: &Vm, this_id: u32, text_len: usize) -> (usize, usize) {
+    let start = field_u32(vm, this_id, "region_start") as usize;
+    let end = field_u32(vm, this_id, "region_end");
+    let end = if end == u32::MAX { text_len } else { (end as usize).min(text_len) };
+    (start.min(end), end)
+}
+
 #[cold]
 #[inline(never)]
 pub(super) fn regex_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
@@ -153,6 +161,8 @@ pub(super) fn regex_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Result<O
             m_fields.insert("group_count".to_string(), 0);
             m_fields.insert("append_pos".to_string(), 0);
             m_fields.insert("hit_end".to_string(), 0);
+            m_fields.insert("region_start".to_string(), 0);
+            m_fields.insert("region_end".to_string(), u32::MAX);
 
             let mid = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/util/regex/Matcher;"),
@@ -276,13 +286,15 @@ pub(super) fn regex_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Result<O
                 Err(e) => return Some(Err(e)),
             };
 
-            if cursor > text.len() {
+            let (region_start, region_end) = matcher_region(ctx.vm, this_id, text.len());
+            let cursor = cursor.max(region_start);
+            if cursor > region_end {
                 set_field(ctx.vm, this_id, "matched", 0);
 
                 return Some(ctx.ok_bool(false));
             }
 
-            let search_slice = &text[cursor..];
+            let search_slice = &text[cursor..region_end];
             if let Some(caps) = re.captures(search_slice) {
                 let full = caps.get(0).unwrap();
                 let match_start = cursor + full.start();
@@ -293,7 +305,7 @@ pub(super) fn regex_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Result<O
                     match_end
                 };
 
-                let hit_end = if match_end == text.len() { 1 } else { 0 };
+                let hit_end = if match_end == region_end { 1 } else { 0 };
                 store_match(ctx.vm, this_id, &caps, cursor, Some(next_cursor as u32), Some(hit_end));
 
                 Some(ctx.ok_bool(true))
@@ -319,10 +331,11 @@ pub(super) fn regex_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Result<O
                 Err(e) => return Some(Err(e)),
             };
 
-            if let Some(caps) = re.captures(&text) {
+            let (region_start, region_end) = matcher_region(ctx.vm, this_id, text.len());
+            if let Some(caps) = re.captures(&text[region_start..region_end]) {
                 let full = caps.get(0).unwrap();
-                if full.start() == 0 && full.end() == text.len() {
-                    store_match(ctx.vm, this_id, &caps, 0, None, None);
+                if full.start() == 0 && full.end() == region_end - region_start {
+                    store_match(ctx.vm, this_id, &caps, region_start, None, None);
 
                     return Some(ctx.ok_bool(true));
                 }
@@ -344,10 +357,11 @@ pub(super) fn regex_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Result<O
                 Err(e) => return Some(Err(e)),
             };
 
-            if let Some(caps) = re.captures(&text) {
+            let (region_start, region_end) = matcher_region(ctx.vm, this_id, text.len());
+            if let Some(caps) = re.captures(&text[region_start..region_end]) {
                 let full = caps.get(0).unwrap();
                 if full.start() == 0 {
-                    store_match(ctx.vm, this_id, &caps, 0, None, None);
+                    store_match(ctx.vm, this_id, &caps, region_start, None, None);
 
                     return Some(ctx.ok_bool(true));
                 }
@@ -525,9 +539,76 @@ pub(super) fn regex_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Result<O
                 fields.insert("matched".to_string(), 0);
                 fields.insert("append_pos".to_string(), 0);
                 fields.insert("hit_end".to_string(), 0);
+                fields.insert("region_start".to_string(), 0);
+                fields.insert("region_end".to_string(), u32::MAX);
             }
 
             Some(ctx.ok_val(this_id as u64))
+        }
+
+        ("java/util/regex/Matcher", "region") => {
+            let this_id = ctx.this();
+            let start = ctx.arg_i32(1);
+            let end = ctx.arg_i32(2);
+            let (_, text) = match get_matcher_regex_and_text(ctx.vm, this_id) {
+                Ok(pair) => pair,
+                Err(e) => return Some(Err(e)),
+            };
+            if start < 0 || end < start || end as usize > text.len() {
+                return Some(Err("java.lang.IndexOutOfBoundsException".to_string()));
+            }
+            set_field(ctx.vm, this_id, "region_start", start as u32);
+            set_field(ctx.vm, this_id, "region_end", end as u32);
+            set_field(ctx.vm, this_id, "matched", 0);
+            set_field(ctx.vm, this_id, "append_pos", start as u32);
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                match fields.get_mut(crate::vm::FIELD_CURSOR) { Some(v) => *v = start as u32, None => { fields.insert(crate::vm::FIELD_CURSOR.to_string(), start as u32); } }
+            }
+            Some(ctx.ok_val(this_id as u64))
+        }
+
+        ("java/util/regex/Matcher", "regionStart") => {
+            Some(ctx.ok_val(field_u32(ctx.vm, ctx.this(), "region_start") as u64))
+        }
+
+        ("java/util/regex/Matcher", "regionEnd") => {
+            let this_id = ctx.this();
+            let end = field_u32(ctx.vm, this_id, "region_end");
+            if end != u32::MAX {
+                return Some(ctx.ok_val(end as u64));
+            }
+            let (_, text) = match get_matcher_regex_and_text(ctx.vm, this_id) {
+                Ok(pair) => pair,
+                Err(e) => return Some(Err(e)),
+            };
+            Some(ctx.ok_val(text.len() as u64))
+        }
+
+        ("java/util/regex/Matcher", "usePattern") => {
+            let this_id = ctx.this();
+            if ctx.arg(1) == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            set_field(ctx.vm, this_id, crate::vm::FIELD_PATTERN, ctx.arg(1));
+            set_field(ctx.vm, this_id, "matched", 0);
+            Some(ctx.ok_val(this_id as u64))
+        }
+
+        ("java/util/regex/Matcher", "requireEnd") => {
+            Some(ctx.ok_bool(field_u32(ctx.vm, ctx.this(), "hit_end") != 0))
+        }
+
+        ("java/util/regex/Matcher", "hasAnchoringBounds")
+        | ("java/util/regex/Matcher", "hasTransparentBounds") => {
+            let name = if ctx.method == "hasAnchoringBounds" { "anchoring_bounds" } else { "transparent_bounds" };
+            Some(ctx.ok_bool(field_u32(ctx.vm, ctx.this(), name) != 0))
+        }
+
+        ("java/util/regex/Matcher", "useAnchoringBounds")
+        | ("java/util/regex/Matcher", "useTransparentBounds") => {
+            let name = if ctx.method == "useAnchoringBounds" { "anchoring_bounds" } else { "transparent_bounds" };
+            set_field(ctx.vm, ctx.this(), name, ctx.arg(1));
+            Some(ctx.ok_val(ctx.this() as u64))
         }
 
         _ => None,
