@@ -238,7 +238,15 @@ pub fn verify_rsa_pkcs1v15_digest(pubkey_der: &[u8], digest: &[u8], signature: &
     Ok(verified)
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub enum AltNameValue {
+    Text(String),
+    Bytes(Vec<u8>),
+}
+
 pub struct X509CertInfo {
+    pub subject_alt_names: Option<Result<Vec<(u8, AltNameValue)>, String>>,
+    pub issuer_alt_names: Option<Result<Vec<(u8, AltNameValue)>, String>>,
     pub raw_der: Vec<u8>,
     pub serial_number: Vec<u8>,
     pub subject_public_key_info: Vec<u8>,
@@ -394,7 +402,8 @@ fn der_element(bytes: &[u8], off: usize, limit: usize) -> Option<(u8, usize, usi
 
 fn decode_oid(bytes: &[u8]) -> Option<String> {
     let first = *bytes.first()?;
-    let mut parts = vec![(first / 40).to_string(), (first % 40).to_string()];
+    let (arc0, arc1) = if first < 80 { (first / 40, first % 40) } else { (2, first - 80) };
+    let mut parts = vec![arc0.to_string(), arc1.to_string()];
     let mut value: u64 = 0;
     let mut pending = false;
 
@@ -587,9 +596,14 @@ pub fn parse_x509_cert(input: &[u8]) -> Option<X509CertInfo> {
     if off < tbs_end && der_bytes[off] == 0x30 {
         let (_, _, end) = der_element(&der_bytes, off, tbs_end)?;
         spki = der_bytes[off..end].to_vec();
+        off = end;
     }
 
+    let (subject_alt_names, issuer_alt_names) = parse_alt_name_extensions(&der_bytes, off, tbs_end);
+
     Some(X509CertInfo {
+        subject_alt_names,
+        issuer_alt_names,
         raw_der: der_bytes,
         serial_number,
         subject_public_key_info: spki,
@@ -632,46 +646,43 @@ fn parse_der_len(bytes: &[u8], offset: &mut usize) -> Option<usize> {
     }
 }
 
-pub fn extract_dn(bytes: &[u8]) -> Option<String> {
-    // X.501 Name: SEQUENCE OF SET OF SEQUENCE { OID, value }.
-    // Render RFC 1779 style as the JDK X500Principal.getName does:
-    // most specific first is not reversed here; RDNs keep DER order
-    // joined with ", ", which matches the JDK for single-RDN names
-    // and for names already in JDK order.
-    fn oid_name(oid: &[u8]) -> String {
-        match oid {
-            [0x55, 0x04, 0x03] => "CN".to_string(),
-            [0x55, 0x04, 0x06] => "C".to_string(),
-            [0x55, 0x04, 0x07] => "L".to_string(),
-            [0x55, 0x04, 0x08] => "ST".to_string(),
-            [0x55, 0x04, 0x0a] => "O".to_string(),
-            [0x55, 0x04, 0x0b] => "OU".to_string(),
-            [0x55, 0x04, 0x05] => "SERIALNUMBER".to_string(),
-            [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x01] => "EMAILADDRESS".to_string(),
-            _ => {
-                let mut parts = vec![(oid[0] / 40).to_string(), (oid[0] % 40).to_string()];
-                let mut value: u64 = 0;
-                for &byte in &oid[1..] {
-                    value = (value << 7) | (byte & 0x7f) as u64;
-                    if byte & 0x80 == 0 {
-                        parts.push(value.to_string());
-                        value = 0;
-                    }
-                }
-                format!("OID.{}", parts.join("."))
-            }
+fn decode_directory_string(tag: u8, bytes: &[u8]) -> Option<String> {
+    match tag {
+        0x0c => String::from_utf8(bytes.to_vec()).ok(),
+        0x13 | 0x16 | 0x1a | 0x14 | 0x15 | 0x19 | 0x1b => {
+            Some(bytes.iter().map(|&b| b as char).collect())
         }
+        0x1e => {
+            if bytes.len() % 2 != 0 {
+                return None;
+            }
+            let units: Vec<u16> = bytes.as_chunks::<2>().0.iter()
+                .map(|pair| u16::from_be_bytes(*pair)).collect();
+            String::from_utf16(&units).ok()
+        }
+        0x1c => {
+            if bytes.len() % 4 != 0 {
+                return None;
+            }
+            bytes.as_chunks::<4>().0.iter()
+                .map(|quad| char::from_u32(u32::from_be_bytes(*quad))).collect()
+        }
+        _ => None,
     }
+}
 
+// X.501 Name: SEQUENCE OF SET OF SEQUENCE { OID, value }. Returns
+// RDNs in DER order, each a list of (oid, value) pairs.
+fn parse_dn_rdns(bytes: &[u8]) -> Option<Vec<Vec<(String, String)>>> {
     let (tag, content, next) = der_element(bytes, 0, bytes.len())?;
-    if tag != 0x30 {
+    if tag != 0x30 || next != bytes.len() {
         return None;
     }
-    let mut parts = Vec::new();
+    let mut rdns = Vec::new();
     let mut off = content;
     while off < next {
         let (set_tag, set_content, set_next) = der_element(bytes, off, next)?;
-        if set_tag != 0x31 {
+        if set_tag != 0x31 || set_content == set_next {
             return None;
         }
         let mut inner = set_content;
@@ -685,27 +696,287 @@ pub fn extract_dn(bytes: &[u8]) -> Option<String> {
             if oid_tag != 0x06 {
                 return None;
             }
-            let oid = &bytes[oid_content..oid_next];
+            let oid = decode_oid(&bytes[oid_content..oid_next])?;
             let (value_tag, value_content, value_next) = der_element(bytes, oid_next, seq_next)?;
-            let value_bytes = &bytes[value_content..value_next];
-            let value = match value_tag {
-                0x1e => {
-                    let (pairs, _) = value_bytes.as_chunks::<2>();
-                    let units: Vec<u16> = pairs.iter()
-                        .map(|pair| u16::from_be_bytes(*pair)).collect();
-                    String::from_utf16(&units).ok()?
-                }
-                _ => String::from_utf8(value_bytes.to_vec()).ok()?,
-            };
-            rdn.push(format!("{}={}", oid_name(oid), value));
+            if value_next != seq_next {
+                return None;
+            }
+            let value = decode_directory_string(value_tag, &bytes[value_content..value_next])?;
+            rdn.push((oid, value));
             inner = seq_next;
         }
-        parts.push(rdn.join("+"));
+        rdns.push(rdn);
         off = set_next;
     }
-    if parts.is_empty() {
-        None
-    } else {
-        Some(parts.join(", "))
+    Some(rdns)
+}
+
+fn dn_oid_name(oid: &str) -> String {
+    match oid {
+        "2.5.4.3" => "CN".to_string(),
+        "2.5.4.6" => "C".to_string(),
+        "2.5.4.7" => "L".to_string(),
+        "2.5.4.8" => "ST".to_string(),
+        "2.5.4.10" => "O".to_string(),
+        "2.5.4.11" => "OU".to_string(),
+        "2.5.4.5" => "SERIALNUMBER".to_string(),
+        "1.2.840.113549.1.9.1" => "EMAILADDRESS".to_string(),
+        other => format!("OID.{other}"),
+    }
+}
+
+// RFC 1779 escaping, as JDK X500Principal.getName: a value holding
+// separators must not read back as extra RDNs, or a crafted O value
+// could inject a fake CN into hostname checks that parse the DN.
+fn escape_dn_value(value: &str) -> String {
+    let mut out = String::new();
+    let chars: Vec<char> = value.chars().collect();
+    for (i, &c) in chars.iter().enumerate() {
+        match c {
+            ',' | '+' | '"' | '\\' | '<' | '>' | ';' => {
+                out.push('\\');
+                out.push(c);
+            }
+            '#' if i == 0 => out.push_str("\\#"),
+            ' ' if i == 0 || i + 1 == chars.len() => out.push_str("\\ "),
+            c if (c as u32) < 0x20 || c as u32 == 0x7f => {
+                out.push_str(&format!("\\{:02X}", c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+pub fn extract_dn(bytes: &[u8]) -> Option<String> {
+    // RFC 1779 order is most specific first: RDNs reverse DER order.
+    let rdns = parse_dn_rdns(bytes)?;
+    let parts: Vec<String> = rdns.iter().rev().map(|rdn| {
+        rdn.iter()
+            .map(|(oid, value)| format!("{}={}", dn_oid_name(oid), escape_dn_value(value)))
+            .collect::<Vec<_>>().join("+")
+    }).collect();
+    Some(parts.join(", "))
+}
+
+fn parse_general_names(bytes: &[u8]) -> Result<Vec<(u8, AltNameValue)>, String> {
+    let bad = || "java.security.cert.CertificateParsingException: malformed alternative names".to_string();
+    let (tag, content, next) = der_element(bytes, 0, bytes.len()).ok_or_else(bad)?;
+    if tag != 0x30 || next != bytes.len() {
+        return Err(bad());
+    }
+    let mut names = Vec::new();
+    let mut off = content;
+    while off < next {
+        let (name_tag, name_content, name_next) = der_element(bytes, off, next).ok_or_else(bad)?;
+        let kind = name_tag & 0x1f;
+        if name_tag & 0xc0 != 0x80 || kind > 8 {
+            return Err(bad());
+        }
+        let raw = &bytes[name_content..name_next];
+        let value = match kind {
+            1 | 2 | 6 => AltNameValue::Text(
+                String::from_utf8(raw.to_vec()).map_err(|_| bad())?,
+            ),
+            4 => AltNameValue::Text(extract_dn(raw).ok_or_else(bad)?),
+            7 => {
+                let ip: std::net::IpAddr = match raw.len() {
+                    4 => std::net::Ipv4Addr::new(raw[0], raw[1], raw[2], raw[3]).into(),
+                    16 => {
+                        let mut octets = [0u8; 16];
+                        octets.copy_from_slice(raw);
+                        std::net::Ipv6Addr::from(octets).into()
+                    }
+                    _ => return Err(bad()),
+                };
+                AltNameValue::Text(ip.to_string())
+            }
+            8 => AltNameValue::Text(decode_oid(raw).ok_or_else(bad)?),
+            _ => AltNameValue::Bytes(raw.to_vec()),
+        };
+        names.push((kind, value));
+        off = name_next;
+    }
+    Ok(names)
+}
+
+type AltNames = Option<Result<Vec<(u8, AltNameValue)>, String>>;
+
+// Walk the optional TBS tail ([1]/[2] unique ids, [3] extensions)
+// and pull subject/issuer alternative name extensions (2.5.29.17/18).
+fn parse_alt_name_extensions(der: &[u8], mut off: usize, tbs_end: usize) -> (AltNames, AltNames) {
+    let mut subject: AltNames = None;
+    let mut issuer: AltNames = None;
+    while off < tbs_end {
+        let Some((tag, content, next)) = der_element(der, off, tbs_end) else { break };
+        if tag == 0xa3 {
+            if let Some((seq_tag, seq_content, seq_next)) = der_element(der, content, next)
+                && seq_tag == 0x30 && seq_next == next {
+                let mut ext_off = seq_content;
+                while ext_off < seq_next {
+                    let Some((ext_tag, ext_content, ext_next)) =
+                        der_element(der, ext_off, seq_next) else { break };
+                    if ext_tag == 0x30
+                        && let Some((oid_tag, oid_content, oid_next)) =
+                            der_element(der, ext_content, ext_next)
+                        && oid_tag == 0x06
+                        && let Some(oid) = decode_oid(&der[oid_content..oid_next])
+                        && (oid == "2.5.29.17" || oid == "2.5.29.18") {
+                        let mut value_off = oid_next;
+                        if value_off < ext_next && der[value_off] == 0x01 {
+                            if let Some((_, _, bool_next)) =
+                                der_element(der, value_off, ext_next) {
+                                value_off = bool_next;
+                            }
+                        }
+                        let parsed = match der_element(der, value_off, ext_next) {
+                            Some((0x04, value_content, value_next)) if value_next == ext_next => {
+                                parse_general_names(&der[value_content..value_next])
+                            }
+                            _ => Err("java.security.cert.CertificateParsingException: malformed alternative names".to_string()),
+                        };
+                        if oid == "2.5.29.17" {
+                            subject = Some(parsed);
+                        } else {
+                            issuer = Some(parsed);
+                        }
+                    }
+                    ext_off = ext_next;
+                }
+            }
+        }
+        off = next;
+    }
+    (subject, issuer)
+}
+
+fn hostname_pattern_matches(pattern: &str, host: &str) -> bool {
+    let pattern = pattern.trim_end_matches('.').to_ascii_lowercase();
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    if pattern.is_empty() || host.is_empty() {
+        return false;
+    }
+    if let Some(suffix) = pattern.strip_prefix("*.") {
+        if suffix.is_empty() || suffix.contains('*') {
+            return false;
+        }
+        return match host.split_once('.') {
+            Some((label, rest)) => !label.is_empty() && rest == suffix,
+            None => false,
+        };
+    }
+    if pattern.contains('*') {
+        return false;
+    }
+    pattern == host
+}
+
+// HTTPS hostname verification against one certificate: IP hosts
+// match iPAddress SANs only; DNS hosts match dNSName SANs, with CN
+// fallback only when the certificate carries no SAN extension.
+pub fn verify_hostname(info: &X509CertInfo, host: &str) -> bool {
+    let host = host.trim().trim_start_matches('[').trim_end_matches(']');
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        return match &info.subject_alt_names {
+            Some(Ok(names)) => names.iter().any(|(kind, value)| {
+                *kind == 7 && matches!(value, AltNameValue::Text(text)
+                    if text.parse::<std::net::IpAddr>() == Ok(ip))
+            }),
+            _ => false,
+        };
+    }
+    match &info.subject_alt_names {
+        Some(Ok(names)) => names.iter().any(|(kind, value)| {
+            *kind == 2 && matches!(value, AltNameValue::Text(text)
+                if hostname_pattern_matches(text, host))
+        }),
+        Some(Err(_)) => false,
+        None => match parse_dn_rdns(&info.subject_der) {
+            Some(rdns) => rdns.iter().flatten().any(|(oid, value)| {
+                oid == "2.5.4.3" && hostname_pattern_matches(value, host)
+            }),
+            None => false,
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dn_der(rdns: &[(&[u8], u8, &[u8])]) -> Vec<u8> {
+        let mut body = Vec::new();
+        for (oid, tag, value) in rdns {
+            let mut seq = vec![0x06, oid.len() as u8];
+            seq.extend_from_slice(oid);
+            seq.push(*tag);
+            seq.push(value.len() as u8);
+            seq.extend_from_slice(value);
+            body.push(0x31);
+            body.push((seq.len() + 2) as u8);
+            body.push(0x30);
+            body.push(seq.len() as u8);
+            body.extend_from_slice(&seq);
+        }
+        let mut out = vec![0x30, body.len() as u8];
+        out.extend_from_slice(&body);
+        out
+    }
+
+    #[test]
+    fn dn_escapes_separators_and_reverses_rdns() {
+        let der = dn_der(&[
+            (&[0x55, 0x04, 0x0a], 0x0c, b"evil, CN=localhost"),
+            (&[0x55, 0x04, 0x03], 0x0c, b"real.example"),
+        ]);
+        assert_eq!(
+            extract_dn(&der).as_deref(),
+            Some("CN=real.example, O=evil\\, CN=localhost"),
+        );
+    }
+
+    #[test]
+    fn dn_hostile_inputs_do_not_panic() {
+        // Empty OID, truncated OID arc, odd BMPString, unknown tag.
+        assert_eq!(extract_dn(&dn_der(&[(&[], 0x0c, b"x")])), None);
+        assert_eq!(extract_dn(&dn_der(&[(&[0x55, 0x84], 0x0c, b"x")])), None);
+        assert_eq!(extract_dn(&dn_der(&[(&[0x55, 0x04, 0x03], 0x1e, b"\x00a\x00")])), None);
+        assert_eq!(extract_dn(&dn_der(&[(&[0x55, 0x04, 0x03], 0x02, b"\x01")])), None);
+        assert_eq!(extract_dn(&[0x30, 0x00]).as_deref(), Some(""));
+        assert_eq!(extract_dn(&[]), None);
+        assert_eq!(decode_oid(&[0x88, 0x37]).as_deref(), Some("2.56.55"));
+    }
+
+    #[test]
+    fn hostname_san_and_cn_rules() {
+        let mut info = X509CertInfo {
+            subject_alt_names: Some(Ok(vec![
+                (2, AltNameValue::Text("*.example.com".to_string())),
+                (7, AltNameValue::Text("127.0.0.1".to_string())),
+            ])),
+            issuer_alt_names: None,
+            raw_der: Vec::new(),
+            serial_number: Vec::new(),
+            subject_public_key_info: Vec::new(),
+            subject_dn: "CN=localhost".to_string(),
+            issuer_dn: String::new(),
+            issuer_der: Vec::new(),
+            subject_der: dn_der(&[(&[0x55, 0x04, 0x03], 0x0c, b"localhost")]),
+            sig_alg_name: String::new(),
+            tbs_der: Vec::new(),
+            signature: Vec::new(),
+            not_before: None,
+            not_after: None,
+        };
+        assert!(verify_hostname(&info, "a.example.com"));
+        assert!(!verify_hostname(&info, "example.com"));
+        assert!(!verify_hostname(&info, "a.b.example.com"));
+        assert!(verify_hostname(&info, "127.0.0.1"));
+        assert!(!verify_hostname(&info, "127.0.0.2"));
+        // SAN present: CN must not rescue a wrong host.
+        assert!(!verify_hostname(&info, "localhost"));
+        info.subject_alt_names = None;
+        assert!(verify_hostname(&info, "localhost"));
+        assert!(!verify_hostname(&info, "127.0.0.1"));
     }
 }

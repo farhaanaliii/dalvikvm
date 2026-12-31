@@ -594,6 +594,56 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(field_u32(ctx.vm, ctx.this(), "serialNumber") as u64)))
         }
 
+        ("java/security/cert/X509Certificate", "getSubjectAlternativeNames")
+        | ("java/security/cert/X509Certificate", "getIssuerAlternativeNames") => {
+            let info = match cert_info_from_object(ctx.vm, ctx.this()) {
+                Some(info) => info,
+                None => return Some(Err("java.security.cert.CertificateParsingException: could not parse certificate".to_string())),
+            };
+            let names = if ctx.method == "getSubjectAlternativeNames" {
+                &info.subject_alt_names
+            } else {
+                &info.issuer_alt_names
+            };
+            let names = match names {
+                None => return Some(Ok(Some(0))),
+                Some(Err(e)) => return Some(Err(e.clone())),
+                Some(Ok(names)) => names.clone(),
+            };
+            let mut entries = Vec::new();
+            for (kind, value) in &names {
+                let kind_id = ctx.vm.heap.integer_value_of(*kind as u32);
+                let value_id = match value {
+                    crate::crypto::AltNameValue::Text(text) => ctx.vm.heap.alloc_string(text),
+                    crate::crypto::AltNameValue::Bytes(bytes) => ctx.vm.heap.alloc(DalvikObject::Array {
+                        element_type: crate::vm::intern_class_name("B"),
+                        data: ArrayData::Byte(bytes.iter().map(|&b| b as i8).collect()),
+                    }),
+                };
+                let entry = ctx.vm.heap.alloc(DalvikObject::Instance {
+                    class_name: crate::vm::intern_class_name("Ljava/util/ArrayList;"),
+                    fields: crate::hash::InternalMap::default().into(),
+                });
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(entry) {
+                    fields.set_coll_len(2_usize);
+                    fields.set_elem(0, kind_id);
+                    fields.set_elem(1, value_id);
+                }
+                entries.push(entry);
+            }
+            let list_id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: crate::vm::intern_class_name("Ljava/util/ArrayList;"),
+                fields: crate::hash::InternalMap::default().into(),
+            });
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(list_id) {
+                fields.set_coll_len(entries.len());
+                for (i, entry) in entries.iter().enumerate() {
+                    fields.set_elem(i, *entry);
+                }
+            }
+            Some(Ok(Some(list_id as u64)))
+        }
+
         ("java/security/cert/Certificate", "verify") => {
             let this_id = ctx.this();
             let key_id = ctx.arg(1);
@@ -686,7 +736,10 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             let arg = ctx.arg(1);
             if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = ctx.vm.heap.get(arg) {
                 let u8_bytes: Vec<u8> = b.iter().map(|&x| x as u8).collect();
-                let name = crate::crypto::extract_dn(&u8_bytes).unwrap_or_default();
+                let name = match crate::crypto::extract_dn(&u8_bytes) {
+                    Some(name) => name,
+                    None => return Some(Err("java.lang.IllegalArgumentException: invalid X.500 name encoding".to_string())),
+                };
                 let name_id = ctx.vm.heap.alloc_string(&name);
 
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
