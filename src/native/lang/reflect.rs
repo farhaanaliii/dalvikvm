@@ -1453,6 +1453,73 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             }
         }
 
+        ("java/lang/reflect/Method", "getGenericReturnType") => {
+            let this_id = ctx.this();
+            let gid = field_u32(ctx.vm, this_id, "genericReturnType");
+            if gid != 0 {
+                return Some(ctx.ok_val(gid as u64));
+            }
+            let rid = field_u32(ctx.vm, this_id, "returnType");
+            if rid != 0 {
+                Some(ctx.ok_val(rid as u64))
+            } else {
+                let void_id = ctx.vm.get_or_create_class_object("V");
+                Some(ctx.ok_val(void_id as u64))
+            }
+        }
+
+        ("java/lang/reflect/Method", "getGenericParameterTypes")
+        | ("java/lang/reflect/Constructor", "getGenericParameterTypes") => {
+            let this_id = ctx.this();
+            let gid = field_u32(ctx.vm, this_id, "genericParameterTypes");
+            if gid != 0 {
+                return Some(ctx.ok_val(gid as u64));
+            }
+            let pid = field_u32(ctx.vm, this_id, crate::vm::FIELD_PARAMETER_TYPES);
+            if pid != 0 {
+                Some(ctx.ok_val(pid as u64))
+            } else {
+                let empty = ctx.vm.heap.alloc(DalvikObject::Array {
+                    element_type: crate::vm::intern_class_name("Ljava/lang/reflect/Type;"),
+                    data: ArrayData::Object(Vec::new()),
+                });
+                Some(ctx.ok_val(empty as u64))
+            }
+        }
+
+        ("java/lang/reflect/Method", "getGenericExceptionTypes")
+        | ("java/lang/reflect/Constructor", "getGenericExceptionTypes")
+        | ("java/lang/reflect/Method", "getExceptionTypes")
+        | ("java/lang/reflect/Constructor", "getExceptionTypes") => {
+            let empty = ctx.vm.heap.alloc(DalvikObject::Array {
+                element_type: crate::vm::intern_class_name("Ljava/lang/Class;"),
+                data: ArrayData::Object(Vec::new()),
+            });
+            Some(ctx.ok_val(empty as u64))
+        }
+
+        ("java/lang/reflect/Method", "getTypeParameters")
+        | ("java/lang/reflect/Constructor", "getTypeParameters") => {
+            let tid = field_u32(ctx.vm, ctx.this(), "typeParameters");
+            if tid != 0 {
+                return Some(ctx.ok_val(tid as u64));
+            }
+            let empty = ctx.vm.heap.alloc(DalvikObject::Array {
+                element_type: crate::vm::intern_class_name("Ljava/lang/reflect/TypeVariable;"),
+                data: ArrayData::Object(Vec::new()),
+            });
+            Some(ctx.ok_val(empty as u64))
+        }
+
+        ("java/lang/reflect/Method", "isVarArgs")
+        | ("java/lang/reflect/Constructor", "isVarArgs") => {
+            Some(ctx.ok_bool(field_u32(ctx.vm, ctx.this(), crate::vm::FIELD_MODIFIERS) & 0x0080 != 0))
+        }
+
+        ("java/lang/reflect/Method", "isBridge") => {
+            Some(ctx.ok_bool(field_u32(ctx.vm, ctx.this(), crate::vm::FIELD_MODIFIERS) & 0x0040 != 0))
+        }
+
         ("java/lang/reflect/Method", "getParameterTypes") => {
             let this_id = ctx.this();
             let pid = match ctx.vm.heap.get(this_id) {

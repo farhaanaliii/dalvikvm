@@ -704,6 +704,78 @@ pub fn class_signature_types(vm: &mut Vm, sig: &str, declaring_id: u32) -> (Vec<
     (params, superclass, interfaces)
 }
 
+pub fn get_method_signature(def: &crate::dex::ClassDef, method_idx: u32) -> Option<String> {
+    def.method_annotations.get(&method_idx).and_then(|list| signature_value(list))
+}
+
+// Method signature: [<T:bounds;...>] (params) return [^throws...].
+// Returns (type parameters, parameter types, return type) as reflect
+// Type object ids, or None when the signature does not parse as one.
+pub fn method_generic_types(heap: &mut crate::vm::Heap, sig: &str, declaration: u32) -> Option<(Vec<u32>, Vec<u32>, u32)> {
+    let bytes = sig.as_bytes();
+    let mut pos = 0usize;
+    let mut type_params = Vec::new();
+    if bytes.first() == Some(&b'<') {
+        pos = 1;
+        while pos < bytes.len() && bytes[pos] != b'>' {
+            let start = pos;
+            while pos < bytes.len() && bytes[pos] != b':' {
+                pos += 1;
+            }
+            let name = String::from_utf8_lossy(&bytes[start..pos]).to_string();
+            let mut bounds = Vec::new();
+            while pos < bytes.len() && bytes[pos] == b':' {
+                pos += 1;
+                if pos < bytes.len() && bytes[pos] != b':' && bytes[pos] != b';' {
+                    let mut parser = SigParser { heap, bytes, pos, declaration };
+                    bounds.push(parser.parse_type());
+                    pos = parser.pos;
+                }
+            }
+            if pos < bytes.len() && bytes[pos] == b';' {
+                pos += 1;
+            }
+            if bounds.is_empty() {
+                bounds.push(heap.get_or_create_class_object("Ljava/lang/Object;"));
+            }
+            let name_id = heap.alloc_string(&name);
+            let bounds_arr = heap.alloc(DalvikObject::Array {
+                element_type: crate::vm::intern_class_name("Ljava/lang/reflect/Type;"),
+                data: ArrayData::Object(bounds),
+            });
+            let mut map = crate::hash::InternalMap::default();
+            map.insert("name".to_string(), name_id);
+            map.insert("bounds".to_string(), bounds_arr);
+            map.insert("genericDeclaration".to_string(), declaration);
+            type_params.push(heap.alloc(DalvikObject::Instance {
+                class_name: crate::vm::intern_class_name("Ljava/lang/reflect/TypeVariable;"),
+                fields: map.into(),
+            }));
+        }
+        pos += 1;
+    }
+    if bytes.get(pos) != Some(&b'(') {
+        return None;
+    }
+    pos += 1;
+    let mut params = Vec::new();
+    while pos < bytes.len() && bytes[pos] != b')' {
+        let mut parser = SigParser { heap, bytes, pos, declaration };
+        params.push(parser.parse_type());
+        if parser.pos == pos {
+            return None;
+        }
+        pos = parser.pos;
+    }
+    if bytes.get(pos) != Some(&b')') {
+        return None;
+    }
+    pos += 1;
+    let mut parser = SigParser { heap, bytes, pos, declaration };
+    let ret = parser.parse_type();
+    Some((type_params, params, ret))
+}
+
 pub fn get_class_signature(def: &crate::dex::ClassDef) -> Option<String> {
     signature_value(&def.annotations)
 }

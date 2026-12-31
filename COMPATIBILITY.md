@@ -102,8 +102,10 @@ deep where those programs needed it and thin elsewhere:
   getGenericSuperclass, getGenericInterfaces, and getTypeParameters
   answer for dex and native classes, Class shape predicates
   (isInterface, isEnum, isAnnotation, isRecord, isSynthetic,
-  isAnonymousClass, isMemberClass) and getRecordComponents are
-  real, and Method.invoke wraps target exceptions in
+  isAnonymousClass, isMemberClass), getRecordComponents, and
+  getEnumConstants in declaration order are real, generic method
+  return and parameter types and type parameters parse from dex
+  signatures, and Method.invoke wraps target exceptions in
   InvocationTargetException. `sun.misc.Unsafe.allocateInstance`
   allocates without a constructor; offset-based Unsafe access
   (objectFieldOffset and staticFieldOffset tokens, get/put and

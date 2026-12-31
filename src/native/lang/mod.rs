@@ -1072,6 +1072,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             let mut param_types = Vec::new();
             let mut access_flags = 0x0001;
             let mut exact_found = false;
+            let mut method_sig: Option<String> = None;
             let mut declaring_desc = class_desc.clone();
 
             for chain_desc in &chain {
@@ -1088,6 +1089,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
 
                                 if is_exact {
                                     exact_found = true;
+                                    method_sig = annotation::get_method_signature(def, m.method_idx);
                                     declaring_desc = chain_desc.clone();
                                     access_flags = m.access_flags;
 
@@ -1198,6 +1200,21 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             fields.insert("returnType".to_string(), ret_id);
             fields.insert(crate::vm::FIELD_PARAMETER_TYPES.to_string(), param_arr);
             fields.insert(crate::vm::FIELD_MODIFIERS.to_string(), access_flags);
+            if let Some(sig) = &method_sig
+                && let Some((type_params, generic_params, generic_ret)) =
+                    annotation::method_generic_types(&mut ctx.vm.heap, sig, declaring_id) {
+                let generic_param_arr = ctx.vm.heap.alloc(DalvikObject::Array {
+                    element_type: crate::vm::intern_class_name("Ljava/lang/reflect/Type;"),
+                    data: ArrayData::Object(generic_params),
+                });
+                let type_param_arr = ctx.vm.heap.alloc(DalvikObject::Array {
+                    element_type: crate::vm::intern_class_name("Ljava/lang/reflect/TypeVariable;"),
+                    data: ArrayData::Object(type_params),
+                });
+                fields.insert("genericReturnType".to_string(), generic_ret);
+                fields.insert("genericParameterTypes".to_string(), generic_param_arr);
+                fields.insert("typeParameters".to_string(), type_param_arr);
+            }
 
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/lang/reflect/Method;"),
@@ -1467,6 +1484,63 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
                 element_type: crate::vm::intern_class_name("Ljava/lang/reflect/RecordComponent;"),
                 data: ArrayData::Object(component_ids),
+            });
+            Some(ctx.ok_val(arr_id as u64))
+        }
+
+        ("java/lang/Class", "getEnumConstants") => {
+            let class_id = ctx.this();
+            let class_desc = match ctx.vm.heap.get(class_id) {
+                Some(DalvikObject::Class(d)) => d.clone(),
+                _ => String::new(),
+            };
+            if let Some(ids) = ctx.vm.enum_values.get(&class_desc).cloned() {
+                let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
+                    element_type: crate::vm::intern_class_name(&class_desc),
+                    data: ArrayData::Object(ids),
+                });
+                return Some(ctx.ok_val(arr_id as u64));
+            }
+            let mut constant_names = Vec::new();
+            let mut is_enum = false;
+            for dex in &ctx.vm.dex_files {
+                let Some(def) = dex.find_class(&class_desc) else { continue };
+                let super_desc = if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff {
+                    dex.get_type_name(def.superclass_idx).unwrap_or("")
+                } else {
+                    ""
+                };
+                is_enum = def.access_flags & 0x4000 != 0 || super_desc == "Ljava/lang/Enum;";
+                if is_enum {
+                    for f in &def.static_fields {
+                        if f.access_flags & 0x4000 != 0
+                            && let Some((_, _, fname)) = dex.get_field(f.field_idx) {
+                            constant_names.push(fname.to_string());
+                        }
+                    }
+                }
+                break;
+            }
+            if !is_enum {
+                return Some(ctx.ok_val(0));
+            }
+            if let Err(e) = crate::interp::ensure_class_initialized(ctx.vm, &class_desc) {
+                return Some(Err(e));
+            }
+            let mut ids: Vec<u32> = constant_names.iter()
+                .map(|name| ctx.vm.get_static_field(&class_desc, name) as u32)
+                .collect();
+            // Dex static fields sort by name; declaration order is
+            // the ordinal each constant carries.
+            let ordinals: Vec<u32> = ids.iter()
+                .map(|&id| field_u32(ctx.vm, id, crate::vm::FIELD_ORDINAL))
+                .collect();
+            let mut paired: Vec<(u32, u32)> = ordinals.into_iter().zip(ids.drain(..)).collect();
+            paired.sort_by_key(|&(ordinal, _)| ordinal);
+            ids = paired.into_iter().map(|(_, id)| id).collect();
+            let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
+                element_type: crate::vm::intern_class_name(&class_desc),
+                data: ArrayData::Object(ids),
             });
             Some(ctx.ok_val(arr_id as u64))
         }
@@ -1837,6 +1911,21 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                             m_fields.insert("returnType".to_string(), ret_id);
                             m_fields.insert(crate::vm::FIELD_PARAMETER_TYPES.to_string(), param_arr);
                             m_fields.insert(crate::vm::FIELD_MODIFIERS.to_string(), m.access_flags);
+                            if let Some(sig) = annotation::get_method_signature(def, m.method_idx)
+                                && let Some((type_params, generic_params, generic_ret)) =
+                                    annotation::method_generic_types(&mut ctx.vm.heap, &sig, class_id) {
+                                let generic_param_arr = ctx.vm.heap.alloc(DalvikObject::Array {
+                                    element_type: crate::vm::intern_class_name("Ljava/lang/reflect/Type;"),
+                                    data: ArrayData::Object(generic_params),
+                                });
+                                let type_param_arr = ctx.vm.heap.alloc(DalvikObject::Array {
+                                    element_type: crate::vm::intern_class_name("Ljava/lang/reflect/TypeVariable;"),
+                                    data: ArrayData::Object(type_params),
+                                });
+                                m_fields.insert("genericReturnType".to_string(), generic_ret);
+                                m_fields.insert("genericParameterTypes".to_string(), generic_param_arr);
+                                m_fields.insert("typeParameters".to_string(), type_param_arr);
+                            }
 
                             let mid = ctx.vm.heap.alloc(DalvikObject::Instance {
                                 class_name: crate::vm::intern_class_name("Ljava/lang/reflect/Method;"),
