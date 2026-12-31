@@ -206,7 +206,13 @@ fn is_pure_value(class: &str, method: &str) -> bool {
         "java/nio/file/FileSystem" => matches!(method, "getPath" | "getSeparator" | "getRootDirectories" | "getFileStores" | "supportedFileAttributeViews" | "isOpen" | "provider" | "getPathMatcher" | "getUserPrincipalLookupService" | "close"),
         "java/net/URI" => method != "toURL",
         "java/net/URL" => !matches!(method, "openStream" | "openConnection" | "getContent"),
-        "java/net/URLEncoder" | "java/net/URLDecoder" | "java/net/Proxy" | "java/net/SocketAddress" | "java/net/SocketPermission" => true,
+        "java/net/URLEncoder" | "java/net/URLDecoder" | "java/net/Proxy" | "java/net/SocketAddress" | "java/net/SocketPermission" | "java/net/IDN" | "java/net/ProxySelector" | "java/net/Proxy$Type" => true,
+        // TLS configuration, parameters, and trust computation
+        // touch no host state; the socket a factory creates is
+        // the gated operation, so createSocket forms stay Net.
+        "javax/net/SocketFactory" | "javax/net/ServerSocketFactory" | "javax/net/ssl/SSLSocketFactory" | "javax/net/ssl/SSLServerSocketFactory" => !matches!(method, "createSocket" | "createServerSocket"),
+        "javax/net/ssl/SSLContext" | "javax/net/ssl/TrustManagerFactory" | "javax/net/ssl/KeyManagerFactory" | "javax/net/ssl/SSLParameters" | "javax/net/ssl/HostnameVerifier" | "javax/net/ssl/TrustManager" | "javax/net/ssl/X509TrustManager" | "javax/net/ssl/KeyManager" | "javax/net/ssl/X509KeyManager" => true,
+        "android/os/Build" | "android/os/Build$VERSION" | "android/net/ssl/SSLSockets" | "android/security/NetworkSecurityPolicy" | "android/net/http/X509TrustManagerExtensions" => true,
         "java/net/InetAddress" => matches!(method, "getByAddress" | "getLoopbackAddress" | "getAddress" | "getHostAddress" | "isAnyLocalAddress" | "isLoopbackAddress" | "isLinkLocalAddress" | "isSiteLocalAddress" | "isMulticastAddress" | "isMCNodeLocal" | "isMCLinkLocal" | "isMCSiteLocal" | "isMCOrgLocal" | "isMCGlobal" | "equals" | "hashCode" | "toString"),
         "java/net/InetSocketAddress" => matches!(method, "<init>" | "getPort" | "getHostName" | "getHostString" | "getAddress" | "isUnresolved" | "equals" | "hashCode" | "toString"),
         _ => is_exception(class),
@@ -221,7 +227,7 @@ fn is_pure_value(class: &str, method: &str) -> bool {
 fn classify(class: &str, method: &str, sig: Option<&str>) -> Category {
     // Class initialization of a classified class runs no host
     // body in this VM; the operations it enables gate themselves.
-    if method == "<clinit>" && (is_pure_family(class) || is_pure_value(class, method) || class.starts_with("java/net/") || class.starts_with("javax/xml/")) {
+    if method == "<clinit>" && (is_pure_family(class) || is_pure_value(class, method) || class.starts_with("java/net/") || class.starts_with("javax/net/") || class.starts_with("javax/xml/")) {
         return Category::Pure;
     }
 
@@ -333,6 +339,7 @@ fn is_file_open(class: &str, method: &str, sig: Option<&str>) -> bool {
 
 fn is_socket_open(class: &str, method: &str) -> bool {
     (matches!(class, "java/net/Socket" | "java/net/ServerSocket" | "java/net/DatagramSocket" | "java/net/MulticastSocket") && matches!(method, "<init>" | "connect" | "bind" | "accept" | "receive"))
+        || (matches!(class, "javax/net/SocketFactory" | "javax/net/ServerSocketFactory" | "javax/net/ssl/SSLSocketFactory" | "javax/net/ssl/SSLServerSocketFactory") && matches!(method, "createSocket" | "createServerSocket"))
         || (class.contains("SocketChannel") && matches!(method, "open" | "connect" | "bind" | "accept"))
         || (class == "java/net/URL" && matches!(method, "openStream" | "openConnection" | "getContent"))
         || (class == "java/net/HttpURLConnection" && matches!(method, "connect" | "getInputStream" | "getOutputStream"))
@@ -482,7 +489,7 @@ impl Vm {
             if arg == 0 {
                 continue;
             }
-            for field in ["host", "hostName"] {
+            for field in ["host", "hostName", "ip"] {
                 if let Some(host) = self.field_string(arg, field) && !host.is_empty() {
                     hosts.push(host);
                 }
@@ -492,7 +499,7 @@ impl Vm {
                 hosts.push(host);
             }
         }
-        let string_is_host = method == "<init>" || matches!(method, "connect" | "bind" | "getByName" | "getAllByName" | "getConnection");
+        let string_is_host = method == "<init>" || matches!(method, "connect" | "bind" | "getByName" | "getAllByName" | "getConnection" | "createSocket" | "createServerSocket");
         if string_is_host && class != "java/sql/DriverManager" && let Some(text) = args.iter().find_map(|&arg| self.guest_string(arg)) {
             hosts.push(text);
         }
@@ -704,8 +711,8 @@ impl Vm {
                     // already-gated server socket carry no host.
                     // Static, opening, and lookup forms trap.
                     !is_static
-                        && !matches!(method, "<init>" | "connect" | "bind" | "open" | "getByName" | "getAllByName" | "getLocalHost" | "openStream" | "openConnection" | "getContent" | "getConnection")
-                        && matches!(class, "java/net/Socket" | "java/net/ServerSocket" | "java/net/DatagramSocket" | "java/net/MulticastSocket" | "java/net/SocketInputStream" | "java/net/SocketOutputStream" | "java/net/URLConnection" | "java/net/HttpURLConnection" | "sun/net/www/protocol/http/HttpURLConnection" | "java/nio/channels/SocketChannel" | "java/nio/channels/ServerSocketChannel" | "java/nio/channels/DatagramChannel" | "java/nio/channels/AsynchronousSocketChannel" | "java/nio/channels/AsynchronousServerSocketChannel")
+                        && !matches!(method, "<init>" | "connect" | "bind" | "open" | "getByName" | "getAllByName" | "getLocalHost" | "openStream" | "openConnection" | "getContent" | "getConnection" | "createSocket" | "createServerSocket")
+                        && matches!(class, "java/net/Socket" | "java/net/ServerSocket" | "java/net/DatagramSocket" | "java/net/MulticastSocket" | "java/net/SocketInputStream" | "java/net/SocketOutputStream" | "java/net/URLConnection" | "java/net/HttpURLConnection" | "sun/net/www/protocol/http/HttpURLConnection" | "javax/net/ssl/SSLSocket" | "javax/net/ssl/SSLServerSocket" | "javax/net/ssl/SSLSession" | "java/nio/channels/SocketChannel" | "java/nio/channels/ServerSocketChannel" | "java/nio/channels/DatagramChannel" | "java/nio/channels/AsynchronousSocketChannel" | "java/nio/channels/AsynchronousServerSocketChannel")
                 } else {
                     self.host_allowed(&state.policy.allow_hosts, args, &hosts)
                 }
@@ -830,6 +837,18 @@ mod tests {
         }
         assert_eq!(classify("sun/misc/Unsafe", "allocateInstance", None), Category::Unsafe);
         assert_eq!(classify("sun/misc/Unsafe", "getUnsafe", None), Category::Unsafe);
+    }
+
+    #[test]
+    fn tls_config_is_pure_and_socket_creation_is_net() {
+        for class in ["javax/net/ssl/SSLContext", "javax/net/ssl/TrustManagerFactory", "javax/net/ssl/SSLParameters", "javax/net/ssl/X509TrustManager", "java/net/IDN", "java/net/ProxySelector", "android/os/Build", "android/os/Build$VERSION", "android/net/ssl/SSLSockets", "android/security/NetworkSecurityPolicy", "android/net/http/X509TrustManagerExtensions"] {
+            assert_eq!(classify(class, "probeMethod", None), Category::Pure, "{class}");
+        }
+        assert_eq!(classify("javax/net/ssl/SSLSocketFactory", "getDefault", None), Category::Pure);
+        assert_eq!(classify("javax/net/ssl/SSLSocketFactory", "createSocket", None), Category::Net);
+        assert_eq!(classify("javax/net/SocketFactory", "createSocket", None), Category::Net);
+        assert_eq!(classify("javax/net/ssl/SSLSocket", "startHandshake", None), Category::Net);
+        assert_eq!(classify("javax/net/ssl/SSLSession", "getPeerHost", None), Category::Net);
     }
 
     #[test]
