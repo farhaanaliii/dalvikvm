@@ -22,8 +22,8 @@ sandbox policy installed (`--sandbox` or `Vm::set_sandbox`), guest code
 reaching denied file, network, process, environment, or
 unclassified native access, or
 exceeding a quota without a trap, is in scope. That policy
-(layer 1) is in-process, not OS isolation. With
-`--sandbox-isolate` (layer 2) the guest also runs in a
+(the in-process sandbox) is policy only, not OS isolation. With
+`--sandbox-isolate` (the process sandbox) the guest also runs in a
 disposable worker process under a broker with OS limits, a
 scrubbed environment, and an empty working directory. On
 Linux the worker is further restricted by Landlock path/TCP

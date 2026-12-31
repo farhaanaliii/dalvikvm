@@ -280,13 +280,13 @@ then call `vm.reset_after_budget_abort()` before reusing or
 dropping the Vm. The CLI form is `--sandbox` plus the
 `--sandbox-*` quota and allow flags.
 
-This is layer 1, in-process policy. It is not OS isolation:
+This is the in-process sandbox policy. It is not OS isolation:
 a bug in a native body is an escape, and a blocking native
 call is only checked again after it returns.
 
-Layer 2 is the CLI `--sandbox-isolate` form: the guest runs
+The process sandbox is the CLI `--sandbox-isolate` form: the guest runs
 in a disposable worker process under a broker, with the
-layer 1 policy still enforced inside the worker. The broker
+in-process policy still enforced inside the worker. The broker
 scrubs the environment (only `--sandbox-allow-env` names are
 passed), gives the worker an empty temporary working
 directory and closed stdin, puts it in its own session and
@@ -329,7 +329,7 @@ call is parked. `--sandbox-limit-memory`,
 and `--sandbox-limit-open-files` tune the limits and each
 implies `--sandbox-isolate`. Linux is the hardened
 platform. macOS gets the Unix-basic worker (process,
-limits, process group, env scrub, layer 1) with Landlock,
+limits, process group, env scrub, in-process policy) with Landlock,
 seccomp, and namespaces reported unavailable by name.
 Windows and other non-Unix platforms fail by name instead
 of running in-process; there is no silent fallback.

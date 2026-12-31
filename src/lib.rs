@@ -48,10 +48,11 @@
 //! and fuel, deadline, heap, stack, output, and host quotas bound
 //! resource use. Traps panic with `vm::SandboxTrap`, which guest
 //! try/catch cannot catch. This is in-process policy, not OS
-//! isolation. Layer 2 (`sandbox_process`, CLI `--sandbox-isolate`)
+//! isolation. The process sandbox (`sandbox_process`, CLI `--sandbox-isolate`)
 //! runs the guest in a disposable worker process under a broker
 //! with OS limits, a scrubbed environment, an empty working
-//! directory, and layer 1 still enforced inside the worker. On
+//! directory, and the in-process policy still enforced inside
+//! the worker. On
 //! Linux the worker adds Landlock path/TCP rules, a seccomp
 //! syscall allowlist, and best-effort namespaces, each named
 //! in the `--sandbox-stats` isolation line; macOS is

@@ -1,4 +1,4 @@
-// Sandbox layer 1: in-process policy for untrusted guest code.
+// In-process sandbox policy for untrusted guest code.
 //
 // A Vm with no policy is unrestricted and keeps existing behavior
 // exactly. With a policy, every native identity is classified
@@ -786,7 +786,7 @@ fn canonical_candidate(raw: &str) -> Option<PathBuf> {
     let mut ancestor = absolute;
     let mut tail: Vec<std::ffi::OsString> = Vec::new();
     // Canonicalize can be denied by an OS layer (Landlock in the
-    // layer 2 worker) exactly when the symlink target is outside
+    // process-sandbox worker) exactly when the symlink target is outside
     // every root. Resolve the link target lexically then, so the
     // root check still sees where the path really goes instead
     // of treating the link itself as inside the root. Bounded:

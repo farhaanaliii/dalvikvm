@@ -1,8 +1,9 @@
-//! Sandbox layer 2: process isolation for untrusted guest code.
+//! Process sandbox: isolation for untrusted guest code.
 //!
-//! Layer 1 (`vm::SandboxPolicy`) is in-process policy: a bug in a
-//! native body is an escape from it. Layer 2 runs the guest in a
-//! disposable worker process under a broker, with layer 1 still
+//! The in-process sandbox (`vm::SandboxPolicy`) is policy only:
+//! a bug in a native body is an escape from it. The process
+//! sandbox runs the guest in a disposable worker process under
+//! a broker, with the in-process policy still
 //! enforced inside the worker:
 //!
 //! - The broker re-executes this binary as a worker with the same
@@ -38,11 +39,11 @@
 //!   (the policy output quota, or 16 MiB by default) and kills the
 //!   whole process group when the cap or the policy deadline is
 //!   exceeded, including while a blocking native call is parked
-//!   where layer 1 cannot check until it returns.
+//!   where the in-process policy cannot check until it returns.
 //!
 //! Linux is the hardened platform. macOS gets the Unix-basic
 //! layer (worker process, rlimits, process group, env scrub,
-//! layer 1) with Landlock, seccomp, and namespaces reported
+//! in-process policy) with Landlock, seccomp, and namespaces reported
 //! unavailable by name. On Windows and other non-Unix platforms
 //! isolation fails by name instead of silently running
 //! in-process. The worker entry point is the
@@ -55,7 +56,8 @@ use std::time::Duration;
 use crate::vm::{SandboxStats, SandboxTrapKind};
 
 /// OS resource limits for the disposable worker. Defaults bound a
-/// hostile guest without changing layer 1 semantics for ordinary
+/// hostile guest without changing in-process sandbox semantics
+/// for ordinary
 /// programs: 2 GiB address space (guest thread stacks are 64 MiB
 /// of virtual space each), 120 CPU seconds, 64 MiB per file,
 /// 256 open files, no core dump.
@@ -78,7 +80,8 @@ pub const DEFAULT_OUTPUT_CAP: u64 = 16 * 1024 * 1024;
 
 /// What the worker may still reach at OS level after hardening.
 /// Read roots are the classpath and bootclasspath entries;
-/// write roots are the layer 1 allow roots plus the worker cwd.
+/// write roots are the in-process sandbox allow roots plus
+/// the worker cwd.
 /// Network syscalls and TCP connect exist only when
 /// `net_allowed`; `net_ports` empty with network allowed means
 /// any port (an allow-host without a port, or an allowlisted
@@ -111,7 +114,7 @@ impl WorkerHardening {
 }
 
 /// One worker result frame: exit code, trap kind name (`-` when
-/// none), and the layer 1 counters at exit.
+/// none), and the in-process sandbox counters at exit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WorkerResult {
     pub exit_code: i32,
@@ -471,7 +474,8 @@ mod unix {
     }
 
     /// Everything the broker needs from the parsed CLI. The worker
-    /// argv already carries the layer 1 flags; the broker adds the
+    /// argv already carries the in-process sandbox flags; the
+    /// broker adds the
     /// reserved worker flag and consumes the isolation flags.
     pub struct BrokerRequest {
         pub worker_args: Vec<OsString>,
@@ -481,7 +485,7 @@ mod unix {
         pub allow_env: Vec<String>,
         pub show_stats: bool,
         // Policy allows some network reach: the worker keeps the
-        // host net namespace and socket syscalls; layer 1 host
+        // host net namespace and socket syscalls; in-process host
         // checks and Landlock port rules still gate connects.
         pub net_allowed: bool,
     }
@@ -724,7 +728,7 @@ mod unix {
         let mut killed_for: Option<&str> = None;
         // One frame handler for both drain points. Only the first
         // RUNNING starts the deadline clock: a guest that escapes
-        // layer 1 far enough to write fd 3 must not extend its
+        // the in-process policy far enough to write fd 3 must not extend its
         // own deadline or forge a second result.
         macro_rules! handle_frame {
             ($frame:expr, $start_clock:expr) => {
@@ -1175,7 +1179,7 @@ mod unix {
             // TCP bind is denied whenever the ABI can express it.
             // Connect is denied with no network, port-scoped when
             // every allow-host named a port, and unhandled (any
-            // port, layer 1 host check still applies) otherwise.
+            // port, in-process host check still applies) otherwise.
             let handle_net = if abi < 4 {
                 0
             } else if !request.net_allowed || !request.net_ports.is_empty() {
@@ -1247,7 +1251,7 @@ mod unix {
             // data, CA certificates, and shared libraries for
             // NSS dlopen during allowed DNS. Everything else,
             // including /etc/passwd and /proc, stays unreachable
-            // at OS level even if layer 1 classification is
+            // at OS level even if in-process classification is
             // bypassed. Missing paths are skipped by add_path.
             for (path, rights) in [
                 ("/dev/null", READ_FILE | WRITE_FILE),
@@ -1371,7 +1375,7 @@ pub fn harden_worker(_request: &HardenRequest) -> Result<WorkerHardening, String
 
 #[cfg(not(unix))]
 pub fn run_broker_unavailable() -> i32 {
-    eprintln!("dalvikvm: sandbox isolation failed: process isolation is not supported on this platform; --sandbox layer 1 still runs in-process");
+    eprintln!("dalvikvm: sandbox isolation failed: process isolation is not supported on this platform; --sandbox still runs in-process");
     1
 }
 

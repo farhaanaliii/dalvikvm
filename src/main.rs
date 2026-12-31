@@ -124,7 +124,7 @@ original single-dash options):
                           process under a broker: OS limits,
                           scrubbed environment, empty working
                           directory, closed stdin, broker output
-                          cap and deadline kill, layer 1 policy
+                          cap and deadline kill, in-process policy
                           still enforced inside the worker.
                           Linux adds Landlock path/TCP rules, a
                           seccomp syscall allowlist, and user/
@@ -185,7 +185,7 @@ fn cli_error(message: &str) -> ! {
     process::exit(1);
 }
 
-// Layer 2 worker state: the broker IPC stream, set once after the
+// Process-sandbox worker state: the broker IPC stream, set once after the
 // handshake. finish() reports the result frame before returning
 // the exit code, so every worker exit path is broker-visible.
 #[cfg(unix)]
@@ -923,7 +923,7 @@ fn run() -> i32 {
 
     if sandbox_isolate {
         let policy = sandbox.clone().unwrap_or_default();
-        // Layer 1 always runs inside the worker, even when the
+        // The in-process policy always runs inside the worker, even when the
         // operator named only --sandbox-isolate.
         worker_args.insert(0, "--sandbox".into());
         #[cfg(unix)]
@@ -1063,7 +1063,7 @@ fn run() -> i32 {
             // named a port, even with an allowlisted socket
             // native; a portless allow, or an allowlisted socket
             // native with no allow-host, leaves connect unhandled
-            // at OS level with layer 1 still applying.
+            // at OS level with the in-process policy still applying.
             let mut net_ports = Vec::new();
             if net_allowed && !policy.allow_hosts.is_empty() {
                 for entry in &policy.allow_hosts {

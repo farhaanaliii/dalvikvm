@@ -1,5 +1,5 @@
-// Sandbox layer 2 proof: disposable worker, broker IPC, OS
-// limits, layer 1 contract inside the worker. CLI-level, Unix
+// Process sandbox proof: disposable worker, broker IPC, OS
+// limits, in-process contract inside the worker. CLI-level, Unix
 // only; isolation fails by name elsewhere.
 #![cfg(unix)]
 
@@ -309,7 +309,7 @@ fn landlock_applied(dir: &std::path::Path) -> bool {
     out.stderr.contains("landlock=applied")
 }
 
-// Layer 1 bypassed by an explicit allow-native: the OS layer
+// In-process policy bypassed by an explicit allow-native: the OS layer
 // alone must still block reads and writes outside the roots,
 // /proc views, the broker IPC fd, and writes into the
 // classpath directory. Skips by name where Landlock is
@@ -439,7 +439,7 @@ fn isolated_symlink_escape_and_stdin_closed() {
     assert!(out.stderr.contains("sandbox trap (file)"), "{}", out.stderr);
     assert!(out.stdout.is_empty(), "{}", out.stdout);
 
-    // Standard input is host access at layer 1 and closed at
+    // Standard input is host access in-process and closed at
     // the OS layer: bypassing the classification reads EOF.
     let stdin = r#"
     sget-object v0, Ljava/lang/System;->in:Ljava/io/InputStream;
@@ -466,7 +466,7 @@ fn isolated_symlink_escape_and_stdin_closed() {
     assert_eq!(eof.stdout, "-1\n");
 }
 
-// Network off traps at layer 1; an allow-host with the wrong
+// Network off traps in-process; an allow-host with the wrong
 // port plus an allowlisted Socket class is blocked by the
 // Landlock TCP port rule at OS level; the exact allow-host
 // connects. The listener counts accepts so a blocked connect
@@ -562,7 +562,7 @@ fn isolated_socket_port_scope_and_allow_host() {
 }
 
 // Process execution stays blocked even when the Runtime
-// identity is allowlisted past layer 1: the native is
+// identity is allowlisted past the in-process policy: the native is
 // unimplemented and fails by name, and clone is threads-only
 // with execve unlisted in the seccomp filter behind it.
 #[cfg(target_os = "linux")]
