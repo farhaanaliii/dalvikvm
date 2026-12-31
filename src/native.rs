@@ -137,7 +137,7 @@ fn package_body(clean_class: &str) -> NativeBodyFn {
             Some(b'l') if matches!(clean_class, "java/lang/String" | "java/lang/StringBuilder" | "java/lang/StringBuffer" | "java/lang/AbstractStringBuilder" | "java/lang/CharSequence" | "java/lang/String$CaseInsensitiveComparator") => lang_string_body,
             Some(b'l') if matches!(clean_class, "java/lang/Boolean" | "java/lang/Byte" | "java/lang/Character" | "java/lang/Double" | "java/lang/Float" | "java/lang/Integer" | "java/lang/Long" | "java/lang/Short") => lang_primitives_body,
             Some(b'l') if rest.starts_with("lang/") => lang_body,
-            Some(b'u') if clean_class.starts_with("java/util/Base64") || clean_class == "java/util/HexFormat" || clean_class == "java/util/StringTokenizer" || clean_class == "java/util/logging/Logger" => util_base64_body,
+            Some(b'u') if clean_class.starts_with("java/util/Base64") || clean_class == "java/util/HexFormat" || clean_class == "java/util/StringTokenizer" || clean_class.starts_with("java/util/logging/") => util_base64_body,
             Some(b'u') if rest.starts_with("util/zip/") => util_zip_body,
             Some(b'u') if rest.starts_with("util/concurrent/") && !matches!(clean_class, "java/util/concurrent/ConcurrentHashMap" | "java/util/concurrent/ConcurrentHashMap$KeySetView" | "java/util/concurrent/ConcurrentLinkedQueue" | "java/util/concurrent/ConcurrentSkipListSet" | "java/util/concurrent/ConcurrentSkipListMap") => util_concurrent_body,
             Some(b'u') if rest.starts_with("util/") => util_body,
@@ -155,9 +155,11 @@ fn package_body(clean_class: &str) -> NativeBodyFn {
     }
 
     match clean_class.as_bytes().first() {
+        Some(b'a') if clean_class.starts_with("android/net/") || clean_class.starts_with("android/security/") => net_body,
         Some(b'a') if clean_class.starts_with("android/") => util_body,
         Some(b'j') if clean_class.starts_with("javax/lang/model/") => lang_body,
         Some(b'j') if clean_class.starts_with("javax/xml/") => xml_body,
+        Some(b'j') if clean_class.starts_with("javax/net/") => net_body,
         Some(b'j') if clean_class.starts_with("javax/") => security_body,
         Some(b'o') if clean_class.starts_with("org/w3c/dom/") || clean_class.starts_with("org/xml/sax/") => xml_body,
         Some(b's') if clean_class.starts_with("sun/net/") => net_body,

@@ -142,7 +142,15 @@ deep where those programs needed it and thin elsewhere:
   reads a line but does not disable terminal echo.
 - `java.net`: URL, HttpURLConnection (including chunked and
   fixed-length streaming modes), sockets, ServerSocket with backlog
-  and accept timeout, InetAddress.
+  and accept timeout, InetAddress, IDN punycode conversion,
+  ProxySelector with the direct proxy. `javax.net` and
+  `javax.net.ssl`: SocketFactory, SSLSocketFactory, SSLContext,
+  TrustManagerFactory with a default X509TrustManager verifying
+  chains against bundled Mozilla roots, guest trust managers called
+  back before application data, SSLSocket client TLS 1.2/1.3 with
+  session peer certificates, protocol, and cipher suite. Client
+  certificates, custom trust stores, and TLS server sockets fail by
+  name. HttpsURLConnection is not implemented.
 - `java.util.regex`: Pattern and Matcher, with the limits below.
 - `java.security` and `javax.crypto`: message digests (MD5, SHA-1,
   SHA-224/256/384/512), HMAC, AES in ECB/CBC with PKCS5 or no padding,
@@ -166,7 +174,7 @@ deep where those programs needed it and thin elsewhere:
   holds under the interpreter lock except when the callback
   blocks or is preempted, where a concurrent update can be
   overwritten by the outer write), ConcurrentLinkedQueue,
-  CopyOnWriteArrayList with snapshot iterators,
+  CopyOnWriteArrayList and CopyOnWriteArraySet with snapshot iterators,
   ConcurrentSkipListSet and ConcurrentSkipListMap, TimeUnit
   conversions, Semaphore, ArrayBlockingQueue,
   LinkedBlockingQueue, PriorityBlockingQueue, DelayQueue, and

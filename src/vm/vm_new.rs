@@ -151,6 +151,7 @@ impl Vm {
             ("Ljava/time/temporal/ChronoField;", &["NANO_OF_SECOND", "NANO_OF_DAY", "MICRO_OF_SECOND", "MICRO_OF_DAY", "MILLI_OF_SECOND", "MILLI_OF_DAY", "SECOND_OF_MINUTE", "SECOND_OF_DAY", "MINUTE_OF_HOUR", "MINUTE_OF_DAY", "HOUR_OF_AMPM", "CLOCK_HOUR_OF_AMPM", "HOUR_OF_DAY", "CLOCK_HOUR_OF_DAY", "AMPM_OF_DAY", "DAY_OF_WEEK", "ALIGNED_DAY_OF_WEEK_IN_MONTH", "ALIGNED_DAY_OF_WEEK_IN_YEAR", "DAY_OF_MONTH", "DAY_OF_YEAR", "EPOCH_DAY", "ALIGNED_WEEK_OF_MONTH", "ALIGNED_WEEK_OF_YEAR", "MONTH_OF_YEAR", "PROLEPTIC_MONTH", "YEAR_OF_ERA", "YEAR", "ERA", "INSTANT_SECONDS", "OFFSET_SECONDS"]),
             ("Ljava/time/format/ResolverStyle;", &["STRICT", "SMART", "LENIENT"]),
             ("Ljava/util/logging/Level;", &["OFF", "SEVERE", "WARNING", "INFO", "CONFIG", "FINE", "FINER", "FINEST", "ALL"]),
+            ("Ljava/net/Proxy$Type;", &["DIRECT", "HTTP", "SOCKS"]),
             ("Ljavax/lang/model/SourceVersion;", &["RELEASE_0", "RELEASE_1", "RELEASE_2", "RELEASE_3", "RELEASE_4", "RELEASE_5", "RELEASE_6", "RELEASE_7", "RELEASE_8", "RELEASE_9", "RELEASE_10", "RELEASE_11", "RELEASE_12", "RELEASE_13", "RELEASE_14", "RELEASE_15", "RELEASE_16", "RELEASE_17"]),
         ];
 
@@ -162,6 +163,18 @@ impl Vm {
                 ids.push(id);
             }
             enum_values.insert(class.to_string(), ids);
+        }
+
+        {
+            let direct_id = enum_values.get("Ljava/net/Proxy$Type;").and_then(|ids| ids.first()).copied().unwrap_or(0);
+            let mut fields = crate::hash::InternalMap::default();
+            fields.insert("type".to_string(), direct_id);
+            fields.insert("address".to_string(), 0);
+            let no_proxy_id = heap.alloc(DalvikObject::Instance {
+                class_name: crate::vm::intern_class_name("Ljava/net/Proxy;"),
+                fields: fields.into(),
+            });
+            set_static("Ljava/net/Proxy;", "NO_PROXY", no_proxy_id as u64);
         }
 
         for (field, val) in [("ZERO", 0i8), ("ONE", 1i8), ("TEN", 10i8)] {
@@ -220,6 +233,14 @@ impl Vm {
 
         let path_sep_id = heap.alloc_string_owned(path_sep_char.to_string());
         set_static("Ljava/io/File;", "pathSeparator", path_sep_id as u64);
+        // java.vm.name is Dalvik (see README), so programs branch to
+        // their Android path and read the API level. Report 34 and
+        // provide the small android.* surface that path needs.
+        set_static("Landroid/os/Build$VERSION;", "SDK_INT", 34);
+        let release_id = heap.alloc_string("14");
+        set_static("Landroid/os/Build$VERSION;", "RELEASE", release_id as u64);
+        let codename_id = heap.alloc_string("REL");
+        set_static("Landroid/os/Build$VERSION;", "CODENAME", codename_id as u64);
 
         for (field, charset) in [("US_ASCII", "US-ASCII"), ("ISO_8859_1", "ISO-8859-1"), ("UTF_8", "UTF-8"), ("UTF_16BE", "UTF-16BE"), ("UTF_16LE", "UTF-16LE"), ("UTF_16", "UTF-16")] {
             let name_id = heap.alloc_string(charset);

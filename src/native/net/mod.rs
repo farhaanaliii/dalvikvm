@@ -18,8 +18,62 @@ use crate::vm::{ArrayData, DalvikObject, Vm};
 // random token is still required to reach the entry.
 static HANDLE_COUNTER: AtomicU64 = AtomicU64::new(1);
 type HandleTable<T> = LazyLock<Mutex<HashMap<u32, (usize, Arc<Mutex<T>>)>>>;
-static SOCKETS: HandleTable<TcpStream> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static SOCKETS: HandleTable<SocketStream> = LazyLock::new(|| Mutex::new(HashMap::new()));
 static LISTENERS: HandleTable<TcpListener> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+
+// One stream home for plain and TLS sockets: stream objects hold
+// only the handle, so layering TLS replaces the entry in place.
+pub enum SocketStream {
+    Plain(TcpStream),
+    Tls(Box<rustls::StreamOwned<rustls::ClientConnection, TcpStream>>),
+}
+
+impl SocketStream {
+    fn tcp(&self) -> &TcpStream {
+        match self {
+            SocketStream::Plain(stream) => stream,
+            SocketStream::Tls(stream) => stream.get_ref(),
+        }
+    }
+
+    fn set_read_timeout(&self, duration: Option<Duration>) -> std::io::Result<()> {
+        self.tcp().set_read_timeout(duration)
+    }
+
+    fn set_nodelay(&self, no_delay: bool) -> std::io::Result<()> {
+        self.tcp().set_nodelay(no_delay)
+    }
+
+    fn nodelay(&self) -> std::io::Result<bool> {
+        self.tcp().nodelay()
+    }
+}
+
+impl Read for SocketStream {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            SocketStream::Plain(stream) => stream.read(buf),
+            SocketStream::Tls(stream) => stream.read(buf),
+        }
+    }
+}
+
+impl Write for SocketStream {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        match self {
+            SocketStream::Plain(stream) => stream.write(buf),
+            SocketStream::Tls(stream) => stream.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self {
+            SocketStream::Plain(stream) => stream.flush(),
+            SocketStream::Tls(stream) => stream.flush(),
+        }
+    }
+}
 
 fn next_handle() -> u32 {
     loop {
@@ -44,7 +98,7 @@ fn vm_key(vm: &Vm) -> usize {
     vm as *const Vm as usize
 }
 
-fn lookup_socket(vm: &Vm, handle: u32) -> Option<Arc<Mutex<TcpStream>>> {
+fn lookup_socket(vm: &Vm, handle: u32) -> Option<Arc<Mutex<SocketStream>>> {
     let guard = SOCKETS.lock().ok()?;
     match guard.get(&handle) {
         Some((owner, stream)) if *owner == vm_key(vm) => Some(stream.clone()),
@@ -1954,7 +2008,7 @@ fn store_connected_socket(vm: &mut Vm, this_id: u32, stream: TcpStream, remote_p
     let handle = next_handle();
 
     if let Ok(mut map) = SOCKETS.lock() {
-        map.insert(handle, (vm_key(vm), Arc::new(Mutex::new(stream))));
+        map.insert(handle, (vm_key(vm), Arc::new(Mutex::new(SocketStream::Plain(stream)))));
     }
 
     let local_ip_id = vm.heap.alloc_string(&local_ip);
@@ -1986,6 +2040,352 @@ fn close_socket_object(vm: &mut Vm, this_id: u32) {
     if output_id != 0 {
         set_field(vm, output_id, crate::vm::FIELD_CLOSED, 1);
     }
+}
+
+
+#[allow(deprecated)]
+fn ring_provider() -> rustls::crypto::CryptoProvider {
+    // ring provider: pure Rust plus assembly, no host OpenSSL; the
+    // deprecation is about post-quantum algorithms, not safety.
+    rustls::crypto::ring::default_provider()
+}
+
+fn alloc_instance(vm: &mut Vm, class: &str, fields: &[(&str, u32)]) -> u32 {
+    let mut map = crate::hash::InternalMap::default();
+    for (name, value) in fields {
+        map.insert(name.to_string(), *value);
+    }
+    vm.heap.alloc(DalvikObject::Instance {
+        class_name: crate::vm::intern_class_name(class),
+        fields: map.into(),
+    })
+}
+
+fn alloc_object_array(vm: &mut Vm, element: &str, ids: Vec<u32>) -> u32 {
+    vm.heap.alloc(DalvikObject::Array {
+        element_type: crate::vm::intern_class_name(element),
+        data: ArrayData::Object(ids),
+    })
+}
+
+fn object_array_ids(vm: &Vm, id: u32) -> Vec<u32> {
+    match vm.heap.get(id) {
+        Some(DalvikObject::Array { data: ArrayData::Object(ids), .. }) => ids.clone(),
+        _ => Vec::new(),
+    }
+}
+
+fn alloc_socket_object(vm: &mut Vm, class: &str) -> u32 {
+    alloc_instance(vm, class, &[
+        ("handle", 0), ("connected", 0), ("bound", 0),
+        (crate::vm::FIELD_CLOSED, 0), ("port", 0), ("localPort", 0),
+        ("soTimeout", 0), ("tcpNoDelay", 0), ("inputStream", 0), ("outputStream", 0),
+    ])
+}
+
+fn connect_socket_object(vm: &mut Vm, this_id: u32, host: &str, port: i32) -> Result<(), String> {
+    let port = validate_port(port)?;
+    let ips = resolve_host(host.trim().trim_start_matches('[').trim_end_matches(']'))?;
+    let addrs: Vec<SocketAddr> = ips.iter().map(|ip| SocketAddr::new(*ip, port)).collect();
+    let stream = connect_tcp(&addrs, 0)?;
+    store_connected_socket(vm, this_id, stream, port)
+}
+
+fn alloc_string_array(vm: &mut Vm, values: &[&str]) -> u32 {
+    let ids: Vec<u32> = values.iter().map(|v| vm.heap.alloc_string(v)).collect();
+    alloc_object_array(vm, "Ljava/lang/String;", ids)
+}
+
+
+// Default trust: chain must verify against the bundled Mozilla roots
+// for server authentication. The guest trust manager object carries
+// defaultTrust=1; guest managers are called back instead.
+fn verify_default_trust(chain_der: &[Vec<u8>]) -> Result<(), String> {
+    use rustls::pki_types::{CertificateDer, UnixTime};
+    if chain_der.is_empty() {
+        return Err("java.security.cert.CertificateException: empty certificate chain".to_string());
+    }
+    let roots: Vec<rustls::pki_types::TrustAnchor<'static>> = webpki_roots::TLS_SERVER_ROOTS.to_vec();
+    let end = CertificateDer::from(chain_der[0].clone());
+    let intermediates: Vec<CertificateDer<'static>> = chain_der[1..].iter()
+        .map(|der| CertificateDer::from(der.clone())).collect();
+    let ee = webpki::EndEntityCert::try_from(&end)
+        .map_err(|e| format!("java.security.cert.CertificateException: {e:?}"))?;
+    let algos = ring_provider().signature_verification_algorithms;
+    ee.verify_for_usage(
+        algos.all,
+        &roots,
+        &intermediates,
+        UnixTime::now(),
+        webpki::KeyUsage::server_auth(),
+        None,
+        None,
+    ).map_err(|e| format!("java.security.cert.CertificateException: {e:?}"))?;
+    Ok(())
+}
+
+fn cert_objects(vm: &mut Vm, chain_der: &[Vec<u8>]) -> Result<Vec<u32>, String> {
+    let mut ids = Vec::new();
+    for der in chain_der {
+        let info = crate::crypto::parse_x509_cert(der)
+            .ok_or_else(|| "java.security.cert.CertificateException: could not parse certificate".to_string())?;
+        ids.push(crate::crypto::alloc_x509_certificate(vm, Some(&info)));
+    }
+    Ok(ids)
+}
+
+#[derive(Debug)]
+struct CaptureVerifier {
+    certs: Arc<Mutex<Vec<Vec<u8>>>>,
+}
+
+impl rustls::client::danger::ServerCertVerifier for CaptureVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &rustls::pki_types::CertificateDer<'_>,
+        intermediates: &[rustls::pki_types::CertificateDer<'_>],
+        _server_name: &rustls::pki_types::ServerName<'_>,
+        _ocsp: &[u8],
+        _now: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        // Capture only: trust is decided after the handshake, before
+        // any application data, by the guest or default trust manager.
+        let mut chain = vec![end_entity.as_ref().to_vec()];
+        chain.extend(intermediates.iter().map(|c| c.as_ref().to_vec()));
+        *self.certs.lock().unwrap() = chain;
+        Ok(rustls::client::danger::ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(message, cert, dss, &ring_provider().signature_verification_algorithms)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(message, cert, dss, &ring_provider().signature_verification_algorithms)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        ring_provider().signature_verification_algorithms.supported_schemes()
+    }
+}
+
+fn ssl_handshake(vm: &mut Vm, this_id: u32) -> Result<(), String> {
+    if field_u32(vm, this_id, "handshakeDone") != 0 {
+        return Ok(());
+    }
+    let handle = field_u32(vm, this_id, "handle");
+    let host = string_field(vm, this_id, "peerHost").unwrap_or_default();
+    if host.is_empty() {
+        return Err("javax.net.ssl.SSLException: no peer host for handshake".to_string());
+    }
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let provider = Arc::new(ring_provider());
+    let mut config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| format!("javax.net.ssl.SSLException: {e}"))?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(CaptureVerifier { certs: captured.clone() }))
+        .with_no_client_auth();
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    let server_name = rustls::pki_types::ServerName::try_from(host.clone())
+        .map_err(|_| format!("javax.net.ssl.SSLException: invalid server name {host}"))?;
+    let conn = rustls::ClientConnection::new(Arc::new(config), server_name)
+        .map_err(|e| format!("javax.net.ssl.SSLException: {e}"))?;
+
+    let entry = {
+        let mut map = SOCKETS.lock().map_err(|e| e.to_string())?;
+        match map.get(&handle) {
+            Some((owner, _)) if *owner == vm_key(vm) => map.remove(&handle),
+            _ => None,
+        }
+    };
+    let (_, stream_arc) = entry.ok_or_else(|| "java.net.SocketException: Socket is closed".to_string())?;
+    let plain = match Arc::try_unwrap(stream_arc) {
+        Ok(mutex) => match mutex.into_inner() {
+            Ok(SocketStream::Plain(stream)) => stream,
+            Ok(SocketStream::Tls(_)) => return Err("javax.net.ssl.SSLException: already a TLS socket".to_string()),
+            Err(e) => return Err(e.to_string()),
+        },
+        Err(_) => return Err("javax.net.ssl.SSLException: socket is in use".to_string()),
+    };
+    let mut tls = rustls::StreamOwned::new(conn, plain);
+    while tls.conn.is_handshaking() {
+        if let Err(e) = tls.conn.complete_io(&mut tls.sock) {
+            return Err(format!("javax.net.ssl.SSLHandshakeException: {e}"));
+        }
+    }
+    let chain_der = captured.lock().unwrap().clone();
+    let protocol = match tls.conn.protocol_version() {
+        Some(rustls::ProtocolVersion::TLSv1_3) => "TLSv1.3",
+        Some(rustls::ProtocolVersion::TLSv1_2) => "TLSv1.2",
+        _ => "TLS",
+    };
+    let cipher = tls.conn.negotiated_cipher_suite()
+        .map(|suite| format!("{:?}", suite.suite()))
+        .unwrap_or_default();
+    if let Ok(mut map) = SOCKETS.lock() {
+        map.insert(handle, (vm_key(vm), Arc::new(Mutex::new(SocketStream::Tls(Box::new(tls))))));
+    }
+
+    // Trust decision before any application data moves.
+    let trust_managers = object_array_ids(vm, field_u32(vm, this_id, "trustManagers"));
+    let cert_ids = cert_objects(vm, &chain_der)?;
+    let mut checked = false;
+    for manager in trust_managers {
+        if manager == 0 {
+            continue;
+        }
+        checked = true;
+        if field_u32(vm, manager, "defaultTrust") != 0 {
+            verify_default_trust(&chain_der)
+                .map_err(|e| format!("javax.net.ssl.SSLHandshakeException: {e}"))?;
+        } else {
+            let certs_arr = alloc_object_array(vm, "Ljava/security/cert/X509Certificate;", cert_ids.clone());
+            let auth_id = vm.heap.alloc_string("RSA");
+            crate::interp::invoke_instance_method_sig(
+                vm, manager, "checkServerTrusted", &[certs_arr, auth_id],
+                Some("([Ljava/security/cert/X509Certificate;Ljava/lang/String;)V"),
+            ).map_err(|e| format!("javax.net.ssl.SSLHandshakeException: {e}"))?;
+        }
+    }
+    if !checked {
+        verify_default_trust(&chain_der)
+            .map_err(|e| format!("javax.net.ssl.SSLHandshakeException: {e}"))?;
+    }
+
+    let certs_arr = alloc_object_array(vm, "Ljava/security/cert/X509Certificate;", cert_ids);
+    let protocol_id = vm.heap.alloc_string(protocol);
+    let cipher_id = vm.heap.alloc_string(&cipher);
+    let host_id = vm.heap.alloc_string(&host);
+    let session_id = alloc_instance(vm, "Ljavax/net/ssl/SSLSession;", &[
+        ("peerCertificates", certs_arr),
+        ("protocol", protocol_id),
+        ("cipherSuite", cipher_id),
+        ("peerHost", host_id),
+        ("peerPort", field_u32(vm, this_id, "port")),
+    ]);
+    set_field(vm, this_id, "session", session_id);
+    set_field(vm, this_id, "handshakeDone", 1);
+    Ok(())
+}
+
+// IDN: ASCII labels pass through; non-ASCII labels are lowercased
+// and punycode encoded with the xn-- prefix (RFC 3492). Full
+// nameprep mapping tables are not implemented.
+fn punycode_encode(label: &str) -> String {
+    let chars: Vec<char> = label.chars().collect();
+    let mut output: String = chars.iter().filter(|c| c.is_ascii()).collect();
+    let basic = output.len();
+    if basic > 0 && basic < chars.len() {
+        output.push('-');
+    }
+    let mut n: u32 = 128;
+    let mut delta: u32 = 0;
+    let mut bias: u32 = 72;
+    let mut handled = basic;
+    while handled < chars.len() {
+        let m = chars.iter().map(|&c| c as u32).filter(|&c| c >= n).min().unwrap();
+        delta += (m - n) * (handled as u32 + 1);
+        n = m;
+        for &c in &chars {
+            let cp = c as u32;
+            if cp < n {
+                delta += 1;
+            } else if cp == n {
+                let mut q = delta;
+                let mut k = 36u32;
+                loop {
+                    let t = if k <= bias { 1 } else if k >= bias + 26 { 26 } else { k - bias };
+                    if q < t {
+                        break;
+                    }
+                    output.push(puny_digit(t + (q - t) % (36 - t)));
+                    q = (q - t) / (36 - t);
+                    k += 36;
+                }
+                output.push(puny_digit(q));
+                bias = puny_adapt(delta, handled as u32 + 1, handled == basic);
+                delta = 0;
+                handled += 1;
+            }
+        }
+        delta += 1;
+        n += 1;
+    }
+    output
+}
+
+fn puny_digit(value: u32) -> char {
+    if value < 26 {
+        (b'a' + value as u8) as char
+    } else {
+        (b'0' + (value - 26) as u8) as char
+    }
+}
+
+fn puny_adapt(mut delta: u32, num_points: u32, first: bool) -> u32 {
+    delta = if first { delta / 700 } else { delta / 2 };
+    delta += delta / num_points;
+    let mut k = 0;
+    while delta > 455 {
+        delta /= 35;
+        k += 36;
+    }
+    k + 36 * delta / (delta + 38)
+}
+
+fn punycode_decode(label: &str) -> Option<String> {
+    let (basic, rest) = match label.rfind('-') {
+        Some(pos) => (&label[..pos], &label[pos + 1..]),
+        None => ("", label),
+    };
+    let mut output: Vec<char> = basic.chars().collect();
+    let mut n: u32 = 128;
+    let mut i: u32 = 0;
+    let mut bias: u32 = 72;
+    let mut index = 0usize;
+    let bytes = rest.as_bytes();
+    while index < bytes.len() {
+        let old_i = i;
+        let mut w: u32 = 1;
+        let mut k = 36u32;
+        loop {
+            if index >= bytes.len() {
+                return None;
+            }
+            let digit = match bytes[index] {
+                b'a'..=b'z' => (bytes[index] - b'a') as u32,
+                b'A'..=b'Z' => (bytes[index] - b'A') as u32,
+                b'0'..=b'9' => (bytes[index] - b'0') as u32 + 26,
+                _ => return None,
+            };
+            index += 1;
+            i = i.checked_add(digit.checked_mul(w)?)?;
+            let t = if k <= bias { 1 } else if k >= bias + 26 { 26 } else { k - bias };
+            if digit < t {
+                break;
+            }
+            w = w.checked_mul(36 - t)?;
+            k += 36;
+        }
+        let out_len = output.len() as u32 + 1;
+        bias = puny_adapt(i - old_i, out_len, old_i == 0);
+        n += i / out_len;
+        i %= out_len;
+        output.insert(i as usize, char::from_u32(n)?);
+        i += 1;
+    }
+    Some(output.into_iter().collect())
 }
 
 pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
@@ -3538,7 +3938,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             let s_handle = next_handle();
 
             if let Ok(mut map) = SOCKETS.lock() {
-                map.insert(s_handle, (vm_key(ctx.vm), Arc::new(Mutex::new(stream))));
+                map.insert(s_handle, (vm_key(ctx.vm), Arc::new(Mutex::new(SocketStream::Plain(stream)))));
             }
 
             let mut sf = crate::hash::InternalMap::default();
@@ -4066,6 +4466,617 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             }
         }
 
+        ("javax/net/SocketFactory", "getDefault") => {
+            let id = alloc_instance(ctx.vm, "Ljavax/net/SocketFactory;", &[]);
+            Some(ctx.ok_val(id as u64))
+        }
+
+        ("javax/net/SocketFactory", "createSocket") => {
+            let id = alloc_socket_object(ctx.vm, "Ljava/net/Socket;");
+            if ctx.args.len() >= 3 {
+                let host = if matches!(ctx.vm.heap.get(ctx.arg(1)), Some(DalvikObject::Instance { class_name, .. }) if class_name.contains("InetAddress")) {
+                    match inet_address_ip(ctx.vm, ctx.arg(1)) {
+                        Some(ip) => java_ip_string(ip),
+                        None => return Some(Err("java.net.UnknownHostException: invalid address".to_string())),
+                    }
+                } else {
+                    ctx.string_arg(1)
+                };
+                if let Err(e) = connect_socket_object(ctx.vm, id, &host, ctx.arg_i32(2)) {
+                    return Some(Err(e));
+                }
+            }
+            Some(ctx.ok_val(id as u64))
+        }
+
+        ("javax/net/ssl/SSLSocketFactory", "getDefault") => {
+            let id = alloc_instance(ctx.vm, "Ljavax/net/ssl/SSLSocketFactory;", &[("sslContext", 0)]);
+            Some(ctx.ok_val(id as u64))
+        }
+
+        ("javax/net/ssl/SSLSocketFactory", "getDefaultCipherSuites")
+        | ("javax/net/ssl/SSLSocketFactory", "getSupportedCipherSuites") => {
+            let id = alloc_string_array(ctx.vm, &[
+                "TLS_AES_256_GCM_SHA384", "TLS_AES_128_GCM_SHA256", "TLS_CHACHA20_POLY1305_SHA256",
+                "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384", "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
+                "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384", "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256",
+            ]);
+            Some(ctx.ok_val(id as u64))
+        }
+
+        ("javax/net/ssl/SSLSocketFactory", "createSocket") => {
+            let context_id = field_u32(ctx.vm, ctx.this(), "sslContext");
+            let trust_managers = if context_id != 0 {
+                field_u32(ctx.vm, context_id, "trustManagers")
+            } else {
+                0
+            };
+            // Layered form: createSocket(Socket, String, int, boolean)
+            if ctx.sig_has_param("Ljava/net/Socket;") {
+                let raw_id = ctx.arg(1);
+                if raw_id == 0 {
+                    return Some(Err("java.lang.NullPointerException".to_string()));
+                }
+                let host = ctx.string_arg(2);
+                let host_id = ctx.vm.heap.alloc_string(&host);
+                let id = alloc_socket_object(ctx.vm, "Ljavax/net/ssl/SSLSocket;");
+                for name in ["handle", "connected", "bound", "port", "localPort", "soTimeout", "tcpNoDelay", "localIp", "remoteIp"] {
+                    let value = field_u32(ctx.vm, raw_id, name);
+                    set_field(ctx.vm, id, name, value);
+                }
+                set_field(ctx.vm, id, "port", ctx.arg(3));
+                set_field(ctx.vm, id, "peerHost", host_id);
+                set_field(ctx.vm, id, "trustManagers", trust_managers);
+                set_field(ctx.vm, id, "autoClose", ctx.arg(4));
+                return Some(ctx.ok_val(id as u64));
+            }
+            let id = alloc_socket_object(ctx.vm, "Ljavax/net/ssl/SSLSocket;");
+            set_field(ctx.vm, id, "trustManagers", trust_managers);
+            if ctx.args.len() >= 3 {
+                let host = if matches!(ctx.vm.heap.get(ctx.arg(1)), Some(DalvikObject::Instance { class_name, .. }) if class_name.contains("InetAddress")) {
+                    match inet_address_ip(ctx.vm, ctx.arg(1)) {
+                        Some(ip) => java_ip_string(ip),
+                        None => return Some(Err("java.net.UnknownHostException: invalid address".to_string())),
+                    }
+                } else {
+                    ctx.string_arg(1)
+                };
+                let host_id = ctx.vm.heap.alloc_string(&host);
+                set_field(ctx.vm, id, "peerHost", host_id);
+                if let Err(e) = connect_socket_object(ctx.vm, id, &host, ctx.arg_i32(2)) {
+                    return Some(Err(e));
+                }
+                if let Err(e) = ssl_handshake(ctx.vm, id) {
+                    return Some(Err(e));
+                }
+            }
+            Some(ctx.ok_val(id as u64))
+        }
+
+        ("javax/net/ssl/SSLSocket", "startHandshake") => {
+            match ssl_handshake(ctx.vm, ctx.this()) {
+                Ok(()) => Some(ctx.ok_void()),
+                Err(e) => Some(Err(e)),
+            }
+        }
+
+        ("javax/net/ssl/SSLSocket", "getSession") => {
+            let this_id = ctx.this();
+            if field_u32(ctx.vm, this_id, "session") == 0
+                && let Err(e) = ssl_handshake(ctx.vm, this_id) {
+                return Some(Err(e));
+            }
+            Some(ctx.ok_val(field_u32(ctx.vm, this_id, "session") as u64))
+        }
+
+        ("javax/net/ssl/SSLSocket", "getHandshakeSession") => {
+            Some(ctx.ok_val(field_u32(ctx.vm, ctx.this(), "session") as u64))
+        }
+
+        ("javax/net/ssl/SSLSocket", "setEnabledProtocols")
+        | ("javax/net/ssl/SSLSocket", "setEnabledCipherSuites")
+        | ("javax/net/ssl/SSLSocket", "setUseClientMode")
+        | ("javax/net/ssl/SSLSocket", "setNeedClientAuth")
+        | ("javax/net/ssl/SSLSocket", "setWantClientAuth")
+        | ("javax/net/ssl/SSLSocket", "setEnableSessionCreation")
+        | ("javax/net/ssl/SSLSocket", "setSSLParameters") => {
+            let name = match ctx.method {
+                "setEnabledProtocols" => "enabledProtocols",
+                "setEnabledCipherSuites" => "enabledCipherSuites",
+                "setUseClientMode" => "useClientMode",
+                "setSSLParameters" => "sslParameters",
+                _ => "sslFlag",
+            };
+            set_field(ctx.vm, ctx.this(), name, ctx.arg(1));
+            Some(ctx.ok_void())
+        }
+
+        ("javax/net/ssl/SSLSocket", "getEnabledProtocols")
+        | ("javax/net/ssl/SSLSocket", "getSupportedProtocols") => {
+            let existing = field_u32(ctx.vm, ctx.this(), "enabledProtocols");
+            if existing != 0 && ctx.method == "getEnabledProtocols" {
+                return Some(ctx.ok_val(existing as u64));
+            }
+            let id = alloc_string_array(ctx.vm, &["TLSv1.3", "TLSv1.2"]);
+            Some(ctx.ok_val(id as u64))
+        }
+
+        ("javax/net/ssl/SSLSocket", "getEnabledCipherSuites")
+        | ("javax/net/ssl/SSLSocket", "getSupportedCipherSuites") => {
+            let id = alloc_string_array(ctx.vm, &[
+                "TLS_AES_256_GCM_SHA384", "TLS_AES_128_GCM_SHA256", "TLS_CHACHA20_POLY1305_SHA256",
+                "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384", "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
+                "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384", "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256",
+            ]);
+            Some(ctx.ok_val(id as u64))
+        }
+
+        ("javax/net/ssl/SSLSocket", "getUseClientMode") => Some(ctx.ok_bool(true)),
+        ("javax/net/ssl/SSLSocket", "getNeedClientAuth")
+        | ("javax/net/ssl/SSLSocket", "getWantClientAuth") => Some(ctx.ok_bool(false)),
+        ("javax/net/ssl/SSLSocket", "getEnableSessionCreation") => Some(ctx.ok_bool(true)),
+
+        ("javax/net/ssl/SSLSocket", "getSSLParameters") => {
+            let existing = field_u32(ctx.vm, ctx.this(), "sslParameters");
+            if existing != 0 {
+                return Some(ctx.ok_val(existing as u64));
+            }
+            let protocols = alloc_string_array(ctx.vm, &["TLSv1.3", "TLSv1.2"]);
+            let id = alloc_instance(ctx.vm, "Ljavax/net/ssl/SSLParameters;", &[("protocols", protocols)]);
+            Some(ctx.ok_val(id as u64))
+        }
+
+        ("javax/net/ssl/SSLSession", "getPeerCertificates")
+        | ("javax/net/ssl/SSLSession", "getLocalCertificates") => {
+            if ctx.method == "getLocalCertificates" {
+                return Some(ctx.ok_val(0));
+            }
+            Some(ctx.ok_val(field_u32(ctx.vm, ctx.this(), "peerCertificates") as u64))
+        }
+
+        ("javax/net/ssl/SSLSession", "getProtocol") => {
+            Some(ctx.ok_val(field_u32(ctx.vm, ctx.this(), "protocol") as u64))
+        }
+
+        ("javax/net/ssl/SSLSession", "getCipherSuite") => {
+            Some(ctx.ok_val(field_u32(ctx.vm, ctx.this(), "cipherSuite") as u64))
+        }
+
+        ("javax/net/ssl/SSLSession", "getPeerHost") => {
+            Some(ctx.ok_val(field_u32(ctx.vm, ctx.this(), "peerHost") as u64))
+        }
+
+        ("javax/net/ssl/SSLSession", "getPeerPort") => {
+            Some(ctx.ok_val(field_u32(ctx.vm, ctx.this(), "peerPort") as u64))
+        }
+
+        ("javax/net/ssl/SSLSession", "isValid") => Some(ctx.ok_bool(true)),
+
+        ("javax/net/ssl/SSLContext", "getInstance") => {
+            let protocol = ctx.string_arg(0);
+            if !matches!(protocol.as_str(), "TLS" | "TLSv1.2" | "TLSv1.3" | "Default" | "SSL") {
+                return Some(Err(format!("java.security.NoSuchAlgorithmException: {protocol} SSLContext not available")));
+            }
+            let protocol_id = ctx.vm.heap.alloc_string(&protocol);
+            let id = alloc_instance(ctx.vm, "Ljavax/net/ssl/SSLContext;", &[
+                ("protocol", protocol_id), ("trustManagers", 0), ("initialized", 0),
+            ]);
+            Some(ctx.ok_val(id as u64))
+        }
+
+        ("javax/net/ssl/SSLContext", "getDefault") => {
+            let protocol_id = ctx.vm.heap.alloc_string("Default");
+            let id = alloc_instance(ctx.vm, "Ljavax/net/ssl/SSLContext;", &[
+                ("protocol", protocol_id), ("trustManagers", 0), ("initialized", 1),
+            ]);
+            Some(ctx.ok_val(id as u64))
+        }
+
+        ("javax/net/ssl/SSLContext", "init") => {
+            let key_managers = ctx.arg(1);
+            if key_managers != 0 && !object_array_ids(ctx.vm, key_managers).is_empty() {
+                return Some(Err("java.security.KeyManagementException: client certificates not supported".to_string()));
+            }
+            set_field(ctx.vm, ctx.this(), "trustManagers", ctx.arg(2));
+            set_field(ctx.vm, ctx.this(), "initialized", 1);
+            Some(ctx.ok_void())
+        }
+
+        ("javax/net/ssl/SSLContext", "getSocketFactory") => {
+            let id = alloc_instance(ctx.vm, "Ljavax/net/ssl/SSLSocketFactory;", &[("sslContext", ctx.this())]);
+            Some(ctx.ok_val(id as u64))
+        }
+
+        ("javax/net/ssl/SSLContext", "getServerSocketFactory") => {
+            Some(Err("java.lang.UnsupportedOperationException: TLS server sockets not supported".to_string()))
+        }
+
+        ("javax/net/ssl/SSLContext", "getProtocol") => {
+            Some(ctx.ok_val(field_u32(ctx.vm, ctx.this(), "protocol") as u64))
+        }
+
+        ("javax/net/ssl/SSLContext", "getSupportedSSLParameters")
+        | ("javax/net/ssl/SSLContext", "getDefaultSSLParameters") => {
+            let protocols = alloc_string_array(ctx.vm, &["TLSv1.3", "TLSv1.2"]);
+            let id = alloc_instance(ctx.vm, "Ljavax/net/ssl/SSLParameters;", &[("protocols", protocols)]);
+            Some(ctx.ok_val(id as u64))
+        }
+
+        ("javax/net/ssl/TrustManagerFactory", "getDefaultAlgorithm") => {
+            let id = ctx.vm.heap.alloc_string("PKIX");
+            Some(ctx.ok_val(id as u64))
+        }
+
+        ("javax/net/ssl/TrustManagerFactory", "getInstance") => {
+            let algorithm = ctx.string_arg(0);
+            if !algorithm.eq_ignore_ascii_case("PKIX") && !algorithm.eq_ignore_ascii_case("SunX509") {
+                return Some(Err(format!("java.security.NoSuchAlgorithmException: {algorithm} TrustManagerFactory not available")));
+            }
+            let id = alloc_instance(ctx.vm, "Ljavax/net/ssl/TrustManagerFactory;", &[("initialized", 0)]);
+            Some(ctx.ok_val(id as u64))
+        }
+
+        ("javax/net/ssl/TrustManagerFactory", "init") => {
+            if ctx.arg(1) != 0 {
+                return Some(Err("java.security.KeyStoreException: custom trust store not supported".to_string()));
+            }
+            set_field(ctx.vm, ctx.this(), "initialized", 1);
+            Some(ctx.ok_void())
+        }
+
+        ("javax/net/ssl/TrustManagerFactory", "getTrustManagers") => {
+            let manager = alloc_instance(ctx.vm, "Ljavax/net/ssl/X509TrustManager;", &[("defaultTrust", 1)]);
+            let id = alloc_object_array(ctx.vm, "Ljavax/net/ssl/TrustManager;", vec![manager]);
+            Some(ctx.ok_val(id as u64))
+        }
+
+        ("javax/net/ssl/X509TrustManager", "checkServerTrusted")
+        | ("javax/net/ssl/X509TrustManager", "checkClientTrusted") => {
+            if field_u32(ctx.vm, ctx.this(), "defaultTrust") == 0 {
+                return Some(Err("java.security.cert.CertificateException: not a default trust manager".to_string()));
+            }
+            let chain: Vec<Vec<u8>> = object_array_ids(ctx.vm, ctx.arg(1)).iter().map(|&cert| {
+                let der_id = field_u32(ctx.vm, cert, crate::vm::FIELD_ENCODED);
+                match ctx.vm.heap.get(der_id) {
+                    Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => to_u8_vec(b),
+                    _ => Vec::new(),
+                }
+            }).collect();
+            match verify_default_trust(&chain) {
+                Ok(()) => Some(ctx.ok_void()),
+                Err(e) => Some(Err(e)),
+            }
+        }
+
+        ("javax/net/ssl/X509TrustManager", "getAcceptedIssuers") => {
+            let chain: Vec<Vec<u8>> = webpki_roots::TLS_SERVER_ROOTS.iter()
+                .map(|root| root.subject.as_ref().to_vec()).collect();
+            // Roots are trust anchors, not full certificates; the
+            // accepted-issuer list is the anchor subjects only, so
+            // return an empty array rather than forged certificates.
+            let _ = chain;
+            let id = alloc_object_array(ctx.vm, "Ljava/security/cert/X509Certificate;", Vec::new());
+            Some(ctx.ok_val(id as u64))
+        }
+
+        ("javax/net/ssl/KeyManagerFactory", "getDefaultAlgorithm") => {
+            let id = ctx.vm.heap.alloc_string("PKIX");
+            Some(ctx.ok_val(id as u64))
+        }
+
+        ("javax/net/ssl/KeyManagerFactory", "getInstance") => {
+            let id = alloc_instance(ctx.vm, "Ljavax/net/ssl/KeyManagerFactory;", &[("initialized", 0)]);
+            Some(ctx.ok_val(id as u64))
+        }
+
+        ("javax/net/ssl/KeyManagerFactory", "init") => {
+            Some(Err("java.security.KeyStoreException: client certificates not supported".to_string()))
+        }
+
+        ("javax/net/ssl/KeyManagerFactory", "getKeyManagers") => {
+            let id = alloc_object_array(ctx.vm, "Ljavax/net/ssl/KeyManager;", Vec::new());
+            Some(ctx.ok_val(id as u64))
+        }
+
+        ("javax/net/ssl/SSLParameters", "<init>") => {
+            if ctx.args.len() >= 2 {
+                set_field(ctx.vm, ctx.this(), "cipherSuites", ctx.arg(1));
+            }
+            if ctx.args.len() >= 3 {
+                set_field(ctx.vm, ctx.this(), "protocols", ctx.arg(2));
+            }
+            Some(ctx.ok_void())
+        }
+
+        ("javax/net/ssl/SSLParameters", "getProtocols") => {
+            Some(ctx.ok_val(field_u32(ctx.vm, ctx.this(), "protocols") as u64))
+        }
+
+        ("javax/net/ssl/SSLParameters", "setProtocols") => {
+            set_field(ctx.vm, ctx.this(), "protocols", ctx.arg(1));
+            Some(ctx.ok_void())
+        }
+
+        ("javax/net/ssl/SSLParameters", "getCipherSuites") => {
+            Some(ctx.ok_val(field_u32(ctx.vm, ctx.this(), "cipherSuites") as u64))
+        }
+
+        ("javax/net/ssl/SSLParameters", "setCipherSuites") => {
+            set_field(ctx.vm, ctx.this(), "cipherSuites", ctx.arg(1));
+            Some(ctx.ok_void())
+        }
+
+        ("javax/net/ssl/SSLParameters", "getServerNames") => {
+            let id = alloc_instance(ctx.vm, "Ljava/util/ArrayList;", &[]);
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(id) {
+                fields.set_coll_len(0_usize);
+            }
+            Some(ctx.ok_val(id as u64))
+        }
+
+        ("javax/net/ssl/SSLParameters", "setServerNames")
+        | ("javax/net/ssl/SSLParameters", "setEndpointIdentificationAlgorithm")
+        | ("javax/net/ssl/SSLParameters", "setUseCipherSuitesOrder")
+        | ("javax/net/ssl/SSLParameters", "setApplicationProtocols") => {
+            Some(ctx.ok_void())
+        }
+
+        ("javax/net/ssl/SSLParameters", "getEndpointIdentificationAlgorithm") => {
+            let id = ctx.vm.heap.alloc_string("");
+            Some(ctx.ok_val(id as u64))
+        }
+
+        ("java/net/ProxySelector", "getDefault") => {
+            let id = alloc_instance(ctx.vm, "Ljava/net/ProxySelector;", &[]);
+            Some(ctx.ok_val(id as u64))
+        }
+
+        ("java/net/ProxySelector", "setDefault") => Some(ctx.ok_void()),
+
+        ("java/net/ProxySelector", "select") => {
+            let proxy = ctx.vm.get_static_field("Ljava/net/Proxy;", "NO_PROXY") as u32;
+            let list = alloc_instance(ctx.vm, "Ljava/util/ArrayList;", &[]);
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(list) {
+                fields.set_coll_len(1_usize);
+                fields.set_elem(0, proxy);
+            }
+            Some(ctx.ok_val(list as u64))
+        }
+
+        ("java/net/Proxy", "type") => {
+            Some(ctx.ok_val(field_u32(ctx.vm, ctx.this(), "type") as u64))
+        }
+
+        ("java/net/Proxy", "address") => {
+            Some(ctx.ok_val(field_u32(ctx.vm, ctx.this(), "address") as u64))
+        }
+
+        ("java/net/Proxy", "<init>") => {
+            set_field(ctx.vm, ctx.this(), "type", ctx.arg(1));
+            set_field(ctx.vm, ctx.this(), "address", ctx.arg(2));
+            Some(ctx.ok_void())
+        }
+
+        ("android/net/ssl/SSLSockets", "isSupportedSocket") => {
+            let supported = matches!(ctx.vm.heap.get(ctx.arg(0)), Some(DalvikObject::Instance { class_name, .. }) if class_name.contains("SSLSocket"));
+            Some(ctx.ok_bool(supported))
+        }
+
+        ("android/net/ssl/SSLSockets", "setUseSessionTickets") => Some(ctx.ok_void()),
+
+        ("android/security/NetworkSecurityPolicy", "getInstance") => {
+            let id = alloc_instance(ctx.vm, "Landroid/security/NetworkSecurityPolicy;", &[]);
+            Some(ctx.ok_val(id as u64))
+        }
+
+        ("android/security/NetworkSecurityPolicy", "isCleartextTrafficPermitted") => {
+            // No application manifest or network security config
+            // exists in this VM, so no cleartext policy restricts it.
+            Some(ctx.ok_bool(true))
+        }
+
+        ("javax/net/ssl/SSLSocket", "setHostname") => {
+            set_field(ctx.vm, ctx.this(), "peerHost", ctx.arg(1));
+            Some(ctx.ok_void())
+        }
+
+        ("javax/net/ssl/SSLSocket", "getApplicationProtocol") => {
+            if field_u32(ctx.vm, ctx.this(), "handshakeDone") == 0 {
+                return Some(ctx.ok_val(0));
+            }
+            let id = ctx.vm.heap.alloc_string("http/1.1");
+            Some(ctx.ok_val(id as u64))
+        }
+
+        ("javax/net/ssl/SSLSocket", "setApplicationProtocols") => {
+            set_field(ctx.vm, ctx.this(), "applicationProtocols", ctx.arg(1));
+            Some(ctx.ok_void())
+        }
+
+        ("javax/net/ssl/SSLSocket", "getHandshakeApplicationProtocol") => {
+            let id = ctx.vm.heap.alloc_string("http/1.1");
+            Some(ctx.ok_val(id as u64))
+        }
+
+        ("android/net/http/X509TrustManagerExtensions", "<init>") => {
+            if ctx.arg(1) == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            set_field(ctx.vm, ctx.this(), "trustManager", ctx.arg(1));
+            Some(ctx.ok_void())
+        }
+
+        ("android/net/http/X509TrustManagerExtensions", "checkServerTrusted")
+        | ("android/net/http/X509TrustManagerExtensions", "checkClientTrusted") => {
+            let manager = field_u32(ctx.vm, ctx.this(), "trustManager");
+            let chain_id = ctx.arg(1);
+            if field_u32(ctx.vm, manager, "defaultTrust") != 0 {
+                let chain: Vec<Vec<u8>> = object_array_ids(ctx.vm, chain_id).iter().map(|&cert| {
+                    let der_id = field_u32(ctx.vm, cert, crate::vm::FIELD_ENCODED);
+                    match ctx.vm.heap.get(der_id) {
+                        Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => to_u8_vec(b),
+                        _ => Vec::new(),
+                    }
+                }).collect();
+                if let Err(e) = verify_default_trust(&chain) {
+                    return Some(Err(e));
+                }
+            } else {
+                let result = crate::interp::invoke_instance_method_sig(
+                    ctx.vm, manager, ctx.method, &[chain_id, ctx.arg(2)],
+                    Some("([Ljava/security/cert/X509Certificate;Ljava/lang/String;)V"),
+                );
+                if let Err(e) = result {
+                    return Some(Err(e));
+                }
+            }
+            let certs = object_array_ids(ctx.vm, chain_id);
+            let list = alloc_instance(ctx.vm, "Ljava/util/ArrayList;", &[]);
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(list) {
+                fields.set_coll_len(certs.len());
+                for (i, cert) in certs.iter().enumerate() {
+                    fields.set_elem(i, *cert);
+                }
+            }
+            Some(ctx.ok_val(list as u64))
+        }
+
+        ("java/net/IDN", "toASCII") => {
+            let input = ctx.string_arg(0);
+            let mut labels = Vec::new();
+            for label in input.split('.') {
+                if label.is_ascii() {
+                    labels.push(label.to_string());
+                } else {
+                    labels.push(format!("xn--{}", punycode_encode(&label.to_lowercase())));
+                }
+            }
+            let id = ctx.vm.heap.alloc_string(&labels.join("."));
+            Some(ctx.ok_val(id as u64))
+        }
+
+        ("java/net/IDN", "toUnicode") => {
+            let input = ctx.string_arg(0);
+            let mut labels = Vec::new();
+            for label in input.split('.') {
+                match label.strip_prefix("xn--").and_then(punycode_decode) {
+                    Some(decoded) => labels.push(decoded),
+                    None => labels.push(label.to_string()),
+                }
+            }
+            let id = ctx.vm.heap.alloc_string(&labels.join("."));
+            Some(ctx.ok_val(id as u64))
+        }
+
+        ("java/net/Socket", "isInputShutdown") => {
+            Some(ctx.ok_bool(field_u32(ctx.vm, ctx.this(), "inputShutdown") != 0))
+        }
+
+        ("java/net/Socket", "isOutputShutdown") => {
+            Some(ctx.ok_bool(field_u32(ctx.vm, ctx.this(), "outputShutdown") != 0))
+        }
+
+        ("java/net/Socket", "shutdownInput") | ("java/net/Socket", "shutdownOutput") => {
+            let handle = field_u32(ctx.vm, ctx.this(), "handle");
+            let how = if ctx.method == "shutdownInput" {
+                std::net::Shutdown::Read
+            } else {
+                std::net::Shutdown::Write
+            };
+            match lookup_socket(ctx.vm, handle) {
+                Some(stream_arc) => {
+                    let stream = match stream_arc.lock() {
+                        Ok(stream) => stream,
+                        Err(e) => return Some(Err(e.to_string())),
+                    };
+                    if let Err(e) = stream.tcp().shutdown(how) {
+                        return Some(Err(format!("java.net.SocketException: {e}")));
+                    }
+                }
+                None => return Some(Err("java.net.SocketException: Socket is closed".to_string())),
+            }
+            let name = if ctx.method == "shutdownInput" { "inputShutdown" } else { "outputShutdown" };
+            set_field(ctx.vm, ctx.this(), name, 1);
+            Some(ctx.ok_void())
+        }
+
+        ("java/net/Socket", "setKeepAlive") => {
+            set_field(ctx.vm, ctx.this(), "keepAlive", ctx.arg(1));
+            Some(ctx.ok_void())
+        }
+
+        ("java/net/Socket", "getKeepAlive") => {
+            Some(ctx.ok_bool(field_u32(ctx.vm, ctx.this(), "keepAlive") != 0))
+        }
+
+        ("java/net/Socket", "setReuseAddress") => {
+            set_field(ctx.vm, ctx.this(), "reuseAddress", ctx.arg(1));
+            Some(ctx.ok_void())
+        }
+
+        ("java/net/Socket", "getReuseAddress") => {
+            Some(ctx.ok_bool(field_u32(ctx.vm, ctx.this(), "reuseAddress") != 0))
+        }
+
+        ("java/net/Socket", "setSoLinger") => {
+            set_field(ctx.vm, ctx.this(), "soLingerOn", ctx.arg(1));
+            set_field(ctx.vm, ctx.this(), "soLinger", ctx.arg(2));
+            Some(ctx.ok_void())
+        }
+
+        ("java/net/Socket", "getSoLinger") => {
+            if field_u32(ctx.vm, ctx.this(), "soLingerOn") == 0 {
+                return Some(Ok(Some((-1i32) as u32 as u64)));
+            }
+            Some(ctx.ok_val(field_u32(ctx.vm, ctx.this(), "soLinger") as u64))
+        }
+
+        ("java/net/Socket", "setReceiveBufferSize") => {
+            if ctx.arg_i32(1) <= 0 {
+                return Some(Err("java.lang.IllegalArgumentException: invalid receive size".to_string()));
+            }
+            set_field(ctx.vm, ctx.this(), "receiveBufferSize", ctx.arg(1));
+            Some(ctx.ok_void())
+        }
+
+        ("java/net/Socket", "getReceiveBufferSize") => {
+            let size = field_u32(ctx.vm, ctx.this(), "receiveBufferSize");
+            Some(ctx.ok_val(if size == 0 { 65536 } else { size } as u64))
+        }
+
+        ("java/net/Socket", "setSendBufferSize") => {
+            if ctx.arg_i32(1) <= 0 {
+                return Some(Err("java.lang.IllegalArgumentException: invalid send size".to_string()));
+            }
+            set_field(ctx.vm, ctx.this(), "sendBufferSize", ctx.arg(1));
+            Some(ctx.ok_void())
+        }
+
+        ("java/net/Socket", "getSendBufferSize") => {
+            let size = field_u32(ctx.vm, ctx.this(), "sendBufferSize");
+            Some(ctx.ok_val(if size == 0 { 65536 } else { size } as u64))
+        }
+
+        ("java/net/Socket", "setTrafficClass") => {
+            set_field(ctx.vm, ctx.this(), "trafficClass", ctx.arg(1));
+            Some(ctx.ok_void())
+        }
+
+        ("java/net/Socket", "getTrafficClass") => {
+            Some(ctx.ok_val(field_u32(ctx.vm, ctx.this(), "trafficClass") as u64))
+        }
+
+        ("java/net/Socket", "setOOBInline") => {
+            set_field(ctx.vm, ctx.this(), "oobInline", ctx.arg(1));
+            Some(ctx.ok_void())
+        }
+
+        ("java/net/Socket", "getOOBInline") => {
+            Some(ctx.ok_bool(field_u32(ctx.vm, ctx.this(), "oobInline") != 0))
+        }
+
+        ("java/net/Socket", "setPerformancePreferences") => Some(ctx.ok_void()),
+
         _ => None,
     }
 }
@@ -4506,5 +5517,60 @@ mod tests {
         assert!(call(&mut vm, "java/net/URLConnection", "getOutputStream", "L", None, false, &[output_conn]).unwrap_err().contains("ProtocolException"));
 
         server.join().unwrap();
+    }
+
+    #[test]
+    fn idn_punycode_roundtrip() {
+        let mut vm = Vm::new();
+        let input = vm.heap.alloc_string("m\u{fc}nchen.example");
+        let ascii = call(&mut vm, "java/net/IDN", "toASCII", "LL", None, true, &[input]).unwrap().unwrap();
+        assert_eq!(string_value(&vm, ascii).as_deref(), Some("xn--mnchen-3ya.example"));
+        let back = call(&mut vm, "java/net/IDN", "toUnicode", "LL", None, true, &[ascii as u32]).unwrap().unwrap();
+        assert_eq!(string_value(&vm, back).as_deref(), Some("m\u{fc}nchen.example"));
+        let plain = vm.heap.alloc_string("127.0.0.1");
+        let same = call(&mut vm, "java/net/IDN", "toASCII", "LL", None, true, &[plain]).unwrap().unwrap();
+        assert_eq!(string_value(&vm, same).as_deref(), Some("127.0.0.1"));
+    }
+
+    #[test]
+    fn socket_factory_and_proxy_selector_defaults() {
+        let mut vm = Vm::new();
+        let factory = call(&mut vm, "javax/net/SocketFactory", "getDefault", "L", None, true, &[]).unwrap().unwrap() as u32;
+        let socket = call(&mut vm, "javax/net/SocketFactory", "createSocket", "L", Some("()Ljava/net/Socket;"), false, &[factory]).unwrap().unwrap() as u32;
+        assert_eq!(call(&mut vm, "java/net/Socket", "isConnected", "Z", None, false, &[socket]).unwrap(), Some(0));
+        assert_eq!(call(&mut vm, "java/net/Socket", "isInputShutdown", "Z", None, false, &[socket]).unwrap(), Some(0));
+
+        let selector = call(&mut vm, "java/net/ProxySelector", "getDefault", "L", None, true, &[]).unwrap().unwrap() as u32;
+        let uri = make_uri(&mut vm, "http://127.0.0.1/");
+        let list = call(&mut vm, "java/net/ProxySelector", "select", "LL", None, false, &[selector, uri]).unwrap().unwrap() as u32;
+        let elems = vm.heap.coll_elems(list).unwrap();
+        assert_eq!(elems.len(), 1);
+        assert_eq!(elems[0] as u64, vm.get_static_field("Ljava/net/Proxy;", "NO_PROXY"));
+        let direct = vm.get_static_field("Ljava/net/Proxy$Type;", "DIRECT");
+        assert_ne!(direct, 0);
+        assert_eq!(call(&mut vm, "java/net/Proxy", "type", "L", None, false, &[elems[0]]).unwrap(), Some(direct));
+    }
+
+    #[test]
+    fn ssl_context_and_default_trust_manager() {
+        let mut vm = Vm::new();
+        let protocol = vm.heap.alloc_string("TLS");
+        let context = call(&mut vm, "javax/net/ssl/SSLContext", "getInstance", "LL", None, true, &[protocol]).unwrap().unwrap() as u32;
+        call(&mut vm, "javax/net/ssl/SSLContext", "init", "VLLL", None, false, &[context, 0, 0, 0]).unwrap();
+        let factory = call(&mut vm, "javax/net/ssl/SSLContext", "getSocketFactory", "L", None, false, &[context]).unwrap().unwrap() as u32;
+        assert_ne!(factory, 0);
+        let bad = vm.heap.alloc_string("NoSuchProtocol");
+        assert!(call(&mut vm, "javax/net/ssl/SSLContext", "getInstance", "LL", None, true, &[bad]).unwrap_err().contains("NoSuchAlgorithmException"));
+
+        let algorithm = vm.heap.alloc_string("PKIX");
+        let tmf = call(&mut vm, "javax/net/ssl/TrustManagerFactory", "getInstance", "LL", None, true, &[algorithm]).unwrap().unwrap() as u32;
+        call(&mut vm, "javax/net/ssl/TrustManagerFactory", "init", "VL", Some("(Ljava/security/KeyStore;)V"), false, &[tmf, 0]).unwrap();
+        let managers = call(&mut vm, "javax/net/ssl/TrustManagerFactory", "getTrustManagers", "L", None, false, &[tmf]).unwrap().unwrap() as u32;
+        let manager_ids = object_array_ids(&vm, managers);
+        assert_eq!(manager_ids.len(), 1);
+        assert_eq!(field_u32(&vm, manager_ids[0], "defaultTrust"), 1);
+
+        assert!(verify_default_trust(&[]).unwrap_err().contains("CertificateException"));
+        assert!(verify_default_trust(&[vec![0x30, 0x00]]).unwrap_err().contains("CertificateException"));
     }
 }
