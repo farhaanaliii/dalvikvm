@@ -18,10 +18,23 @@ A single Rust binary that executes dex bytecode on Windows and Linux, runs dex-p
 > [!IMPORTANT]
 > dalvikvm is an independent, clean-room reimplementation written from scratch in Rust. It is not affiliated with, endorsed by, or sponsored by Google LLC or the Android Open Source Project. Android, Dalvik, and ART are trademarks of Google LLC, used here only to describe compatibility. No Google or Android Open Source Project source code is included in this repository. See [NOTICE](NOTICE) for details.
 
+Install on Windows, in PowerShell:
+
+```powershell
+irm https://farhaanaliii.github.io/dalvikvm/install.ps1 | iex
+```
+
+Install on Linux x86_64 and arm64:
+
 ```bash
-cargo build --release
-./target/release/dalvikvm -cp classes.dex com.example.Main
-./target/release/dalvikvm -cp d8.dex com.android.tools.r8.D8 --output ./build/ build/classes/
+curl -LsSf https://farhaanaliii.github.io/dalvikvm/install.sh | sh
+```
+
+Then run dex:
+
+```bash
+dalvikvm -cp classes.dex com.example.Main
+dalvikvm -cp d8.dex com.android.tools.r8.D8 --output ./build/ build/classes/
 ```
 
 **Website and docs:** [Install](docs/install.md) ·
@@ -179,6 +192,20 @@ Core `java.util` data structures (`HashMap`, `TreeMap`, `LinkedHashMap`, `HashSe
 ## Quickstart
 
 ### Download (beta)
+
+One-command install, Windows PowerShell:
+
+```powershell
+irm https://farhaanaliii.github.io/dalvikvm/install.ps1 | iex
+```
+
+One-command install, Linux x86_64 and arm64:
+
+```bash
+curl -LsSf https://farhaanaliii.github.io/dalvikvm/install.sh | sh
+```
+
+The installer verifies the archive SHA256, installs into your user bin folder, and prints the version banner. See [Install](docs/install.md) for pinning a version and manual downloads.
 
 Prebuilt beta archives are attached to the prerelease on the
 [GitHub releases page](https://github.com/farhaanaliii/dalvikvm/releases):
