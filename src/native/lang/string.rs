@@ -1618,6 +1618,15 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                         }
                     }
 
+                    // String(int[] codePoints, int offset, int count)
+                    Some(DalvikObject::Array { data: ArrayData::Int(cps), .. }) => {
+                        cps.iter()
+                            .skip(offset)
+                            .take(count)
+                            .map(|&cp| char::from_u32(cp as u32).unwrap_or('\u{FFFD}'))
+                            .collect()
+                    }
+
                     _ => String::new(),
                 }
             } else if ctx.args.len() >= 5 {
