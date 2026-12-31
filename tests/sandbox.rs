@@ -4,7 +4,7 @@ use std::time::Duration;
 use dalvikvm::vm::{SandboxPolicy, SandboxStats, SandboxTrap, SandboxTrapKind, Vm};
 
 enum Outcome {
-    Done(String, Option<SandboxStats>),
+    Done(String),
     GuestError(String),
     Trap(SandboxTrapKind, String, Option<SandboxStats>),
 }
@@ -29,7 +29,7 @@ fn run(source: &str, policy: Option<SandboxPolicy>) -> Outcome {
     }));
 
     match result {
-        Ok(Ok(_)) => Outcome::Done(vm.stdout_buffer.take().unwrap(), vm.sandbox_stats()),
+        Ok(Ok(_)) => Outcome::Done(vm.stdout_buffer.take().unwrap()),
         Ok(Err(err)) => Outcome::GuestError(err),
         Err(payload) => match payload.downcast::<SandboxTrap>() {
             Ok(trap) => {
@@ -52,14 +52,14 @@ fn expect_trap(source: &str, policy: SandboxPolicy, kind: SandboxTrapKind) -> (S
             assert_eq!(got, kind);
             (stdout, stats.unwrap())
         }
-        Outcome::Done(stdout, _) => panic!("expected {:?} trap, ran clean with stdout {:?}", kind, stdout),
+        Outcome::Done(stdout) => panic!("expected {:?} trap, ran clean with stdout {:?}", kind, stdout),
         Outcome::GuestError(err) => panic!("expected {:?} trap, guest error {}", kind, err),
     }
 }
 
 fn expect_done(source: &str, policy: Option<SandboxPolicy>) -> String {
     match run(source, policy) {
-        Outcome::Done(stdout, _) => stdout,
+        Outcome::Done(stdout) => stdout,
         Outcome::GuestError(err) => panic!("expected clean run, guest error {}", err),
         Outcome::Trap(kind, _, _) => panic!("expected clean run, trap {:?}", kind),
     }
