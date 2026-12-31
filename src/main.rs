@@ -1050,12 +1050,42 @@ fn run() -> i32 {
     if sandbox_worker {
         #[cfg(unix)]
         {
-            if let Err(message) = dalvikvm::sandbox_process::install_seccomp() {
-                eprintln!("dalvikvm: sandbox isolation failed: {}", message);
-                return finish(1, None, vm.sandbox_stats());
+            let policy = vm.sandbox_policy().cloned().unwrap_or_default();
+            let net_allowed = !policy.allow_hosts.is_empty()
+                || policy.allow_native.iter().any(|entry| entry.starts_with("java/net/") || entry.starts_with("javax/net/") || entry.starts_with("sun/net/") || entry.contains("Socket"));
+            // Landlock TCP port scope only when every allow-host
+            // named a port; any portless allow or allowlisted
+            // socket native leaves connect unhandled at OS level
+            // with the layer 1 host check still applying.
+            let mut net_ports = Vec::new();
+            if net_allowed && !policy.allow_hosts.is_empty() && policy.allow_native.is_empty() {
+                for entry in &policy.allow_hosts {
+                    match entry.rsplit_once(':') {
+                        Some((_, port)) if port.parse::<u16>().is_ok() => net_ports.push(port.parse::<u16>().unwrap()),
+                        _ => {
+                            net_ports.clear();
+                            break;
+                        }
+                    }
+                }
             }
-            if let Some(stream) = WORKER_IPC.lock().unwrap().as_mut() {
-                dalvikvm::sandbox_process::send_running(stream);
+            let mut read_roots: Vec<std::path::PathBuf> = split_paths(&bootclasspath).into_iter().map(std::path::PathBuf::from).collect();
+            read_roots.extend(split_paths(&classpath).into_iter().map(std::path::PathBuf::from));
+            let mut write_roots = policy.allow_roots.clone();
+            if let Ok(cwd) = std::env::current_dir() {
+                write_roots.push(cwd);
+            }
+            let request = dalvikvm::sandbox_process::HardenRequest { read_roots, write_roots, net_allowed, net_ports };
+            match dalvikvm::sandbox_process::harden_worker(&request) {
+                Ok(hardening) => {
+                    if let Some(stream) = WORKER_IPC.lock().unwrap().as_mut() {
+                        dalvikvm::sandbox_process::send_running_report(stream, &hardening);
+                    }
+                }
+                Err(message) => {
+                    eprintln!("dalvikvm: sandbox isolation failed: {}", message);
+                    return finish(1, None, vm.sandbox_stats());
+                }
             }
         }
     }

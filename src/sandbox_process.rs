@@ -76,6 +76,40 @@ impl Default for SandboxLimits {
 /// Default broker output cap when the policy sets no output quota.
 pub const DEFAULT_OUTPUT_CAP: u64 = 16 * 1024 * 1024;
 
+/// What the worker may still reach at OS level after hardening.
+/// Read roots are the classpath and bootclasspath entries;
+/// write roots are the layer 1 allow roots plus the worker cwd.
+/// Network syscalls and TCP connect exist only when
+/// `net_allowed`; `net_ports` empty with network allowed means
+/// any port (an allow-host without a port, or an allowlisted
+/// socket native), otherwise Landlock restricts TCP connect to
+/// exactly those ports and TCP bind is always denied.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HardenRequest {
+    pub read_roots: Vec<std::path::PathBuf>,
+    pub write_roots: Vec<std::path::PathBuf>,
+    pub net_allowed: bool,
+    pub net_ports: Vec<u16>,
+}
+
+/// Named result of worker hardening, printed by the broker in
+/// the isolation line. Values carry no spaces: for example
+/// `landlock=applied-abi8`, `landlock=unavailable-enosys`,
+/// `seccomp=allowlist-net-off`, `seccomp=unavailable-macos`,
+/// `uid=nobody`, `uid=mapped-root`, `uid=host`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkerHardening {
+    pub landlock: String,
+    pub seccomp: String,
+    pub uid: String,
+}
+
+impl WorkerHardening {
+    pub fn report(&self) -> String {
+        format!("landlock={} seccomp={} uid={}", self.landlock, self.seccomp, self.uid)
+    }
+}
+
 /// One worker result frame: exit code, trap kind name (`-` when
 /// none), and the layer 1 counters at exit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -236,23 +270,25 @@ mod unix {
         #[cfg(target_os = "linux")]
         fn chown(path: *const i8, owner: u32, group: u32) -> i32;
         #[cfg(target_os = "linux")]
+        fn signal(signum: i32, handler: usize) -> usize;
+        #[cfg(target_os = "linux")]
         fn pipe2(fds: *mut i32, flags: i32) -> i32;
     }
 
     // Namespace result mask written by the pre_exec child to the
     // broker on fd 9 before exec. Bits name what actually
     // applied; the broker prints them in the isolation line.
-    const NS_USER: u16 = 1 << 0;
-    const NS_UIDMAP: u16 = 1 << 1;
-    const NS_MOUNT: u16 = 1 << 2;
-    const NS_NET: u16 = 1 << 3;
-    const NS_PID: u16 = 1 << 4;
-    const NS_UTS: u16 = 1 << 5;
-    const NS_IPC: u16 = 1 << 6;
-    const NS_PROC_MASK: u16 = 1 << 7;
-    const NS_SYS_MASK: u16 = 1 << 8;
+    pub(crate) const NS_USER: u16 = 1 << 0;
+    pub(crate) const NS_UIDMAP: u16 = 1 << 1;
+    pub(crate) const NS_MOUNT: u16 = 1 << 2;
+    pub(crate) const NS_NET: u16 = 1 << 3;
+    pub(crate) const NS_PID: u16 = 1 << 4;
+    pub(crate) const NS_UTS: u16 = 1 << 5;
+    pub(crate) const NS_IPC: u16 = 1 << 6;
+    pub(crate) const NS_PROC_MASK: u16 = 1 << 7;
+    pub(crate) const NS_SYS_MASK: u16 = 1 << 8;
 
-    fn namespace_names(mask: u16) -> String {
+    pub(crate) fn namespace_names(mask: u16) -> String {
         let mut names = Vec::new();
         if mask & NS_USER != 0 {
             names.push(if mask & NS_UIDMAP != 0 { "user+uidmap" } else { "user-nomap" });
@@ -391,9 +427,15 @@ mod unix {
                     if status & 0x7f == 0 {
                         _exit((status >> 8) & 0xff);
                     }
-                    let signal = status & 0x7f;
-                    kill(getpid(), signal);
-                    _exit(128 + signal);
+                    let signum = status & 0x7f;
+                    // Reset to default first: the Rust runtime
+                    // catches SIGSEGV/SIGABRT for stack-overflow
+                    // reporting, and a caught re-raise would exit
+                    // 128+signal instead of dying by the signal
+                    // the broker names.
+                    signal(signum, 0);
+                    kill(getpid(), signum);
+                    _exit(128 + signum);
                 }
             }
             if mask & NS_MOUNT != 0 {
@@ -786,7 +828,7 @@ mod unix {
                 }
                 Ok(code)
             }
-            None => Err("worker exited without a result frame".to_string()),
+            None => Err(format!("worker exited without a result frame (exit code {}; memory limit {} bytes may have been hit)", code, limits.memory_bytes)),
         }
     }
 
@@ -828,59 +870,501 @@ mod unix {
         set_limit(RLIMIT_CORE, 0)
     }
 
-    // Seccomp deny list: syscalls guest code has no legitimate
-    // use for in this VM (exec, ptrace, mount, modules, reboot,
-    // swap, hostname, handle-based open, cross-process memory,
-    // keyring, bpf, perf, userfaultfd, io_uring). EPERM, not
-    // kill, so an unexpected caller fails visibly instead of
-    // taking the worker down unnamed.
+    // Seccomp allowlist: default EPERM, arch checked first so a
+    // foreign-arch or x32 syscall number cannot alias an allowed
+    // one. Only syscalls the worker needs after loading are
+    // allowed; exec, ptrace, mount, module, reboot, keyring,
+    // bpf, cross-process memory, handle-based open, io_uring,
+    // and every other unlisted syscall fail with EPERM, visibly,
+    // instead of taking the worker down unnamed. Argument checks
+    // in the filter: clone only for threads (no new namespaces),
+    // prctl only for thread naming, tgkill only to this process,
+    // mmap/mprotect never writable+executable together, socket
+    // only inet/inet6/unix/netlink and never raw. clone3 and
+    // openat2 return ENOSYS so glibc falls back to the checked
+    // clone and openat forms instead of failing thread creation.
+    // Socket syscalls are in the list only when the policy
+    // allows network; Landlock and the net namespace are the
+    // other two network layers. sendto is always allowed: the
+    // broker IPC stream is a Unix socket and its result frame
+    // is written after the filter installs, while socket
+    // creation itself stays denied with network off.
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    const DENIED_SYSCALLS: &[u32] = &[59, 322, 101, 165, 166, 155, 161, 169, 175, 313, 176, 246, 320, 167, 168, 170, 171, 172, 173, 303, 304, 310, 311, 248, 249, 250, 321, 298, 323, 425, 426, 427];
+    pub(crate) mod syscalls {
+        pub const AUDIT_ARCH: u32 = 0xc000_003e;
+        pub const CLONE: u32 = 56;
+        pub const CLONE3: u32 = 435;
+        pub const OPENAT2: u32 = 437;
+        pub const PRCTL: u32 = 157;
+        pub const TGKILL: u32 = 234;
+        pub const MMAP: u32 = 9;
+        pub const MPROTECT: u32 = 10;
+        pub const SOCKET: u32 = 41;
+        pub const ARCH_PRCTL: Option<u32> = Some(158);
+        // read, write, close, fstat, poll, lseek, rt_sigaction,
+        // rt_sigprocmask, rt_sigreturn, ioctl, pread64, pwrite64,
+        // readv, writev, access, pipe, select, sched_yield,
+        // mremap, msync, mincore, madvise, dup, dup2, nanosleep,
+        // getpid, sendfile, exit, uname, fcntl, flock, fsync,
+        // fdatasync, truncate, ftruncate, getcwd, getuid, getgid,
+        // geteuid, getegid, getppid, getrlimit, getrusage,
+        // sysinfo, times, gettimeofday, arch_prctl is checked
+        // separately, sigaltstack, statfs, fstatfs,
+        // sched_getparam, sched_getscheduler, gettid, futex,
+        // sched_setaffinity, sched_getaffinity, set_tid_address,
+        // restart_syscall, fadvise64, clock_gettime,
+        // clock_getres, exit_group, epoll_ctl, tgkill is checked
+        // separately, utimensat, epoll_pwait, eventfd2,
+        // epoll_create1, dup3, pipe2, preadv, pwritev, prlimit64,
+        // getcpu, clock_nanosleep, openat, mkdirat, unlinkat,
+        // symlinkat, readlinkat, fchmodat, faccessat, pselect6,
+        // ppoll, set_robust_list, get_robust_list, fallocate,
+        // timerfd is absent, newfstatat, fchmod is below with the
+        // file family, getdents64, renameat, renameat2,
+        // getrandom, copy_file_range, statx, rseq, faccessat2,
+        // epoll_pwait2, futex_waitv. Sorted, unique.
+        pub const ALLOWED: &[u32] = &[
+            0, 1, 3, 5, 7, 8, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 32, 33, 35, 39, 40, 44, 60, 63, 72, 73, 74, 75, 76, 77, 79, 91, 96, 97, 98, 99, 100, 102, 104, 107, 108, 110, 131, 137, 138, 143, 145, 186, 202, 203, 204, 217, 218, 219, 221, 228, 229, 230, 231, 233, 257, 258, 263, 264, 265, 266, 267, 268, 269, 270, 271, 273, 274, 280, 281, 285, 290, 291, 292, 293, 295, 296, 302, 309, 316, 318, 324, 326, 332, 334, 439, 441, 449,
+        ];
+        // socket is checked separately; connect, accept, sendto,
+        // recvfrom, sendmsg, recvmsg, shutdown, bind, listen,
+        // getsockname, getpeername, socketpair, setsockopt,
+        // getsockopt, accept4, recvmmsg, sendmmsg.
+        pub const ALLOWED_NET: &[u32] = &[42, 43, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 288, 299, 307];
+    }
     #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
-    const DENIED_SYSCALLS: &[u32] = &[221, 281, 117, 40, 39, 41, 51, 142, 105, 273, 106, 104, 224, 225, 161, 162, 265, 264, 270, 271, 217, 218, 219, 280, 241, 282, 425, 426, 427];
+    pub(crate) mod syscalls {
+        pub const AUDIT_ARCH: u32 = 0xc000_00b7;
+        pub const CLONE: u32 = 220;
+        pub const CLONE3: u32 = 435;
+        pub const OPENAT2: u32 = 437;
+        pub const PRCTL: u32 = 167;
+        pub const TGKILL: u32 = 131;
+        pub const MMAP: u32 = 222;
+        pub const MPROTECT: u32 = 226;
+        pub const SOCKET: u32 = 198;
+        pub const ARCH_PRCTL: Option<u32> = None;
+        // asm-generic numbers for the same syscall set as x86_64,
+        // minus the legacy forms aarch64 does not have (access,
+        // select, poll, dup2, pipe, arch_prctl). Sorted, unique.
+        pub const ALLOWED: &[u32] = &[
+            17, 19, 20, 21, 22, 23, 24, 25, 29, 32, 34, 35, 36, 37, 38, 43, 44, 45, 46, 47, 48, 52, 53, 56, 57, 59, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 78, 79, 80, 82, 83, 88, 93, 94, 96, 98, 99, 100, 101, 113, 114, 115, 120, 121, 122, 123, 124, 128, 132, 134, 135, 139, 153, 160, 163, 165, 168, 169, 172, 173, 174, 175, 176, 177, 178, 179, 206, 214, 215, 216, 223, 227, 232, 233, 261, 276, 278, 283, 285, 291, 293, 439, 441, 449,
+        ];
+        pub const ALLOWED_NET: &[u32] = &[199, 200, 201, 202, 203, 204, 205, 207, 208, 209, 210, 211, 212, 242, 243, 269];
+    }
 
     #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
-    pub fn install_seccomp() -> Result<(), String> {
-        // Classic BPF over seccomp_data: load nr (offset 0), for
-        // each denied number jump to the EPERM return, else allow.
-        #[repr(C)]
-        struct SockFilter { code: u16, jt: u8, jf: u8, k: u32 }
-        #[repr(C)]
-        struct SockFprog { len: u16, filter: *const SockFilter }
-        const BPF_LD_W_ABS: u16 = 0x20;
-        const BPF_JMP_JEQ_K: u16 = 0x15;
-        const BPF_RET_K: u16 = 0x06;
-        const SECCOMP_RET_ALLOW: u32 = 0x7fff_0000;
-        const SECCOMP_RET_ERRNO_EPERM: u32 = 0x0005_0000 | 1;
+    #[repr(C)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) struct SockFilter {
+        pub(crate) code: u16,
+        pub(crate) jt: u8,
+        pub(crate) jf: u8,
+        pub(crate) k: u32,
+    }
 
-        let mut program = Vec::with_capacity(DENIED_SYSCALLS.len() + 3);
-        program.push(SockFilter { code: BPF_LD_W_ABS, jt: 0, jf: 0, k: 0 });
-        for (index, &nr) in DENIED_SYSCALLS.iter().enumerate() {
-            let remaining = (DENIED_SYSCALLS.len() - index) as u8;
-            program.push(SockFilter { code: BPF_JMP_JEQ_K, jt: remaining, jf: 0, k: nr });
+    // Build the allowlist filter. Pure, so unit tests pin the
+    // arch check, the ENOSYS fallbacks, the argument checks, and
+    // that every jump lands inside the program.
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    pub(crate) fn seccomp_program(net_allowed: bool, pid: u32) -> Vec<SockFilter> {
+        const LD_W_ABS: u16 = 0x20;
+        const JEQ_K: u16 = 0x15;
+        const JGE_K: u16 = 0x35;
+        const AND_K: u16 = 0x54;
+        const RET_K: u16 = 0x06;
+        const ALLOW: u32 = 0x7fff_0000;
+        const EPERM: u32 = 0x0005_0000 | 1;
+        const ENOSYS: u32 = 0x0005_0000 | 38;
+        // seccomp_data offsets: nr 0, arch 4, args[0] 16,
+        // args[1] 24, args[2] 32 (low halves).
+        let insn = |code: u16, jt: u8, jf: u8, k: u32| SockFilter { code, jt, jf, k };
+        let mut program = vec![
+            insn(LD_W_ABS, 0, 0, 4),
+            insn(JEQ_K, 1, 0, syscalls::AUDIT_ARCH),
+            insn(RET_K, 0, 0, EPERM),
+            insn(LD_W_ABS, 0, 0, 0),
+            // x32 and any foreign high-bit numbering: EPERM.
+            insn(JGE_K, 0, 1, 0x4000_0000),
+            insn(RET_K, 0, 0, EPERM),
+        ];
+        // Special forms: JEQ nr skips the check block on no
+        // match; the block returns ALLOW or an errno.
+        let mut special = |nr: u32, block: &[SockFilter]| {
+            program.push(insn(JEQ_K, 0, block.len() as u8, nr));
+            program.extend_from_slice(block);
+        };
+        special(syscalls::CLONE3, &[insn(RET_K, 0, 0, ENOSYS)]);
+        special(syscalls::OPENAT2, &[insn(RET_K, 0, 0, ENOSYS)]);
+        // clone: CLONE_THREAD set and no CLONE_NEW* flag.
+        special(syscalls::CLONE, &[
+            insn(LD_W_ABS, 0, 0, 16),
+            insn(AND_K, 0, 0, 0x7e03_0080),
+            insn(JEQ_K, 1, 0, 0x0001_0000),
+            insn(RET_K, 0, 0, EPERM),
+            insn(RET_K, 0, 0, ALLOW),
+        ]);
+        // prctl: PR_SET_NAME / PR_GET_NAME only.
+        special(syscalls::PRCTL, &[
+            insn(LD_W_ABS, 0, 0, 16),
+            insn(JEQ_K, 2, 0, 15),
+            insn(JEQ_K, 1, 0, 16),
+            insn(RET_K, 0, 0, EPERM),
+            insn(RET_K, 0, 0, ALLOW),
+        ]);
+        // tgkill: this process only.
+        special(syscalls::TGKILL, &[
+            insn(LD_W_ABS, 0, 0, 16),
+            insn(JEQ_K, 1, 0, pid),
+            insn(RET_K, 0, 0, EPERM),
+            insn(RET_K, 0, 0, ALLOW),
+        ]);
+        if let Some(arch_prctl) = syscalls::ARCH_PRCTL {
+            // arch_prctl: ARCH_SET_FS / ARCH_GET_FS only, the
+            // TLS setup glibc does in a new thread.
+            special(arch_prctl, &[
+                insn(LD_W_ABS, 0, 0, 16),
+                insn(JEQ_K, 2, 0, 0x1002),
+                insn(JEQ_K, 1, 0, 0x1003),
+                insn(RET_K, 0, 0, EPERM),
+                insn(RET_K, 0, 0, ALLOW),
+            ]);
         }
-        program.push(SockFilter { code: BPF_RET_K, jt: 0, jf: 0, k: SECCOMP_RET_ALLOW });
-        program.push(SockFilter { code: BPF_RET_K, jt: 0, jf: 0, k: SECCOMP_RET_ERRNO_EPERM });
+        // mmap/mprotect: never PROT_WRITE|PROT_EXEC together.
+        for nr in [syscalls::MMAP, syscalls::MPROTECT] {
+            special(nr, &[
+                insn(LD_W_ABS, 0, 0, 32),
+                insn(AND_K, 0, 0, 0x6),
+                insn(JEQ_K, 0, 1, 0x6),
+                insn(RET_K, 0, 0, EPERM),
+                insn(RET_K, 0, 0, ALLOW),
+            ]);
+        }
+        if net_allowed {
+            // socket: AF_UNIX/AF_INET/AF_INET6/AF_NETLINK only
+            // (netlink is getaddrinfo interface enumeration),
+            // never SOCK_RAW.
+            special(syscalls::SOCKET, &[
+                insn(LD_W_ABS, 0, 0, 16),
+                insn(JEQ_K, 4, 0, 1),
+                insn(JEQ_K, 3, 0, 2),
+                insn(JEQ_K, 2, 0, 10),
+                insn(JEQ_K, 1, 0, 16),
+                insn(RET_K, 0, 0, EPERM),
+                insn(LD_W_ABS, 0, 0, 24),
+                insn(AND_K, 0, 0, 0xf),
+                insn(JEQ_K, 0, 1, 3),
+                insn(RET_K, 0, 0, EPERM),
+                insn(RET_K, 0, 0, ALLOW),
+            ]);
+        }
+        // The accumulator still holds nr on the fallthrough path:
+        // special blocks return, they never fall through.
+        let mut allowed: Vec<u32> = syscalls::ALLOWED.to_vec();
+        if net_allowed {
+            allowed.extend_from_slice(syscalls::ALLOWED_NET);
+            allowed.sort_unstable();
+        }
+        for (index, &nr) in allowed.iter().enumerate() {
+            let remaining = u8::try_from(allowed.len() - index).expect("allowlist jump fits u8");
+            program.push(insn(JEQ_K, remaining, 0, nr));
+        }
+        program.push(insn(RET_K, 0, 0, EPERM));
+        program.push(insn(RET_K, 0, 0, ALLOW));
+        program
+    }
 
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn install_seccomp_allowlist(net_allowed: bool) -> Result<String, String> {
+        #[repr(C)]
+        struct SockFprog {
+            len: u16,
+            filter: *const SockFilter,
+        }
+        let program = seccomp_program(net_allowed, std::process::id());
         let fprog = SockFprog { len: program.len() as u16, filter: program.as_ptr() };
+        unsafe extern "C" {
+            fn syscall(number: i64, ...) -> i64;
+        }
         // SAFETY: fprog points to the live program vector for the
-        // call; PR_SET_SECCOMP is 22, SECCOMP_MODE_FILTER is 2.
-        if unsafe { prctl(22, 2, &fprog as *const SockFprog as usize, 0, 0) } != 0 {
+        // call. seccomp(SECCOMP_SET_MODE_FILTER=1,
+        // SECCOMP_FILTER_FLAG_TSYNC=1, fprog) applies the filter
+        // to every thread, including the idle leader thread that
+        // only joins the VM thread; no_new_privs was set by the
+        // broker or the harden step. Syscall 317 on x86_64, 277
+        // on aarch64.
+        #[cfg(target_arch = "x86_64")]
+        const SYS_SECCOMP: i64 = 317;
+        #[cfg(target_arch = "aarch64")]
+        const SYS_SECCOMP: i64 = 277;
+        if unsafe { syscall(SYS_SECCOMP, 1u32, 1u32, &fprog as *const SockFprog) } != 0 {
             return Err(format!("seccomp install failed: {}", std::io::Error::last_os_error()));
+        }
+        Ok(if net_allowed { "allowlist-net-on".to_string() } else { "allowlist-net-off".to_string() })
+    }
+
+    /// Install the worker seccomp allowlist with network denied.
+    /// Embedders that allow network use `harden_worker` with the
+    /// full request instead. No-op success where seccomp does
+    /// not exist; the isolation report names that case.
+    pub fn install_seccomp() -> Result<(), String> {
+        #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+        {
+            install_seccomp_allowlist(false)?;
         }
         Ok(())
     }
 
-    #[cfg(not(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
-    pub fn install_seccomp() -> Result<(), String> {
-        // No seccomp on this platform; rlimits, process group,
-        // env scrub, and layer 1 still apply. Stated in docs.
-        Ok(())
+    // Landlock handled-access masks by ABI. FS rights: execute,
+    // write/read file, read dir, remove dir/file, make
+    // char/dir/reg/sock/fifo/block/sym, refer (ABI 2), truncate
+    // (ABI 3), ioctl dev (ABI 5). Net rights bind/connect TCP
+    // arrive at ABI 4, scoped abstract-unix and signal at ABI 6.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn landlock_handled(abi: i64) -> (u64, u64, u64, usize) {
+        let mut fs = (1u64 << 13) - 1;
+        if abi >= 2 {
+            fs |= 1 << 13;
+        }
+        if abi >= 3 {
+            fs |= 1 << 14;
+        }
+        if abi >= 5 {
+            fs |= 1 << 15;
+        }
+        let net = if abi >= 4 { 0b11 } else { 0 };
+        let scoped = if abi >= 6 { 0b11 } else { 0 };
+        let attr_size = if abi >= 6 { 24 } else if abi >= 4 { 16 } else { 8 };
+        (fs, net, scoped, attr_size)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn landlock_restrict(request: &HardenRequest) -> Result<String, String> {
+        const SYS_CREATE_RULESET: i64 = 444;
+        const SYS_ADD_RULE: i64 = 445;
+        const SYS_RESTRICT_SELF: i64 = 446;
+        const READ_FILE: u64 = 1 << 2;
+        const WRITE_FILE: u64 = 1 << 1;
+        const READ_DIR: u64 = 1 << 3;
+        const EXECUTE: u64 = 1 << 0;
+        unsafe extern "C" {
+            fn syscall(number: i64, ...) -> i64;
+            fn openat(dirfd: i32, path: *const i8, flags: i32, ...) -> i32;
+        }
+        // SAFETY: the version query passes NULL attr with the
+        // VERSION flag (1) and returns the ABI or -1 with errno;
+        // ruleset creation passes a live attr of the ABI size;
+        // path rules pass a packed attr naming an O_PATH fd
+        // opened from a NUL-terminated path and closed after.
+        unsafe {
+            let abi = syscall(SYS_CREATE_RULESET, std::ptr::null::<u8>(), 0usize, 1u32);
+            if abi < 0 {
+                let error = std::io::Error::last_os_error();
+                return match error.raw_os_error() {
+                    // ENOSYS: kernel without Landlock.
+                    // EOPNOTSUPP: Landlock disabled by LSM config.
+                    Some(38) => Ok("unavailable-enosys".to_string()),
+                    Some(95) => Ok("unavailable-disabled".to_string()),
+                    _ => Err(format!("landlock ABI query failed: {}", error)),
+                };
+            }
+            let (handled_fs, handled_net, scoped, attr_size) = landlock_handled(abi);
+            // TCP bind is denied whenever the ABI can express it.
+            // Connect is denied with no network, port-scoped when
+            // every allow-host named a port, and unhandled (any
+            // port, layer 1 host check still applies) otherwise.
+            let handle_net = if abi < 4 {
+                0
+            } else if !request.net_allowed || !request.net_ports.is_empty() {
+                handled_net
+            } else {
+                0b01
+            };
+            #[repr(C)]
+            struct RulesetAttr {
+                handled_fs: u64,
+                handled_net: u64,
+                scoped: u64,
+            }
+            let attr = RulesetAttr { handled_fs, handled_net: handle_net, scoped };
+            let ruleset = syscall(SYS_CREATE_RULESET, &attr as *const RulesetAttr, attr_size, 0u32);
+            if ruleset < 0 {
+                return Err(format!("landlock ruleset create failed: {}", std::io::Error::last_os_error()));
+            }
+            let ruleset = ruleset as i32;
+            let add_path = |path: &std::path::Path, rights: u64| -> Result<(), String> {
+                let Ok(text) = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()) else {
+                    return Ok(());
+                };
+                // O_PATH|O_CLOEXEC: name the hierarchy without
+                // opening it for access. A path that does not
+                // exist gets no rule and stays unreachable.
+                let fd = openat(-100, text.as_ptr(), 0o10000000 | 0o2000000);
+                if fd < 0 {
+                    return Ok(());
+                }
+                // The kernel rejects directory rights on a
+                // regular file or device with EINVAL; narrow the
+                // rule to file rights there.
+                let rights = {
+                    use std::os::unix::io::FromRawFd;
+                    // SAFETY: fd is the O_PATH descriptor just
+                    // opened; ManuallyDrop keeps ownership here
+                    // so the explicit close below stays the one
+                    // close.
+                    let file = std::mem::ManuallyDrop::new(std::fs::File::from_raw_fd(fd));
+                    match file.metadata() {
+                        Ok(meta) if meta.is_dir() => rights,
+                        _ => rights & (READ_FILE | WRITE_FILE | EXECUTE | (1 << 14)),
+                    }
+                };
+                #[repr(C, packed)]
+                struct PathBeneath {
+                    allowed: u64,
+                    parent_fd: i32,
+                }
+                let rule = PathBeneath { allowed: rights & handled_fs, parent_fd: fd };
+                let added = syscall(SYS_ADD_RULE, ruleset, 1u32, &rule as *const PathBeneath, 0u32);
+                close(fd);
+                if added < 0 {
+                    return Err(format!("landlock rule for {} failed: {}", path.display(), std::io::Error::last_os_error()));
+                }
+                Ok(())
+            };
+            let read_rights = READ_FILE | READ_DIR;
+            let write_rights = READ_FILE | WRITE_FILE | READ_DIR | (1 << 4) | (1 << 5) | (1 << 7) | (1 << 8) | (1 << 9) | (1 << 10) | (1 << 12) | (1 << 13) | (1 << 14);
+            for root in &request.read_roots {
+                add_path(root, read_rights)?;
+            }
+            for root in &request.write_roots {
+                add_path(root, write_rights)?;
+            }
+            // System surface the VM itself needs after loading:
+            // entropy and null devices, resolver and timezone
+            // data, CA certificates, and shared libraries for
+            // NSS dlopen during allowed DNS. Everything else,
+            // including /etc/passwd and /proc, stays unreachable
+            // at OS level even if layer 1 classification is
+            // bypassed. Missing paths are skipped by add_path.
+            for (path, rights) in [
+                ("/dev/null", READ_FILE | WRITE_FILE),
+                ("/dev/zero", READ_FILE),
+                ("/dev/urandom", READ_FILE),
+                ("/dev/random", READ_FILE),
+                ("/etc/resolv.conf", READ_FILE),
+                ("/etc/hosts", READ_FILE),
+                ("/etc/nsswitch.conf", READ_FILE),
+                ("/etc/localtime", READ_FILE),
+                ("/usr/share/zoneinfo", read_rights),
+                ("/etc/ssl/certs", read_rights),
+                ("/usr/lib", read_rights | EXECUTE),
+                ("/lib", read_rights | EXECUTE),
+                ("/lib64", read_rights | EXECUTE),
+                ("/usr/lib64", read_rights | EXECUTE),
+            ] {
+                add_path(std::path::Path::new(path), rights)?;
+            }
+            if handle_net & 0b10 != 0 {
+                #[repr(C)]
+                struct NetPort {
+                    allowed: u64,
+                    port: u64,
+                }
+                for &port in &request.net_ports {
+                    let rule = NetPort { allowed: 0b10, port: u64::from(port) };
+                    if syscall(SYS_ADD_RULE, ruleset, 2u32, &rule as *const NetPort, 0u32) < 0 {
+                        return Err(format!("landlock TCP port {} rule failed: {}", port, std::io::Error::last_os_error()));
+                    }
+                }
+            }
+            if syscall(SYS_RESTRICT_SELF, ruleset, 0u32) < 0 {
+                return Err(format!("landlock restrict failed: {}", std::io::Error::last_os_error()));
+            }
+            close(ruleset);
+            Ok(format!("applied-abi{}", abi))
+        }
+    }
+
+    /// Harden the worker after loading, before guest code:
+    /// no-new-privileges, Landlock path and TCP rules, capability
+    /// bounding-set drop, uid drop to nobody when running as host
+    /// root (a mapped root inside a user namespace cannot drop
+    /// to an unmapped uid and is reported as mapped-root), dumpable
+    /// off, then the seccomp allowlist last so the earlier steps
+    /// keep their syscalls. Unavailable mechanisms are named in
+    /// the returned report, never silently claimed; a mechanism
+    /// that starts and fails is a named error and no guest runs.
+    pub fn harden_worker(request: &HardenRequest) -> Result<WorkerHardening, String> {
+        #[cfg(target_os = "linux")]
+        {
+            // SAFETY: prctl option constants are stable kernel
+            // ABI; PR_SET_NO_NEW_PRIVS 38, PR_SET_DUMPABLE 4,
+            // PR_CAPBSET_DROP 24. Capability drops past the last
+            // known capability fail EINVAL and are ignored.
+            unsafe {
+                if prctl(38, 1, 0, 0, 0) != 0 {
+                    return Err(format!("no-new-privileges failed: {}", std::io::Error::last_os_error()));
+                }
+            }
+            let landlock = landlock_restrict(request)?;
+            // SAFETY: as above; setgroups/setgid/setuid to nobody
+            // only take effect as host root, and each step is
+            // checked before the next so a partial drop cannot
+            // leave a mismatched uid/gid pair claimed as nobody.
+            let uid = unsafe {
+                for cap in 0..=40usize {
+                    prctl(24, cap, 0, 0, 0);
+                }
+                prctl(4, 0, 0, 0, 0);
+                if getuid() != 0 {
+                    "host".to_string()
+                } else {
+                    unsafe extern "C" {
+                        fn setgroups(count: usize, groups: *const u32) -> i32;
+                        fn setgid(gid: u32) -> i32;
+                        fn setuid(uid: u32) -> i32;
+                    }
+                    if setgroups(0, std::ptr::null()) == 0 && setgid(65534) == 0 && setuid(65534) == 0 {
+                        "nobody".to_string()
+                    } else {
+                        "mapped-root".to_string()
+                    }
+                }
+            };
+            #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+            let seccomp = install_seccomp_allowlist(request.net_allowed)?;
+            #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+            let seccomp = "unavailable-arch".to_string();
+            Ok(WorkerHardening { landlock, seccomp, uid })
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = request;
+            Ok(WorkerHardening {
+                landlock: "unavailable-macos".to_string(),
+                seccomp: "unavailable-macos".to_string(),
+                uid: "host".to_string(),
+            })
+        }
+    }
+
+    pub fn send_running_report(stream: &mut UnixStream, hardening: &WorkerHardening) {
+        let _ = stream.write_all(format!("RUNNING {}\n", hardening.report()).as_bytes());
+        let _ = stream.flush();
     }
 }
 
 #[cfg(unix)]
-pub use unix::{apply_limits, install_seccomp, run_broker, send_result, send_running, worker_handshake, BrokerRequest};
+pub use unix::{apply_limits, harden_worker, install_seccomp, run_broker, send_result, send_running, send_running_report, worker_handshake, BrokerRequest};
+
+#[cfg(not(unix))]
+pub fn harden_worker(_request: &HardenRequest) -> Result<WorkerHardening, String> {
+    Ok(WorkerHardening {
+        landlock: "unavailable-nonunix".to_string(),
+        seccomp: "unavailable-nonunix".to_string(),
+        uid: "host".to_string(),
+    })
+}
 
 #[cfg(not(unix))]
 pub fn run_broker_unavailable() -> i32 {
@@ -928,4 +1412,70 @@ mod tests {
         let mut empty = BufReader::new(&b""[..]);
         assert_eq!(read_frame(&mut empty).unwrap(), None);
     }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn namespace_mask_names_what_applied() {
+        use super::unix::{namespace_names, NS_IPC, NS_MOUNT, NS_NET, NS_PID, NS_PROC_MASK, NS_SYS_MASK, NS_UIDMAP, NS_USER, NS_UTS};
+        assert_eq!(namespace_names(0), "none");
+        assert_eq!(namespace_names(NS_USER), "user-nomap");
+        let all = NS_USER | NS_UIDMAP | NS_MOUNT | NS_NET | NS_PID | NS_UTS | NS_IPC | NS_PROC_MASK | NS_SYS_MASK;
+        assert_eq!(namespace_names(all), "user+uidmap,mount,net,pid,uts,ipc,proc-mask,sys-mask");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn landlock_handled_masks_follow_abi() {
+        use super::unix::landlock_handled;
+        assert_eq!(landlock_handled(1), ((1 << 13) - 1, 0, 0, 8));
+        assert_eq!(landlock_handled(4), ((1 << 15) - 1, 0b11, 0, 16));
+        assert_eq!(landlock_handled(8), ((1 << 16) - 1, 0b11, 0b11, 24));
+    }
+
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[test]
+    fn seccomp_allowlist_shape() {
+        use super::unix::syscalls;
+        for list in [syscalls::ALLOWED, syscalls::ALLOWED_NET] {
+            let mut sorted = list.to_vec();
+            sorted.sort_unstable();
+            sorted.dedup();
+            assert_eq!(sorted, list, "allowlist must be sorted and unique");
+        }
+        for special in [syscalls::CLONE, syscalls::CLONE3, syscalls::OPENAT2, syscalls::PRCTL, syscalls::TGKILL, syscalls::MMAP, syscalls::MPROTECT, syscalls::SOCKET] {
+            assert!(!syscalls::ALLOWED.contains(&special), "special {special} in plain list");
+            assert!(!syscalls::ALLOWED_NET.contains(&special), "special {special} in net list");
+        }
+        for net in syscalls::ALLOWED_NET {
+            assert!(!syscalls::ALLOWED.contains(net), "net {net} duplicated in plain list");
+        }
+    }
+
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[test]
+    fn seccomp_program_arch_fallbacks_and_jumps() {
+        use super::unix::{seccomp_program, syscalls};
+        for net_allowed in [false, true] {
+            let program = seccomp_program(net_allowed, 4242);
+            // Arch check first, then the x32 high-bit check.
+            assert_eq!((program[0].code, program[0].k), (0x20, 4));
+            assert_eq!((program[1].code, program[1].k), (0x15, syscalls::AUDIT_ARCH));
+            assert_eq!(program[4].k, 0x4000_0000);
+            // Every jump lands inside the program.
+            for (index, insn) in program.iter().enumerate() {
+                if insn.code == 0x15 || insn.code == 0x35 {
+                    assert!(index + 1 + usize::from(insn.jt) < program.len(), "jt at {index}");
+                    assert!(index + 1 + usize::from(insn.jf) < program.len(), "jf at {index}");
+                }
+            }
+            // clone3/openat2 return ENOSYS for the glibc fallback.
+            let enosys = program.iter().filter(|insn| insn.code == 0x06 && insn.k == 0x0005_0000 | 38).count();
+            assert_eq!(enosys, 2);
+            // Socket argument check exists only with network.
+            let socket_checks = program.iter().filter(|insn| insn.code == 0x15 && insn.k == syscalls::SOCKET).count();
+            assert_eq!(socket_checks, usize::from(net_allowed));
+            // tgkill is pinned to the worker pid.
+            assert!(program.iter().any(|insn| insn.code == 0x15 && insn.k == 4242));
+        }
+    }
+
 }
