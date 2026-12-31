@@ -824,6 +824,15 @@ mod tests {
     }
 
     #[test]
+    fn generic_reflection_is_pure_and_unsafe_is_denied() {
+        for class in ["java/lang/Record", "java/lang/reflect/RecordComponent", "java/lang/reflect/TypeVariable", "java/lang/reflect/WildcardType", "java/lang/reflect/GenericArrayType"] {
+            assert_eq!(classify(class, "probeMethod", None), Category::Pure, "{class}");
+        }
+        assert_eq!(classify("sun/misc/Unsafe", "allocateInstance", None), Category::Unsafe);
+        assert_eq!(classify("sun/misc/Unsafe", "getUnsafe", None), Category::Unsafe);
+    }
+
+    #[test]
     fn path_constructors_classify_by_overload() {
         assert_eq!(classify("java/io/PrintStream", "<init>", Some("(Ljava/lang/String;)V")), Category::File);
         assert_eq!(classify("java/io/PrintWriter", "<init>", Some("(Ljava/io/File;)V")), Category::File);
