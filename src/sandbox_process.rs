@@ -305,7 +305,7 @@ mod unix {
     // Stack buffers only: pre_exec runs after fork in a process
     // that may have other threads, so no allocation here.
     #[cfg(target_os = "linux")]
-    fn write_map_file(path: &[u8], inside: u32, outside: u32) -> bool {
+    fn write_map_file(path: &core::ffi::CStr, inside: u32, outside: u32) -> bool {
         let mut buf = [0u8; 32];
         let mut len = 0usize;
         for value in [inside, outside, 1] {
@@ -346,7 +346,7 @@ mod unix {
     fn write_deny_setgroups() {
         // SAFETY: static NUL-terminated path and literal buffer.
         unsafe {
-            let fd = open(b"/proc/self/setgroups\0".as_ptr().cast(), 1);
+            let fd = open(c"/proc/self/setgroups".as_ptr(), 1);
             if fd >= 0 {
                 write(fd, b"deny".as_ptr().cast(), 4);
                 close(fd);
@@ -377,8 +377,8 @@ mod unix {
             if unshare(CLONE_NEWUSER) == 0 {
                 mask |= NS_USER;
                 write_deny_setgroups();
-                let gid_ok = write_map_file(b"/proc/self/gid_map\0", 0, gid);
-                let uid_ok = write_map_file(b"/proc/self/uid_map\0", 0, uid);
+                let gid_ok = write_map_file(c"/proc/self/gid_map", 0, gid);
+                let uid_ok = write_map_file(c"/proc/self/uid_map", 0, uid);
                 if gid_ok && uid_ok {
                     mask |= NS_UIDMAP;
                 }
@@ -442,12 +442,12 @@ mod unix {
                 // MS_REC|MS_PRIVATE: worker mounts never propagate
                 // to the host. Empty tmpfs over /proc and /sys
                 // removes environ, fd, and host device views.
-                mount(std::ptr::null(), b"/\0".as_ptr().cast(), std::ptr::null(), 0x4000 | 0x4_0000, std::ptr::null());
+                mount(std::ptr::null(), c"/".as_ptr(), std::ptr::null(), 0x4000 | 0x4_0000, std::ptr::null());
                 let mask_flags = 0x2 | 0x4 | 0x8; // MS_NOSUID|MS_NODEV|MS_NOEXEC
-                if mount(b"tmpfs\0".as_ptr().cast(), b"/proc\0".as_ptr().cast(), b"tmpfs\0".as_ptr().cast(), mask_flags, b"mode=755,size=1048576\0".as_ptr().cast()) == 0 {
+                if mount(c"tmpfs".as_ptr(), c"/proc".as_ptr(), c"tmpfs".as_ptr(), mask_flags, c"mode=755,size=1048576".as_ptr()) == 0 {
                     mask |= NS_PROC_MASK;
                 }
-                if mount(b"tmpfs\0".as_ptr().cast(), b"/sys\0".as_ptr().cast(), b"tmpfs\0".as_ptr().cast(), mask_flags, b"mode=755,size=1048576\0".as_ptr().cast()) == 0 {
+                if mount(c"tmpfs".as_ptr(), c"/sys".as_ptr(), c"tmpfs".as_ptr(), mask_flags, c"mode=755,size=1048576".as_ptr()) == 0 {
                     mask |= NS_SYS_MASK;
                 }
             }
@@ -455,7 +455,7 @@ mod unix {
                 // Host root without a user namespace: the worker
                 // drops to nobody after loading, so hand it the
                 // empty cwd first.
-                chown(b".\0".as_ptr().cast(), 65534, 65534);
+                chown(c".".as_ptr(), 65534, 65534);
             }
         }
         mask
@@ -657,6 +657,8 @@ mod unix {
                 // SAFETY: status_write is this process's copy of
                 // the pipe write end, closed exactly once here.
                 unsafe { close(status_write) };
+                // SAFETY: status_read ownership moves to the
+                // File exactly once and closes on drop.
                 let mut pipe = unsafe { std::fs::File::from_raw_fd(status_read) };
                 let mut bytes = [0u8; 2];
                 match pipe.read_exact(&mut bytes) {
@@ -1086,8 +1088,7 @@ mod unix {
         unsafe extern "C" {
             fn syscall(number: i64, ...) -> i64;
         }
-        // SAFETY: fprog points to the live program vector for the
-        // call. seccomp(SECCOMP_SET_MODE_FILTER=1,
+        // seccomp(SECCOMP_SET_MODE_FILTER=1,
         // SECCOMP_FILTER_FLAG_TSYNC=1, fprog) applies the filter
         // to every thread, including the idle leader thread that
         // only joins the VM thread; no_new_privs was set by the
@@ -1097,6 +1098,8 @@ mod unix {
         const SYS_SECCOMP: i64 = 317;
         #[cfg(target_arch = "aarch64")]
         const SYS_SECCOMP: i64 = 277;
+        // SAFETY: fprog points to the live program vector for
+        // the call.
         if unsafe { syscall(SYS_SECCOMP, 1u32, 1u32, &fprog as *const SockFprog) } != 0 {
             return Err(format!("seccomp install failed: {}", std::io::Error::last_os_error()));
         }
