@@ -1088,6 +1088,88 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
         }
     }
 
+
+    // JDK abstract collection methods are defined by delegation to
+    // virtual methods: AbstractQueue.add calls offer, AbstractMap
+    // .putAll calls put, AbstractCollection.addAll/containsAll/
+    // removeAll call add/contains/remove. When the receiver is a dex
+    // class overriding the delegate, the native arm must not bypass
+    // it into native collection state (Guava AccessQueue.add losing
+    // its linked list, HashBiMap.putAll losing its inverse map).
+    if !ctx.is_static && ctx.args.len() > 1
+        && matches!(ctx.class_name(), "java/util/Queue" | "java/util/AbstractQueue" | "java/util/Collection" | "java/util/AbstractCollection" | "java/util/Map" | "java/util/AbstractMap")
+    {
+        let this_id = ctx.raw_this();
+        let receiver_dex = match ctx.vm.heap.get(this_id) {
+            Some(DalvikObject::Instance { class_name, .. }) => {
+                ctx.vm.dex_files.iter().any(|dex| dex.find_class(class_name).is_some())
+            }
+            _ => false,
+        };
+        if receiver_dex {
+            match ctx.method {
+                crate::vm::METHOD_ADD if ctx.args.len() == 2 && has_dex_method(ctx.vm, this_id, "offer") => {
+                    let item = ctx.arg(1);
+                    return Some(match invoke_instance_method(ctx.vm, this_id, "offer", &[item]) {
+                        Ok(0) => Err("java.lang.IllegalStateException: Queue full".to_string()),
+                        Ok(_) => Ok(Some(1)),
+                        Err(e) => Err(e),
+                    });
+                }
+                "putAll" if has_dex_method(ctx.vm, this_id, crate::vm::METHOD_PUT) => {
+                    let source = ctx.arg(1);
+                    if source == 0 {
+                        return Some(Err("java.lang.NullPointerException".to_string()));
+                    }
+                    let entries = match source_map_entries(ctx.vm, source) {
+                        Ok(entries) => entries,
+                        Err(e) => return Some(Err(e)),
+                    };
+                    for (key, value) in entries {
+                        if let Err(e) = invoke_instance_method(ctx.vm, this_id, crate::vm::METHOD_PUT, &[key, value]) {
+                            return Some(Err(e));
+                        }
+                    }
+                    return Some(ctx.ok_void());
+                }
+                "addAll" if has_dex_method(ctx.vm, this_id, crate::vm::METHOD_ADD) => {
+                    let items = get_collection_items(ctx.vm, ctx.arg(1));
+                    let mut changed = false;
+                    for item in items {
+                        match invoke_instance_method(ctx.vm, this_id, crate::vm::METHOD_ADD, &[item]) {
+                            Ok(v) => changed |= v != 0,
+                            Err(e) => return Some(Err(e)),
+                        }
+                    }
+                    return Some(ctx.ok_bool(changed));
+                }
+                "containsAll" if has_dex_method(ctx.vm, this_id, "contains") => {
+                    let items = get_collection_items(ctx.vm, ctx.arg(1));
+                    for item in items {
+                        match invoke_instance_method(ctx.vm, this_id, "contains", &[item]) {
+                            Ok(0) => return Some(ctx.ok_bool(false)),
+                            Ok(_) => {}
+                            Err(e) => return Some(Err(e)),
+                        }
+                    }
+                    return Some(ctx.ok_bool(true));
+                }
+                "removeAll" if has_dex_method(ctx.vm, this_id, crate::vm::METHOD_REMOVE) => {
+                    let items = get_collection_items(ctx.vm, ctx.arg(1));
+                    let mut changed = false;
+                    for item in items {
+                        match invoke_instance_method(ctx.vm, this_id, crate::vm::METHOD_REMOVE, &[item]) {
+                            Ok(v) => changed |= v != 0,
+                            Err(e) => return Some(Err(e)),
+                        }
+                    }
+                    return Some(ctx.ok_bool(changed));
+                }
+                _ => {}
+            }
+        }
+    }
+
     if ctx.class_name() == "java/util/concurrent/ConcurrentHashMap$KeySetView" && ctx.method == "getMap" {
         let this_id = ctx.raw_this();
         return Some(Ok(keyset_backing_map(ctx.vm, this_id).map(|id| id as u64)));
@@ -2418,6 +2500,9 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
                 Some(DalvikObject::Instance { fields, .. }) => {
                     let (kid, old, mid) = fields.entry_parts();
                     fields.insert(crate::vm::FIELD_VALUE.to_string(), new_val);
+                    if fields.get("_entry_value").is_some() {
+                        fields.insert("_entry_value".to_string(), new_val);
+                    }
                     (old, mid, kid)
                 }
                 _ => return Some(Err("java.lang.NullPointerException".to_string())),
@@ -4087,7 +4172,8 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
             }
         }
 
-        ("java/util/List", crate::vm::METHOD_ITERATOR)
+        ("java/lang/Iterable", crate::vm::METHOD_ITERATOR)
+        | ("java/util/List", crate::vm::METHOD_ITERATOR)
         | ("java/util/List", "listIterator")
         | ("java/util/Vector", "listIterator")
         | ("java/util/Stack", "listIterator")

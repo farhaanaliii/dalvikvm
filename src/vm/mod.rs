@@ -883,6 +883,9 @@ impl InstanceFields {
 
     #[inline(always)]
     pub fn value_field(&self) -> u32 {
+        if let Some(&value) = self.extra.get("_entry_value") {
+            return value;
+        }
         if let Some(layout) = self.layout {
             if std::ptr::eq(layout, Self::wrapper_layout(false)) || std::ptr::eq(layout, Self::wrapper_layout(true)) {
                 return self.declared.get_slot(0).unwrap_or(0);
@@ -965,6 +968,18 @@ impl InstanceFields {
     }
 
     pub fn init_entry(&mut self, key: u32, value: u32) {
+        // A dex subclass of SimpleEntry/SimpleImmutableEntry (Guava
+        // RemovalNotification with its cause field) carries its own
+        // class layout; replacing it with the entry layout would
+        // alias the subclass fields onto key/value slots. Keep the
+        // dex layout and park the entry state in extra fields.
+        if self.layout.is_some_and(|layout| layout.class_id != 0) {
+            let map_id = self.extra.get("_entry_map").copied().unwrap_or(0);
+            self.extra.insert("_entry_key".to_string(), key);
+            self.extra.insert("_entry_value".to_string(), value);
+            self.extra.insert("_entry_map".to_string(), map_id);
+            return;
+        }
         let map_id = self.get("map_id").copied().unwrap_or(0);
         self.layout = Some(Self::entry_layout());
         self.set_declared(0, key);
@@ -977,6 +992,9 @@ impl InstanceFields {
 
     #[inline(always)]
     pub fn entry_parts(&self) -> (u32, u32, u32) {
+        if let Some(&key) = self.extra.get("_entry_key") {
+            return (key, self.extra.get("_entry_value").copied().unwrap_or(0), self.extra.get("_entry_map").copied().unwrap_or(0));
+        }
         if let Some(layout) = self.layout
             && std::ptr::eq(layout, Self::entry_layout()) {
             return (self.declared.get_slot(0).unwrap_or(0), self.declared.get_slot(1).unwrap_or(0), self.declared.get_slot(2).unwrap_or(0));
