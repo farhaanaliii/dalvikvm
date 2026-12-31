@@ -662,3 +662,8 @@ fn hash_set_dedupe_behavior() {
 fn dates_behavior() {
     check("DatesBehavior");
 }
+
+#[test]
+fn generic_reflect_behavior() {
+    check("GenericReflectBehavior");
+}

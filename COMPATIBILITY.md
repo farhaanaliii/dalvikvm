@@ -94,7 +94,19 @@ Work so far has mostly been driven by real programs, so coverage is
 deep where those programs needed it and thin elsewhere:
 
 - `java.lang`: Object, Class, String, StringBuilder, wrappers,
-  Thread, Enum, Math, reflection basics.
+  Thread, ThreadLocal and InheritableThreadLocal (initialValue,
+  withInitial, childValue inheritance), Enum, Math, reflection
+  including generic type graphs: field and class signatures parse
+  into ParameterizedType, TypeVariable, WildcardType, and
+  GenericArrayType with structural equals and hashCode,
+  getGenericSuperclass, getGenericInterfaces, and getTypeParameters
+  answer for dex and native classes, Class shape predicates
+  (isInterface, isEnum, isAnnotation, isRecord, isSynthetic,
+  isAnonymousClass, isMemberClass) and getRecordComponents are
+  real, and Method.invoke wraps target exceptions in
+  InvocationTargetException. `sun.misc.Unsafe.allocateInstance`
+  allocates without a constructor; offset-based Unsafe access is
+  not implemented and fails by name.
 - `java.util`: collections (lists, maps, sets, queues, navigable
   sets and maps, views and wrappers, `Collections.newSetFromMap`,
   empty and singleton collections), Arrays, Collections, Objects,
@@ -224,6 +236,11 @@ Plenty of methods have never been exercised by a real program yet.
   Cipher cannot encrypt with those keys here.
 - `HashMap` iterates in insertion order. The Java spec does not
   define an order, but it can differ from what a JDK prints.
+- `Class.getDeclaredFields` order is dex field order, which is
+  sorted, not source declaration order. Dex does not record
+  declaration order, so reflective serializers emit fields in dex
+  order; JSON object key order can differ from a JDK run while the
+  values are identical.
 - `List.subList` is a backed view: mutations through the view write
   through to the owner list. Iterator and listIterator mutation on a
   view, concurrent-modification detection, and the

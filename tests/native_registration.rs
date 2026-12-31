@@ -135,10 +135,13 @@ fn native_class_table_matches_registration() {
     // Known gap, pinned honestly: these prefixes count as native
     // classes but resolve to the unimplemented body, so any native
     // added under them is unreachable until registration grows.
-    for class in ["java/sql/DriverManager", "sun/misc/Unsafe", "com/sun/management/OperatingSystemMXBean"] {
+    for class in ["java/sql/DriverManager", "com/sun/management/OperatingSystemMXBean"] {
         assert!(is_native_class(class), "{}", class);
         assert_eq!(body_id(class), body_id("com/example/Main"), "{} is native but unregistered", class);
     }
+
+    assert!(is_native_class("sun/misc/Unsafe"));
+    assert_ne!(body_id("sun/misc/Unsafe"), body_id("com/example/Main"));
 
     assert!(!is_native_class("com/example/Main"));
 }

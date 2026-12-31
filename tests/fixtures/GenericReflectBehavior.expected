@@ -1,0 +1,25 @@
+tl0=null
+tl1=a
+tl2=null
+tl3=42
+tl4=parent
+iface=true true true false
+enum=true record=false member=true anon=false
+super=null class java.util.AbstractList
+ifaces=[interface java.util.Collection]
+declaring=class GenericReflectBehavior
+cast=x
+castBad=ClassCastException
+itemsType=java.util.List<T>
+itemsRaw=interface java.util.List owner=null arg=T
+countsType=java.util.Map<java.lang.String, java.util.List<java.lang.Integer>>
+boxParams=[T]
+listGenericIfaces=[java.util.Collection<E>]
+listParams=[E] decl=interface java.util.List
+mapParams=[K, V]
+arrayListSuper=java.util.AbstractList<E>
+allocated=0 null
+allocatedSet=5
+allocIface=InstantiationException
+fields=[counts:java.util.Map<java.lang.String, java.util.List<java.lang.Integer>>, items:java.util.List<T>, value:T]
+done

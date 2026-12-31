@@ -155,12 +155,12 @@ fn for_name_and_load_class_fail_closed_on_unknown() {
     let mut vm = Vm::new();
     vm.add_dex(std::sync::Arc::new(dalvikvm::dex::DexFile::parse(&plain_dex()).unwrap()));
 
-    for name in ["java.lang.String", "java.util.ArrayList", "java.lang.RuntimeException", "javax.crypto.Cipher", "java.security.MessageDigest", "remsec.Plain", "remsec.CloneablePlain"] {
+    for name in ["java.lang.String", "java.util.ArrayList", "java.lang.RuntimeException", "javax.crypto.Cipher", "java.security.MessageDigest", "remsec.Plain", "remsec.CloneablePlain", "sun.misc.Unsafe"] {
         assert!(for_name(&mut vm, name).is_ok(), "forName {name}");
         assert!(load_class(&mut vm, name).is_ok(), "loadClass {name}");
     }
 
-    for name in ["java.lang.NoSuchThingXYZ", "java.evil.Pwn", "javax.evil.Pwn", "android.os.Nope", "sun.misc.Unsafe", "com.example.Nope", "no.such.Clazz", "int", ""] {
+    for name in ["java.lang.NoSuchThingXYZ", "java.evil.Pwn", "javax.evil.Pwn", "android.os.Nope", "com.example.Nope", "no.such.Clazz", "int", ""] {
         let err = for_name(&mut vm, name).unwrap_err();
         assert!(err.contains("ClassNotFoundException"), "forName {name}: {err}");
         let err = load_class(&mut vm, name).unwrap_err();
