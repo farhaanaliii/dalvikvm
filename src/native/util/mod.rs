@@ -251,9 +251,11 @@ fn map_entries(vm: &Vm, map_id: u32) -> Vec<(u32, u32)> {
 fn is_dex_map_receiver(vm: &Vm, map_id: u32) -> bool {
     let class_name = match vm.heap.get(map_id) {
         Some(DalvikObject::Instance { class_name, fields, .. }) => {
-            // Native-backed state is authoritative; only a receiver
-            // without it can be a dex map implementation.
-            if fields.coll.is_some() {
+            // Native-backed entries are authoritative. An empty
+            // native state proves nothing: native arms such as
+            // AbstractMap hashCode ensure_map on any receiver, and
+            // that must not reclassify a dex map implementation.
+            if fields.coll_len() > 0 {
                 return false;
             }
             *class_name
@@ -6358,7 +6360,14 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
 
         ("java/util/Map", crate::vm::METHOD_TO_STRING) => {
             let this_id = ctx.this();
-            let entries = map_entries(ctx.vm, this_id);
+            let entries = if is_dex_map_receiver(ctx.vm, this_id) {
+                match dex_map_entries(ctx.vm, this_id) {
+                    Ok(entries) => entries,
+                    Err(e) => return Some(Err(e)),
+                }
+            } else {
+                map_entries(ctx.vm, this_id)
+            };
             let mut out = String::from("{");
 
             for (i, (k, v)) in entries.iter().enumerate() {

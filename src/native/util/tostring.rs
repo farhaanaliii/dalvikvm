@@ -15,7 +15,10 @@ pub(crate) fn value_to_string(vm: &mut Vm, id: u32) -> String {
             let desc = format!("[{}", element_type);
             format!("{}@{:x}", clean_class_name(&desc).replace('/', "."), id)
         }
-        Some(DalvikObject::Class(name)) => format!("class {}", clean_class_name(&name).replace('/', ".")),
+        Some(DalvikObject::Class(_)) => match invoke_instance_method(vm, id, crate::vm::METHOD_TO_STRING, &[]) {
+            Ok(s_id) if s_id != 0 => vm.heap.get_string(s_id as u32).unwrap_or("").to_string(),
+            _ => "class java.lang.Object".to_string(),
+        },
         _ => format!("object@{:x}", id),
     }
 }

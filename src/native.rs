@@ -161,6 +161,7 @@ fn package_body(clean_class: &str) -> NativeBodyFn {
         Some(b'j') if clean_class.starts_with("javax/") => security_body,
         Some(b'o') if clean_class.starts_with("org/w3c/dom/") || clean_class.starts_with("org/xml/sax/") => xml_body,
         Some(b's') if clean_class.starts_with("sun/net/") => net_body,
+        Some(b's') if clean_class == "sun/misc/Unsafe" => lang_body,
         _ => unimplemented_body,
     }
 }

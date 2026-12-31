@@ -86,6 +86,93 @@ fn native_cloneable(clean: &str) -> bool {
             | "android/os/Bundle" | "android/content/Intent")
 }
 
+// Modifiers for native classes with no dex definition. Interface and
+// abstract shapes must be truthful: reflective construction code
+// (serializers, DI) branches on isInterface/isAbstract, and a false
+// answer sends it down a constructor path that cannot work.
+pub(crate) fn native_class_modifiers(clean: &str) -> u32 {
+    const PUBLIC: u32 = 0x0001;
+    const ABSTRACT: u32 = 0x0400;
+    const INTERFACE: u32 = 0x0200;
+    const FINAL: u32 = 0x0010;
+    if matches!(clean,
+        "java/lang/Comparable" | "java/lang/CharSequence" | "java/lang/Iterable"
+        | "java/lang/Cloneable" | "java/lang/Runnable" | "java/io/Serializable"
+        | "java/io/Closeable" | "java/io/Flushable" | "java/lang/AutoCloseable"
+        | "java/lang/Appendable" | "java/lang/Readable" | "java/util/Collection"
+        | "java/util/List" | "java/util/Set" | "java/util/SortedSet"
+        | "java/util/NavigableSet" | "java/util/Map" | "java/util/SortedMap"
+        | "java/util/NavigableMap" | "java/util/Queue" | "java/util/Deque"
+        | "java/util/Iterator" | "java/util/ListIterator" | "java/util/Enumeration"
+        | "java/util/Comparator" | "java/util/RandomAccess" | "java/util/Observer"
+        | "java/util/Map$Entry" | "java/lang/reflect/Type" | "java/lang/reflect/ParameterizedType"
+        | "java/lang/reflect/TypeVariable" | "java/lang/reflect/WildcardType"
+        | "java/lang/reflect/GenericArrayType" | "java/lang/reflect/AnnotatedElement"
+        | "java/lang/reflect/Member" | "java/lang/reflect/GenericDeclaration"
+        | "java/lang/annotation/Annotation" | "java/lang/invoke/TypeDescriptor"
+        | "java/util/concurrent/Callable" | "java/util/concurrent/Future"
+        | "java/util/concurrent/Executor" | "java/util/concurrent/ExecutorService"
+        | "java/util/concurrent/ScheduledExecutorService" | "java/util/concurrent/BlockingQueue"
+        | "java/util/concurrent/BlockingDeque" | "java/util/concurrent/ConcurrentMap"
+        | "java/util/concurrent/ConcurrentNavigableMap" | "java/util/concurrent/Lock"
+        | "java/util/concurrent/locks/Lock" | "java/util/concurrent/locks/Condition"
+        | "java/util/concurrent/locks/ReadWriteLock" | "java/util/function/Function"
+        | "java/util/function/Supplier" | "java/util/function/Consumer"
+        | "java/util/function/Predicate" | "java/util/function/BiFunction"
+        | "java/util/function/BiConsumer" | "java/util/function/BiPredicate"
+        | "java/util/function/UnaryOperator" | "java/util/function/BinaryOperator"
+        | "java/util/function/IntFunction" | "java/util/function/ToIntFunction"
+        | "java/util/function/ToLongFunction" | "java/util/function/ToDoubleFunction"
+        | "java/util/stream/Stream" | "java/util/stream/IntStream"
+        | "java/util/stream/LongStream" | "java/util/stream/DoubleStream"
+        | "java/util/stream/BaseStream" | "java/util/Spliterator"
+        | "java/nio/file/Path" | "java/nio/file/Watchable" | "java/nio/channels/Channel"
+        | "java/nio/channels/ByteChannel" | "java/nio/channels/ReadableByteChannel"
+        | "java/nio/channels/WritableByteChannel" | "java/net/SocketOption"
+        | "java/security/Key" | "java/security/PublicKey" | "java/security/PrivateKey"
+        | "java/sql/Connection" | "java/sql/Statement"
+        | "java/sql/PreparedStatement" | "java/sql/ResultSet" | "java/sql/Driver"
+        | "javax/net/ssl/TrustManager" | "javax/net/ssl/KeyManager"
+        | "javax/net/ssl/HostnameVerifier"
+        | "java/lang/ProcessHandle" | "java/time/temporal/Temporal"
+        | "java/time/temporal/TemporalAccessor" | "java/time/temporal/TemporalAdjuster"
+        | "java/time/chrono/ChronoLocalDate" | "java/time/chrono/ChronoLocalDateTime"
+        | "java/time/chrono/ChronoZonedDateTime" | "java/util/EventListener"
+        | "java/beans/PropertyChangeListener" | "java/lang/Thread$UncaughtExceptionHandler"
+    ) {
+        return PUBLIC | ABSTRACT | INTERFACE;
+    }
+    if matches!(clean,
+        "java/lang/Number" | "java/lang/Enum" | "java/lang/Record"
+        | "java/util/AbstractCollection" | "java/util/AbstractList"
+        | "java/util/AbstractSet" | "java/util/AbstractMap" | "java/util/AbstractQueue"
+        | "java/util/AbstractSequentialList" | "java/io/InputStream" | "java/io/OutputStream"
+        | "java/io/Reader" | "java/io/Writer" | "java/lang/reflect/AccessibleObject"
+        | "java/lang/reflect/Executable" | "java/lang/ClassLoader"
+        | "java/text/Format" | "java/text/DateFormat" | "java/text/NumberFormat"
+        | "java/util/Calendar" | "java/util/TimeZone" | "java/nio/Buffer"
+        | "java/nio/ByteBuffer" | "java/nio/CharBuffer" | "java/nio/IntBuffer"
+        | "java/nio/LongBuffer" | "java/nio/ShortBuffer" | "java/nio/FloatBuffer"
+        | "java/nio/DoubleBuffer" | "java/security/MessageDigest"
+        | "java/security/Signature" | "javax/crypto/Mac" | "javax/crypto/Cipher"
+        | "java/lang/invoke/MethodHandle" | "java/lang/invoke/CallSite"
+        | "java/security/cert/Certificate" | "javax/net/SocketFactory"
+        | "javax/net/ssl/SSLSocketFactory" | "javax/net/ServerSocketFactory"
+    ) {
+        return PUBLIC | ABSTRACT;
+    }
+    if matches!(clean,
+        "java/lang/String" | "java/lang/Integer" | "java/lang/Long"
+        | "java/lang/Boolean" | "java/lang/Byte" | "java/lang/Short"
+        | "java/lang/Character" | "java/lang/Float" | "java/lang/Double"
+        | "java/lang/Math" | "java/lang/StrictMath" | "java/lang/System"
+        | "java/lang/Runtime" | "java/lang/ProcessBuilder" | "sun/misc/Unsafe"
+    ) {
+        return PUBLIC | FINAL;
+    }
+    PUBLIC
+}
+
 // True when the class hierarchy proves Cloneable: a dex class or any
 // ancestor implements it, or a native ancestor is Cloneable. The walk
 // mixes dex definitions with the native parent table, so a dex class
@@ -232,6 +319,74 @@ fn guest_exit(ctx: &mut NativeCall, code: i32) -> Option<Result<Option<u64>, Str
     std::process::exit(code);
 }
 
+// ThreadLocal storage lives on the current Thread instance, keyed by
+// the ThreadLocal object id. A separate presence marker distinguishes
+// "set to null" from "never set", so initialValue runs once per
+// thread until remove. Values are ordinary instance fields, so GC
+// roots them through the thread object.
+fn thread_local_value_key(local_id: u32) -> String {
+    format!("_tlv_{}", local_id)
+}
+
+fn thread_local_present_key(local_id: u32) -> String {
+    format!("_tlp_{}", local_id)
+}
+
+fn thread_local_set(vm: &mut Vm, local_id: u32, value: u32) {
+    let thread_id = vm.current_thread_object();
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(thread_id) {
+        fields.insert(thread_local_value_key(local_id), value);
+        fields.insert(thread_local_present_key(local_id), 1);
+    }
+}
+
+// Copy inheritable values from the current thread into a child thread
+// being started, applying childValue on each InheritableThreadLocal.
+fn inherit_thread_locals(vm: &mut Vm, child_id: u32) -> Result<(), String> {
+    let parent_id = vm.current_thread_object();
+    if parent_id == child_id {
+        return Ok(());
+    }
+    let entries: Vec<(u32, u32)> = match vm.heap.get(parent_id) {
+        Some(DalvikObject::Instance { fields, .. }) => fields.iter()
+            .filter_map(|(name, &value)| {
+                let local_id: u32 = name.strip_prefix("_tlv_")?.parse().ok()?;
+                Some((local_id, value))
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    for (local_id, value) in entries {
+        let inheritable = field_u32(vm, local_id, "_tl_inheritable") != 0;
+        if !inheritable {
+            continue;
+        }
+        // A throwing childValue is visible, never silently replaced
+        // with the parent value.
+        let child_value = invoke_instance_method(vm, local_id, "childValue", &[value])? as u32;
+        if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(child_id) {
+            fields.insert(thread_local_value_key(local_id), child_value);
+            fields.insert(thread_local_present_key(local_id), 1);
+        }
+    }
+    Ok(())
+}
+
+// The single Unsafe instance, seeded into the theUnsafe static slot
+// so reflective Field.get and getUnsafe() agree on identity.
+pub(crate) fn unsafe_instance(vm: &mut Vm) -> u32 {
+    let existing = vm.get_static_field("Lsun/misc/Unsafe;", "theUnsafe") as u32;
+    if existing != 0 {
+        return existing;
+    }
+    let id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: crate::vm::intern_class_name("Lsun/misc/Unsafe;"),
+        fields: crate::hash::InternalMap::default().into(),
+    });
+    vm.set_static_field("Lsun/misc/Unsafe;", "theUnsafe", id as u64);
+    id
+}
+
 pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, String>> {
     let clean = clean_class_name(ctx.class);
 
@@ -315,14 +470,81 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                 _ => "java.lang.Object".to_string(),
             };
 
+            let is_interface = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Class(desc)) => {
+                    native_class_modifiers(clean_class_name(desc)) & 0x0200 != 0
+                        || ctx.vm.dex_files.iter().any(|dex| {
+                            dex.find_class(desc).is_some_and(|def| def.access_flags & 0x0200 != 0)
+                        })
+                }
+                _ => false,
+            };
             let s = if matches!(name.as_str(), "boolean" | "byte" | "char" | "short" | "int" | "long" | "float" | "double" | "void") || name.starts_with('[') {
                 name
+            } else if is_interface {
+                format!("interface {}", name)
             } else {
                 format!("class {}", name)
             };
             let id = ctx.vm.heap.alloc_string(&s);
 
             Some(ctx.ok_val(id as u64))
+        }
+
+        ("sun/misc/Unsafe", "getUnsafe") => {
+            let id = unsafe_instance(ctx.vm);
+            Some(ctx.ok_val(id as u64))
+        }
+
+        ("sun/misc/Unsafe", "allocateInstance") => {
+            let class_id = ctx.arg(1);
+            let class_desc = match ctx.vm.heap.get(class_id) {
+                Some(DalvikObject::Class(d)) => d.clone(),
+                _ => return Some(Err("java.lang.NullPointerException: allocateInstance".to_string())),
+            };
+            let clean = clean_class_name(&class_desc).to_string();
+            let mut flags = native_class_modifiers(&clean);
+            for dex in &ctx.vm.dex_files {
+                if let Some(def) = dex.find_class(&class_desc) {
+                    flags = def.access_flags;
+                    break;
+                }
+            }
+            if class_desc.starts_with('[') || class_desc.len() == 1 || flags & 0x0600 != 0 {
+                return Some(Err(format!(
+                    "java.lang.InstantiationException: {}",
+                    clean.replace('/', ".")
+                )));
+            }
+            // No constructor, no field initializers: every field keeps
+            // its default value until reflective writes land.
+            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: crate::vm::intern_class_name(&class_desc),
+                fields: crate::hash::InternalMap::default().into(),
+            });
+            ctx.vm.attach_layout(id);
+            Some(ctx.ok_val(id as u64))
+        }
+
+        ("sun/misc/Unsafe", "objectFieldOffset") => {
+            // Offsets are opaque tokens here; field identity hashed
+            // into a stable nonzero value. putObject/getObject by
+            // offset are not implemented and fail by name.
+            let field_id = ctx.arg(1);
+            let name = match ctx.vm.heap.get(field_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields
+                    .get(crate::vm::FIELD_NAME)
+                    .and_then(|&id| ctx.vm.heap.get_string(id))
+                    .unwrap_or("")
+                    .to_string(),
+                _ => return Some(Err("java.lang.NullPointerException: objectFieldOffset".to_string())),
+            };
+            let mut hash: u64 = 0xcbf29ce484222325;
+            for b in name.bytes() {
+                hash ^= b as u64;
+                hash = hash.wrapping_mul(0x100000001b3);
+            }
+            Some(ctx.ok_val(hash | 1))
         }
 
         ("java/lang/Object", "clone") => {
@@ -942,6 +1164,122 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             Some(ctx.ok_bool(is_arr))
         }
 
+        ("java/lang/Class", "isInterface")
+        | ("java/lang/Class", "isEnum")
+        | ("java/lang/Class", "isAnnotation")
+        | ("java/lang/Class", "isRecord")
+        | ("java/lang/Class", "isSynthetic")
+        | ("java/lang/Class", "isAnonymousClass")
+        | ("java/lang/Class", "isLocalClass")
+        | ("java/lang/Class", "isMemberClass")
+        | ("java/lang/Class", "isHidden")
+        | ("java/lang/Class", "isSealed") => {
+            let class_desc = match ctx.vm.heap.get(ctx.this()) {
+                Some(DalvikObject::Class(d)) => d.clone(),
+                _ => String::new(),
+            };
+            let mut flags = native_class_modifiers(clean_class_name(&class_desc));
+            let mut super_desc = String::new();
+            for dex in &ctx.vm.dex_files {
+                if let Some(def) = dex.find_class(&class_desc) {
+                    flags = def.access_flags;
+                    if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff
+                        && let Some(s) = dex.get_type_name(def.superclass_idx) {
+                        super_desc = s.to_string();
+                    }
+                    break;
+                }
+            }
+            let clean = clean_class_name(&class_desc);
+            let simple = clean.rsplit('/').next().unwrap_or(clean);
+            let result = match ctx.method {
+                "isInterface" => flags & 0x0200 != 0,
+                "isAnnotation" => flags & 0x2000 != 0,
+                "isEnum" => flags & 0x4000 != 0 || super_desc == "Ljava/lang/Enum;",
+                "isRecord" => super_desc == "Ljava/lang/Record;",
+                "isSynthetic" => flags & 0x1000 != 0,
+                "isAnonymousClass" => simple.rsplit('$').next().is_some_and(|tail| !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit())),
+                "isMemberClass" => simple.contains('$') && !simple.rsplit('$').next().is_some_and(|tail| !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit())),
+                // Local and hidden/sealed shapes are not recorded in dex
+                // class defs; named false rather than guessed.
+                _ => false,
+            };
+            Some(ctx.ok_bool(result))
+        }
+
+        ("java/lang/Class", "getRecordComponents") => {
+            let class_id = ctx.this();
+            let class_desc = match ctx.vm.heap.get(class_id) {
+                Some(DalvikObject::Class(d)) => d.clone(),
+                _ => String::new(),
+            };
+            let mut component_ids = Vec::new();
+            let mut is_record = false;
+            for dex in &ctx.vm.dex_files {
+                let Some(def) = dex.find_class(&class_desc) else { continue };
+                let super_desc = if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff {
+                    dex.get_type_name(def.superclass_idx).unwrap_or("")
+                } else {
+                    ""
+                };
+                is_record = super_desc == "Ljava/lang/Record;";
+                if is_record {
+                    for f in &def.instance_fields {
+                        let Some((_, type_name, fname)) = dex.get_field(f.field_idx) else { continue };
+                        let name_id = ctx.vm.heap.alloc_string(fname);
+                        let type_id = ctx.vm.heap.get_or_create_class_object(type_name);
+                        let field_sig = annotation::get_field_signature(def, fname);
+                        let generic_id = match &field_sig {
+                                Some(sig) => annotation::type_from_signature_heap(&mut ctx.vm.heap, sig, class_id),
+                                None => type_id,
+                            };
+                        let mut accessor_id = 0u32;
+                        for m in &def.virtual_methods {
+                            if let Some((_, mname, proto)) = dex.get_method(m.method_idx)
+                                && mname == fname && proto.parameters.is_empty() {
+                                let ret_desc = dex.get_type_name(proto.return_type_idx).unwrap_or("V").to_string();
+                                let ret_id = ctx.vm.heap.get_or_create_class_object(&ret_desc);
+                                let param_arr = ctx.vm.heap.alloc(DalvikObject::Array {
+                                    element_type: crate::vm::intern_class_name("Ljava/lang/Class;"),
+                                    data: ArrayData::Object(Vec::new()),
+                                });
+                                let mut mfields = crate::hash::InternalMap::default();
+                                mfields.insert(crate::vm::FIELD_NAME.to_string(), name_id);
+                                mfields.insert(crate::vm::FIELD_DECLARING_CLASS.to_string(), class_id);
+                                mfields.insert("returnType".to_string(), ret_id);
+                                mfields.insert(crate::vm::FIELD_PARAMETER_TYPES.to_string(), param_arr);
+                                mfields.insert(crate::vm::FIELD_MODIFIERS.to_string(), m.access_flags);
+                                accessor_id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                                    class_name: crate::vm::intern_class_name("Ljava/lang/reflect/Method;"),
+                                    fields: mfields.into(),
+                                });
+                                break;
+                            }
+                        }
+                        let mut fields = crate::hash::InternalMap::default();
+                        fields.insert(crate::vm::FIELD_NAME.to_string(), name_id);
+                        fields.insert("type".to_string(), type_id);
+                        fields.insert("genericType".to_string(), generic_id);
+                        fields.insert(crate::vm::FIELD_DECLARING_CLASS.to_string(), class_id);
+                        fields.insert("accessor".to_string(), accessor_id);
+                        component_ids.push(ctx.vm.heap.alloc(DalvikObject::Instance {
+                            class_name: crate::vm::intern_class_name("Ljava/lang/reflect/RecordComponent;"),
+                            fields: fields.into(),
+                        }));
+                    }
+                }
+                break;
+            }
+            if !is_record {
+                return Some(ctx.ok_val(0));
+            }
+            let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
+                element_type: crate::vm::intern_class_name("Ljava/lang/reflect/RecordComponent;"),
+                data: ArrayData::Object(component_ids),
+            });
+            Some(ctx.ok_val(arr_id as u64))
+        }
+
         ("java/lang/Class", "isInstance") => {
             let class_id = ctx.this();
             let obj_id = ctx.arg(1);
@@ -955,6 +1293,22 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             }
 
             Some(ctx.ok_bool(crate::interp::is_instance_of(ctx.vm, obj_id, &target_desc)))
+        }
+
+        ("java/lang/Class", "cast") => {
+            let class_id = ctx.this();
+            let obj_id = ctx.arg(1);
+            let target_desc = match ctx.vm.heap.get(class_id) {
+                Some(DalvikObject::Class(d)) => d.clone(),
+                _ => return Some(ctx.ok_val(0)),
+            };
+            if obj_id != 0 && !crate::interp::is_instance_of(ctx.vm, obj_id, &target_desc) {
+                return Some(Err(format!(
+                    "java.lang.ClassCastException: cannot cast to {}",
+                    clean_class_name(&target_desc).replace('/', ".")
+                )));
+            }
+            Some(ctx.ok_val(obj_id as u64))
         }
 
         ("java/lang/Class", "isAssignableFrom") => {
@@ -995,6 +1349,13 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             let mut field_sig: Option<String> = None;
             let mut found = false;
 
+            if class_desc == "Lsun/misc/Unsafe;" && field_name == "theUnsafe" {
+                access_flags = 0x001a;
+                type_desc = "Lsun/misc/Unsafe;".to_string();
+                found = true;
+                unsafe_instance(ctx.vm);
+            }
+
             for chain_desc in &chain {
                 for dex in &ctx.vm.dex_files {
                     if let Some(def) = dex.find_class(chain_desc) {
@@ -1024,20 +1385,10 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
 
             let type_id = ctx.vm.get_or_create_class_object(&type_desc);
 
-            let generic_type_id = if let Some(ref sig) = field_sig {
-                let formatted = annotation::sig_to_type_name(sig);
-                let tn_id = ctx.vm.heap.alloc_string(&formatted);
-                let mut pfields = crate::hash::InternalMap::default();
-
-                pfields.insert("typeName".to_string(), tn_id);
-                pfields.insert("rawType".to_string(), type_id);
-                ctx.vm.heap.alloc(DalvikObject::Instance {
-                    class_name: crate::vm::intern_class_name("Ljava/lang/reflect/ParameterizedType;"),
-                    fields: pfields.into(),
-                })
-            } else {
-                type_id
-            };
+            let generic_type_id = match &field_sig {
+                                Some(sig) => annotation::type_from_signature_heap(&mut ctx.vm.heap, sig, class_id),
+                                None => type_id,
+                            };
 
             let mut f_fields = crate::hash::InternalMap::default();
             f_fields.insert(crate::vm::FIELD_NAME.to_string(), name_id);
@@ -1076,19 +1427,9 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                                 ctx.vm.heap.get_or_create_class_object(type_name);
                             let field_sig = annotation::get_field_signature(def, fname);
 
-                            let generic_type_id = if let Some(ref sig) = field_sig {
-                                let formatted = annotation::sig_to_type_name(sig);
-                                let tn_id = ctx.vm.heap.alloc_string(&formatted);
-                                let mut pfields = crate::hash::InternalMap::default();
-
-                                pfields.insert("typeName".to_string(), tn_id);
-                                pfields.insert("rawType".to_string(), type_id);
-                                ctx.vm.heap.alloc(DalvikObject::Instance {
-                                    class_name: crate::vm::intern_class_name("Ljava/lang/reflect/ParameterizedType;"),
-                                    fields: pfields.into(),
-                                })
-                            } else {
-                                type_id
+                            let generic_type_id = match &field_sig {
+                                Some(sig) => annotation::type_from_signature_heap(&mut ctx.vm.heap, sig, class_id),
+                                None => type_id,
                             };
 
                             let mut f_fields = crate::hash::InternalMap::default();
@@ -1358,22 +1699,37 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             };
 
             for dex in &ctx.vm.dex_files {
-                if let Some(def) = dex.find_class(&class_desc)
-                    && def.superclass_idx != 0 && def.superclass_idx != 0xffffffff
-                    && let Some(super_name) = dex.get_type_name(def.superclass_idx) {
-                    let id = ctx
-                        .vm
-                        .heap.get_or_create_class_object(super_name);
-                    return Some(ctx.ok_val(id as u64));
+                if let Some(def) = dex.find_class(&class_desc) {
+                    // Interfaces and Object have no superclass, even
+                    // though dex records Object as an interface's
+                    // superclass entry.
+                    if def.access_flags & 0x0200 != 0 {
+                        return Some(ctx.ok_val(0));
+                    }
+                    if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff
+                        && let Some(super_name) = dex.get_type_name(def.superclass_idx) {
+                        let id = ctx.vm.heap.get_or_create_class_object(super_name);
+                        return Some(ctx.ok_val(id as u64));
+                    }
+                    break;
                 }
             }
 
             if class_desc != "Ljava/lang/Object;"
                 && !class_desc.is_empty()
                 && !class_desc.starts_with('[')
+                && class_desc.len() > 1
             {
                 let clean = crate::native::common::clean_class_name(&class_desc);
-                let super_desc = match crate::native::common::native_parents(clean).first() {
+                if native_class_modifiers(clean) & 0x0200 != 0 {
+                    return Some(ctx.ok_val(0));
+                }
+                // Native parent lists mix superclass and interfaces;
+                // the superclass is the first non-interface parent.
+                let super_desc = match crate::native::common::native_parents(clean)
+                    .iter()
+                    .find(|parent| native_class_modifiers(parent) & 0x0200 == 0)
+                {
                     Some(parent) => format!("L{};", parent),
                     None => "Ljava/lang/Object;".to_string(),
                 };
@@ -1382,6 +1738,108 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                 return Some(ctx.ok_val(id as u64));
             }
 
+            Some(ctx.ok_val(0))
+        }
+
+        ("java/lang/Class", "getGenericSuperclass")
+        | ("java/lang/Class", "getGenericInterfaces")
+        | ("java/lang/Class", "getTypeParameters") => {
+            let class_desc = match ctx.vm.heap.get(ctx.this()) {
+                Some(DalvikObject::Class(d)) => d.clone(),
+                _ => String::new(),
+            };
+            let mut signature = None;
+            let mut super_desc = String::new();
+            let mut iface_descs = Vec::new();
+            for dex in &ctx.vm.dex_files {
+                if let Some(def) = dex.find_class(&class_desc) {
+                    signature = annotation::get_class_signature(def);
+                    if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff
+                        && let Some(s) = dex.get_type_name(def.superclass_idx) {
+                        super_desc = s.to_string();
+                    }
+                    for &iface_idx in &def.interfaces {
+                        if let Some(s) = dex.get_type_name(iface_idx as u32) {
+                            iface_descs.push(s.to_string());
+                        }
+                    }
+                    break;
+                }
+            }
+            let native_sig = if signature.is_none() {
+                annotation::native_class_signature(clean_class_name(&class_desc)).map(|s| s.to_string())
+            } else {
+                None
+            };
+            let effective_sig = signature.as_ref().or(native_sig.as_ref());
+            let (params, generic_super, generic_ifaces) = match effective_sig {
+                Some(sig) => annotation::class_signature_types(ctx.vm, sig, ctx.this()),
+                None => (Vec::new(), None, Vec::new()),
+            };
+            match ctx.method {
+                "getTypeParameters" => {
+                    let id = ctx.vm.heap.alloc(DalvikObject::Array {
+                        element_type: crate::vm::intern_class_name("Ljava/lang/reflect/TypeVariable;"),
+                        data: ArrayData::Object(params),
+                    });
+                    Some(ctx.ok_val(id as u64))
+                }
+                "getGenericInterfaces" => {
+                    let elems = if effective_sig.is_some() {
+                        generic_ifaces
+                    } else {
+                        iface_descs.iter().map(|d| ctx.vm.heap.get_or_create_class_object(d)).collect()
+                    };
+                    let id = ctx.vm.heap.alloc(DalvikObject::Array {
+                        element_type: crate::vm::intern_class_name("Ljava/lang/reflect/Type;"),
+                        data: ArrayData::Object(elems),
+                    });
+                    Some(ctx.ok_val(id as u64))
+                }
+                _ => {
+                    if class_desc == "Ljava/lang/Object;" || class_desc.starts_with('[') || class_desc.is_empty()
+                        || native_class_modifiers(clean_class_name(&class_desc)) & 0x0200 != 0
+                        || ctx.vm.dex_files.iter().any(|dex| dex.find_class(&class_desc).is_some_and(|def| def.access_flags & 0x0200 != 0))
+                    {
+                        return Some(ctx.ok_val(0));
+                    }
+                    let id = match generic_super {
+                        Some(id) => id,
+                        None if !super_desc.is_empty() => ctx.vm.heap.get_or_create_class_object(&super_desc),
+                        None => ctx.vm.heap.get_or_create_class_object("Ljava/lang/Object;"),
+                    };
+                    Some(ctx.ok_val(id as u64))
+                }
+            }
+        }
+
+        ("java/lang/Class", "getDeclaringClass")
+        | ("java/lang/Class", "getEnclosingClass")
+        | ("java/lang/Class", "getNestHost") => {
+            let class_desc = match ctx.vm.heap.get(ctx.this()) {
+                Some(DalvikObject::Class(d)) => d.clone(),
+                _ => String::new(),
+            };
+            let clean = clean_class_name(&class_desc);
+            let outer = clean.rsplit_once('$').and_then(|(outer, tail)| {
+                if tail.is_empty() || tail.bytes().all(|b| b.is_ascii_digit()) {
+                    None
+                } else {
+                    Some(outer.to_string())
+                }
+            });
+            match outer {
+                Some(outer) => {
+                    let id = ctx.vm.heap.get_or_create_class_object(&format!("L{};", outer));
+                    Some(ctx.ok_val(id as u64))
+                }
+                None if ctx.method == "getNestHost" => Some(ctx.ok_val(ctx.this() as u64)),
+                None => Some(ctx.ok_val(0)),
+            }
+        }
+
+        ("java/lang/Class", "getEnclosingMethod")
+        | ("java/lang/Class", "getEnclosingConstructor") => {
             Some(ctx.ok_val(0))
         }
 
@@ -1413,9 +1871,11 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
 
             if !found_def {
                 let clean = crate::native::common::clean_class_name(&class_desc);
-                for parent in crate::native::common::native_parents(clean).iter().skip(1) {
-                    let desc = format!("L{};", parent);
-                    iface_ids.push(ctx.vm.get_or_create_class_object(&desc));
+                for parent in crate::native::common::native_parents(clean) {
+                    if native_class_modifiers(parent) & 0x0200 != 0 {
+                        let desc = format!("L{};", parent);
+                        iface_ids.push(ctx.vm.get_or_create_class_object(&desc));
+                    }
                 }
             }
 
@@ -1450,11 +1910,15 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                 _ => String::new(),
             };
 
-            let mut flags = 0x0001;
+            let mut flags = native_class_modifiers(clean_class_name(&class_desc));
 
             for dex in &ctx.vm.dex_files {
                 if let Some(def) = dex.find_class(&class_desc) {
                     flags = def.access_flags;
+                    if let Some(inner) = annotation::inner_class_access_flags(def) {
+                        flags |= inner & 0x000f;
+                        flags = (flags & !0x0007) | (inner & 0x0007);
+                    }
                     break;
                 }
             }
@@ -2097,6 +2561,86 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             Some(ctx.ok_val(id as u64))
         }
 
+        ("java/lang/ThreadLocal", "<init>") | ("java/lang/InheritableThreadLocal", "<init>") => {
+            let this_id = ctx.this();
+            if clean == "java/lang/InheritableThreadLocal"
+                && let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("_tl_inheritable".to_string(), 1);
+            }
+            Some(ctx.ok_void())
+        }
+
+        ("java/lang/ThreadLocal", "initialValue") | ("java/lang/InheritableThreadLocal", "initialValue") => {
+            Some(ctx.ok_val(0))
+        }
+
+        ("java/lang/InheritableThreadLocal", "childValue") => {
+            Some(ctx.ok_val(ctx.arg(1) as u64))
+        }
+
+        ("java/lang/ThreadLocal", "withInitial") => {
+            let supplier_id = ctx.arg(0);
+            if supplier_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let mut fields = crate::hash::InternalMap::default();
+            fields.insert("_tl_supplier".to_string(), supplier_id);
+            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: crate::vm::intern_class_name("Ljava/lang/ThreadLocal;"),
+                fields: fields.into(),
+            });
+            Some(ctx.ok_val(id as u64))
+        }
+
+        ("java/lang/ThreadLocal", "get") | ("java/lang/InheritableThreadLocal", "get") => {
+            let this_id = ctx.this();
+            if this_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let thread_id = ctx.vm.current_thread_object();
+            let present = field_u32(ctx.vm, thread_id, &thread_local_present_key(this_id)) != 0;
+            if present {
+                let value = field_u32(ctx.vm, thread_id, &thread_local_value_key(this_id));
+                return Some(ctx.ok_val(value as u64));
+            }
+            let supplier_id = field_u32(ctx.vm, this_id, "_tl_supplier");
+            let value = if supplier_id != 0 {
+                match invoke_instance_method(ctx.vm, supplier_id, "get", &[]) {
+                    Ok(v) => v as u32,
+                    Err(e) => return Some(Err(e)),
+                }
+            } else {
+                match invoke_instance_method(ctx.vm, this_id, "initialValue", &[]) {
+                    Ok(v) => v as u32,
+                    Err(e) => return Some(Err(e)),
+                }
+            };
+            thread_local_set(ctx.vm, this_id, value);
+            Some(ctx.ok_val(value as u64))
+        }
+
+        ("java/lang/ThreadLocal", "set") | ("java/lang/InheritableThreadLocal", "set") => {
+            let this_id = ctx.this();
+            if this_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            thread_local_set(ctx.vm, this_id, ctx.arg(1));
+            Some(ctx.ok_void())
+        }
+
+        ("java/lang/ThreadLocal", "remove") | ("java/lang/InheritableThreadLocal", "remove") => {
+            let this_id = ctx.this();
+            if this_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let thread_id = ctx.vm.current_thread_object();
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(thread_id) {
+                fields.remove(&thread_local_value_key(this_id));
+                fields.remove(&thread_local_present_key(this_id));
+            }
+            Some(ctx.ok_void())
+        }
+
         ("java/lang/Thread", "getName") => {
             let this_id = ctx.this();
             let name_id = match ctx.vm.heap.get(this_id) {
@@ -2237,6 +2781,9 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
 
             if is_started {
                 return Some(Err("java.lang.IllegalThreadStateException: Thread already started".to_string()));
+            }
+            if let Err(e) = inherit_thread_locals(ctx.vm, this_id) {
+                return Some(Err(e));
             }
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("started".to_string(), 1);
