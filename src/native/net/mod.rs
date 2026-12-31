@@ -2183,11 +2183,31 @@ fn ssl_handshake(vm: &mut Vm, this_id: u32) -> Result<(), String> {
     if field_u32(vm, this_id, "handshakeDone") != 0 {
         return Ok(());
     }
+    if field_u32(vm, this_id, "handshakeInProgress") != 0 {
+        return Err("javax.net.ssl.SSLException: handshake already in progress".to_string());
+    }
+    if socket_closed(vm, this_id) {
+        return Err("java.net.SocketException: Socket is closed".to_string());
+    }
     let handle = field_u32(vm, this_id, "handle");
     let host = string_field(vm, this_id, "peerHost").unwrap_or_default();
     if host.is_empty() {
         return Err("javax.net.ssl.SSLException: no peer host for handshake".to_string());
     }
+    set_field(vm, this_id, "handshakeInProgress", 1);
+    let result = ssl_handshake_inner(vm, this_id, handle, &host);
+    set_field(vm, this_id, "handshakeInProgress", 0);
+    if result.is_err() {
+        // A failed handshake closes the socket: the TLS stream is
+        // never published to the handle table, so neither this
+        // socket's streams nor a layered raw socket's streams can
+        // move application data past a failed trust decision.
+        close_socket_object(vm, this_id);
+    }
+    result
+}
+
+fn ssl_handshake_inner(vm: &mut Vm, this_id: u32, handle: u32, host: &str) -> Result<(), String> {
     let captured = Arc::new(Mutex::new(Vec::new()));
     let provider = Arc::new(ring_provider());
     let mut config = rustls::ClientConfig::builder_with_provider(provider)
@@ -2197,7 +2217,7 @@ fn ssl_handshake(vm: &mut Vm, this_id: u32) -> Result<(), String> {
         .with_custom_certificate_verifier(Arc::new(CaptureVerifier { certs: captured.clone() }))
         .with_no_client_auth();
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
-    let server_name = rustls::pki_types::ServerName::try_from(host.clone())
+    let server_name = rustls::pki_types::ServerName::try_from(host.to_string())
         .map_err(|_| format!("javax.net.ssl.SSLException: invalid server name {host}"))?;
     let conn = rustls::ClientConnection::new(Arc::new(config), server_name)
         .map_err(|e| format!("javax.net.ssl.SSLException: {e}"))?;
@@ -2225,6 +2245,9 @@ fn ssl_handshake(vm: &mut Vm, this_id: u32) -> Result<(), String> {
         }
     }
     let chain_der = captured.lock().unwrap().clone();
+    if chain_der.is_empty() {
+        return Err("javax.net.ssl.SSLHandshakeException: no peer certificates".to_string());
+    }
     let protocol = match tls.conn.protocol_version() {
         Some(rustls::ProtocolVersion::TLSv1_3) => "TLSv1.3",
         Some(rustls::ProtocolVersion::TLSv1_2) => "TLSv1.2",
@@ -2233,11 +2256,12 @@ fn ssl_handshake(vm: &mut Vm, this_id: u32) -> Result<(), String> {
     let cipher = tls.conn.negotiated_cipher_suite()
         .map(|suite| format!("{:?}", suite.suite()))
         .unwrap_or_default();
-    if let Ok(mut map) = SOCKETS.lock() {
-        map.insert(handle, (vm_key(vm), Arc::new(Mutex::new(SocketStream::Tls(Box::new(tls))))));
-    }
 
-    // Trust decision before any application data moves.
+    // Trust and endpoint decisions before the TLS stream is
+    // published to the handle table or any application data moves.
+    // A guest trust manager that reaches for this socket's streams
+    // from inside the callback gets a handshake-in-progress error,
+    // not plaintext or unverified TLS data.
     let trust_managers = object_array_ids(vm, field_u32(vm, this_id, "trustManagers"));
     let cert_ids = cert_objects(vm, &chain_der)?;
     let mut checked = false;
@@ -2263,10 +2287,34 @@ fn ssl_handshake(vm: &mut Vm, this_id: u32) -> Result<(), String> {
             .map_err(|e| format!("javax.net.ssl.SSLHandshakeException: {e}"))?;
     }
 
+    let params_id = field_u32(vm, this_id, "sslParameters");
+    let endpoint = if params_id != 0 {
+        string_field(vm, params_id, "endpointAlgorithm").unwrap_or_default()
+    } else {
+        String::new()
+    };
+    if endpoint.eq_ignore_ascii_case("HTTPS") {
+        let info = crate::crypto::parse_x509_cert(&chain_der[0])
+            .ok_or_else(|| "javax.net.ssl.SSLHandshakeException: could not parse certificate".to_string())?;
+        if !crate::crypto::verify_hostname(&info, host) {
+            return Err(format!(
+                "javax.net.ssl.SSLHandshakeException: No subject alternative DNS name matching {host} found"
+            ));
+        }
+    } else if !endpoint.is_empty() {
+        return Err(format!(
+            "javax.net.ssl.SSLHandshakeException: unknown endpoint identification algorithm {endpoint}"
+        ));
+    }
+
+    if let Ok(mut map) = SOCKETS.lock() {
+        map.insert(handle, (vm_key(vm), Arc::new(Mutex::new(SocketStream::Tls(Box::new(tls))))));
+    }
+
     let certs_arr = alloc_object_array(vm, "Ljava/security/cert/X509Certificate;", cert_ids);
     let protocol_id = vm.heap.alloc_string(protocol);
     let cipher_id = vm.heap.alloc_string(&cipher);
-    let host_id = vm.heap.alloc_string(&host);
+    let host_id = vm.heap.alloc_string(host);
     let session_id = alloc_instance(vm, "Ljavax/net/ssl/SSLSession;", &[
         ("peerCertificates", certs_arr),
         ("protocol", protocol_id),
@@ -4176,6 +4224,12 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
 
         ("java/net/Socket", "getInputStream") | ("java/net/Socket", "getOutputStream") => {
             let this_id = ctx.this();
+            // SSLSocket streams exist only after a verified
+            // handshake; asking for one starts it, as on the JDK.
+            let is_ssl = matches!(ctx.vm.heap.get(this_id), Some(DalvikObject::Instance { class_name, .. }) if class_name.contains("SSLSocket"));
+            if is_ssl && let Err(e) = ssl_handshake(ctx.vm, this_id) {
+                return Some(Err(e));
+            }
             if socket_closed(ctx.vm, this_id) {
                 return Some(Err("java.net.SocketException: Socket is closed".to_string()));
             }
@@ -4807,6 +4861,10 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         }
 
         ("javax/net/ssl/SSLParameters", "getServerNames") => {
+            let existing = field_u32(ctx.vm, ctx.this(), "serverNames");
+            if existing != 0 {
+                return Some(ctx.ok_val(existing as u64));
+            }
             let id = alloc_instance(ctx.vm, "Ljava/util/ArrayList;", &[]);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(id) {
                 fields.set_coll_len(0_usize);
@@ -4814,16 +4872,23 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(id as u64))
         }
 
-        ("javax/net/ssl/SSLParameters", "setServerNames")
-        | ("javax/net/ssl/SSLParameters", "setEndpointIdentificationAlgorithm")
-        | ("javax/net/ssl/SSLParameters", "setUseCipherSuitesOrder")
+        ("javax/net/ssl/SSLParameters", "setServerNames") => {
+            set_field(ctx.vm, ctx.this(), "serverNames", ctx.arg(1));
+            Some(ctx.ok_void())
+        }
+
+        ("javax/net/ssl/SSLParameters", "setEndpointIdentificationAlgorithm") => {
+            set_field(ctx.vm, ctx.this(), "endpointAlgorithm", ctx.arg(1));
+            Some(ctx.ok_void())
+        }
+
+        ("javax/net/ssl/SSLParameters", "setUseCipherSuitesOrder")
         | ("javax/net/ssl/SSLParameters", "setApplicationProtocols") => {
             Some(ctx.ok_void())
         }
 
         ("javax/net/ssl/SSLParameters", "getEndpointIdentificationAlgorithm") => {
-            let id = ctx.vm.heap.alloc_string("");
-            Some(ctx.ok_val(id as u64))
+            Some(ctx.ok_val(field_u32(ctx.vm, ctx.this(), "endpointAlgorithm") as u64))
         }
 
         ("java/net/ProxySelector", "getDefault") => {
@@ -4928,6 +4993,26 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 );
                 if let Err(e) = result {
                     return Some(Err(e));
+                }
+            }
+            // Three-argument form carries the hostname: Android
+            // verifies it against the leaf SANs, it is not advisory.
+            if ctx.method == "checkServerTrusted" && ctx.args.len() >= 4 && ctx.arg(3) != 0 {
+                let hostname = ctx.string_arg(3);
+                let certs = object_array_ids(ctx.vm, chain_id);
+                let leaf_der = certs.first().map(|&cert| {
+                    let der_id = field_u32(ctx.vm, cert, crate::vm::FIELD_ENCODED);
+                    match ctx.vm.heap.get(der_id) {
+                        Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => to_u8_vec(b),
+                        _ => Vec::new(),
+                    }
+                }).unwrap_or_default();
+                let verified = crate::crypto::parse_x509_cert(&leaf_der)
+                    .is_some_and(|info| crate::crypto::verify_hostname(&info, &hostname));
+                if !verified {
+                    return Some(Err(format!(
+                        "java.security.cert.CertificateException: No subject alternative DNS name matching {hostname} found"
+                    )));
                 }
             }
             let certs = object_array_ids(ctx.vm, chain_id);

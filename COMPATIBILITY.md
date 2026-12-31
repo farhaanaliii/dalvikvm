@@ -148,7 +148,11 @@ deep where those programs needed it and thin elsewhere:
   TrustManagerFactory with a default X509TrustManager verifying
   chains against bundled Mozilla roots, guest trust managers called
   back before application data, SSLSocket client TLS 1.2/1.3 with
-  session peer certificates, protocol, and cipher suite. Client
+  session peer certificates, protocol, and cipher suite; a failed
+  handshake closes the socket and its streams. X.509 subject/issuer
+  alternative names parse for hostname verification, and
+  SSLParameters HTTPS endpoint identification is enforced against
+  SANs. Client
   certificates, custom trust stores, and TLS server sockets fail by
   name. HttpsURLConnection is not implemented.
 - `java.util.regex`: Pattern and Matcher, with the limits below.
