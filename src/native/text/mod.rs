@@ -1857,7 +1857,53 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
 
             set_field(ctx.vm, this_id, "tz_offset", off);
             set_field(ctx.vm, this_id, crate::vm::FIELD_TZ_ID, zsid);
+            let calendar_id = field_u32(ctx.vm, this_id, "calendar");
+            if calendar_id != 0 {
+                set_field(ctx.vm, calendar_id, "tz_offset", off);
+                set_field(ctx.vm, calendar_id, crate::vm::FIELD_TZ_ID, zsid);
+            }
             Some(ctx.ok_void())
+        }
+
+        (c, "setCalendar") if c == "java/text/DateFormat" || c == "java/text/SimpleDateFormat" => {
+            let this_id = ctx.this();
+            let calendar_id = ctx.arg(1);
+            if calendar_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            set_field(ctx.vm, this_id, "calendar", calendar_id);
+            set_field(ctx.vm, this_id, "tz_offset", field_u32(ctx.vm, calendar_id, "tz_offset"));
+            set_field(ctx.vm, this_id, crate::vm::FIELD_TZ_ID, field_u32(ctx.vm, calendar_id, crate::vm::FIELD_TZ_ID));
+            Some(ctx.ok_void())
+        }
+
+        (c, "getCalendar") if c == "java/text/DateFormat" || c == "java/text/SimpleDateFormat" => {
+            let this_id = ctx.this();
+            let stored = field_u32(ctx.vm, this_id, "calendar");
+            if stored != 0 {
+                return Some(ctx.ok_val(stored as u64));
+            }
+            let mut fields = crate::hash::InternalMap::default();
+            fields.insert("tz_offset".to_string(), field_u32(ctx.vm, this_id, "tz_offset"));
+            fields.insert(crate::vm::FIELD_TZ_ID.to_string(), field_u32(ctx.vm, this_id, crate::vm::FIELD_TZ_ID));
+            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: crate::vm::intern_class_name("Ljava/util/GregorianCalendar;"),
+                fields: fields.into(),
+            });
+            set_field(ctx.vm, this_id, "calendar", id);
+            Some(ctx.ok_val(id as u64))
+        }
+
+        (c, "getTimeZone") if c == "java/text/DateFormat" || c == "java/text/SimpleDateFormat" => {
+            let this_id = ctx.this();
+            let mut fields = crate::hash::InternalMap::default();
+            fields.insert(crate::vm::FIELD_TZ_ID.to_string(), field_u32(ctx.vm, this_id, crate::vm::FIELD_TZ_ID));
+            fields.insert(crate::vm::FIELD_RAW_OFFSET.to_string(), field_u32(ctx.vm, this_id, "tz_offset"));
+            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: crate::vm::intern_class_name("Ljava/util/TimeZone;"),
+                fields: fields.into(),
+            });
+            Some(ctx.ok_val(id as u64))
         }
 
         ("java/text/NumberFormat", "setGroupingUsed") => {
