@@ -1,6 +1,6 @@
-use crate::interp::invoke_instance_method;
+use crate::interp::{invoke_instance_method, invoke_instance_method_sig};
 use crate::native::bodies::{check_receiver, ATOMIC_REFERENCE_RECEIVERS};
-use crate::vm::{CollKind, ConditionOutcome, DalvikObject};
+use crate::vm::{ArrayData, CollKind, ConditionOutcome, DalvikObject};
 
 use super::super::call::NativeCall;
 use super::super::common::{field_u32, set_field};
@@ -638,7 +638,32 @@ fn submit_task(ctx: &mut NativeCall, task_id: u32, is_callable: bool, preset_res
     }
 
     let executor_id = ctx.this();
-    let future_id = make_future_task(ctx.vm, task_id, is_callable, preset_result, None);
+    // AbstractExecutorService.submit is defined through the virtual
+    // newTaskFor hook: a dex executor overriding it (Guava
+    // AbstractListeningExecutorService returning TrustedListenable
+    // FutureTask) must get its own task type back, not a native
+    // FutureTask the caller then fails to cast.
+    let dex_new_task_for = match ctx.vm.heap.get(executor_id) {
+        Some(DalvikObject::Instance { class_name, .. }) => {
+            let sig = if is_callable {
+                "(Ljava/util/concurrent/Callable;)Ljava/util/concurrent/RunnableFuture;"
+            } else {
+                "(Ljava/lang/Runnable;Ljava/lang/Object;)Ljava/util/concurrent/RunnableFuture;"
+            };
+            matches!(ctx.vm.find_method(class_name, "newTaskFor", Some(sig)), Some((_, method, _)) if method.code.is_some())
+        }
+        _ => false,
+    };
+    let future_id = if dex_new_task_for {
+        let (sig, call_args): (&str, Vec<u32>) = if is_callable {
+            ("(Ljava/util/concurrent/Callable;)Ljava/util/concurrent/RunnableFuture;", vec![task_id])
+        } else {
+            ("(Ljava/lang/Runnable;Ljava/lang/Object;)Ljava/util/concurrent/RunnableFuture;", vec![task_id, preset_result.unwrap_or(0)])
+        };
+        invoke_instance_method_sig(ctx.vm, executor_id, "newTaskFor", &call_args, Some(sig))? as u32
+    } else {
+        make_future_task(ctx.vm, task_id, is_callable, preset_result, None)
+    };
     ctx.vm.pin_root(future_id);
     let result = invoke_instance_method(ctx.vm, executor_id, "execute", &[future_id]);
     ctx.vm.unpin_root(future_id);
@@ -852,6 +877,345 @@ fn atomic_invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 (atomic_value(ctx, false) as u32 as i32).to_string()
             };
             Some(ctx.ok_string(&text))
+        }
+        _ => None,
+    }
+}
+
+
+// AtomicLongArray, AtomicIntegerArray, and AtomicReferenceArray share
+// one storage shape: collection elems hold the low word (or the
+// reference id), "_atomic_hi_<i>" fields hold the AtomicLong high
+// word (collection vals would flip the state to Map kind), and
+// "_atomic_len" holds the length. Index checks throw
+// IndexOutOfBoundsException, matching the JDK.
+fn atomic_array_len(ctx: &NativeCall) -> usize {
+    field_u32(ctx.vm, ctx.this(), "_atomic_len") as usize
+}
+
+fn atomic_array_get(ctx: &NativeCall, wide: bool, idx: usize) -> u64 {
+    match ctx.vm.heap.get(ctx.this()) {
+        Some(DalvikObject::Instance { fields, .. }) => {
+            let lo = fields.elem_ref(idx).copied().unwrap_or(0) as u64;
+            if wide { lo | ((fields.get(&format!("_atomic_hi_{idx}")).copied().unwrap_or(0) as u64) << 32) } else { lo }
+        }
+        _ => 0,
+    }
+}
+
+fn atomic_array_set(ctx: &mut NativeCall, wide: bool, idx: usize, val: u64) {
+    let this_id = ctx.this();
+    if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+        fields.set_elem(idx, val as u32);
+        if wide {
+            fields.insert(format!("_atomic_hi_{idx}"), (val >> 32) as u32);
+        }
+    }
+}
+
+fn atomic_array_invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
+    let wide = ctx.class == "java/util/concurrent/atomic/AtomicLongArray";
+    let reference = ctx.class == "java/util/concurrent/atomic/AtomicReferenceArray";
+    let pack = |val: u64| if wide || reference { val } else { val as u32 as i32 as i64 as u64 };
+    let value_at = |ctx: &NativeCall, idx: usize| if wide { ctx.arg_u64(idx) } else { ctx.arg(idx) as u64 };
+    let width = if wide { 2 } else { 1 };
+
+    if ctx.method == "<init>" {
+        let this_id = ctx.this();
+        let values: Vec<u64> = if ctx.args.len() > 1 && ctx.sig.unwrap_or("").starts_with("([") {
+            let arr_id = ctx.arg(1);
+            if arr_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            match ctx.vm.heap.get(arr_id) {
+                Some(DalvikObject::Array { data, .. }) => match data {
+                    ArrayData::Long(v) => v.iter().map(|&x| x as u64).collect(),
+                    ArrayData::Int(v) => v.iter().map(|&x| x as u32 as u64).collect(),
+                    ArrayData::Object(v) => v.iter().map(|&x| x as u64).collect(),
+                    _ => Vec::new(),
+                },
+                _ => Vec::new(),
+            }
+        } else {
+            let len = if ctx.args.len() > 1 { ctx.arg_i32(1) } else { 0 };
+            if len < 0 {
+                return Some(Err("java.lang.NegativeArraySizeException".to_string()));
+            }
+            vec![0; len as usize]
+        };
+        if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+            fields.set_coll_len(values.len());
+            fields.insert("_atomic_len".to_string(), values.len() as u32);
+            for (i, &val) in values.iter().enumerate() {
+                fields.set_elem(i, val as u32);
+                if wide {
+                    fields.insert(format!("_atomic_hi_{i}"), (val >> 32) as u32);
+                }
+            }
+        }
+        return Some(ctx.ok_void());
+    }
+
+    if ctx.method == "length" {
+        return Some(ctx.ok_val(atomic_array_len(ctx) as u64));
+    }
+
+    if ctx.method == crate::vm::METHOD_TO_STRING {
+        let len = atomic_array_len(ctx);
+        let mut text = String::from("[");
+        for i in 0..len {
+            if i > 0 {
+                text.push_str(", ");
+            }
+            let val = atomic_array_get(ctx, wide, i);
+            if reference {
+                if val == 0 {
+                    text.push_str("null");
+                } else if let Some(s) = ctx.vm.heap.get_string(val as u32) {
+                    text.push_str(s);
+                } else {
+                    match invoke_instance_method(ctx.vm, val as u32, crate::vm::METHOD_TO_STRING, &[]) {
+                        Ok(id) => text.push_str(ctx.vm.heap.get_string(id as u32).unwrap_or("")),
+                        Err(e) => return Some(Err(e)),
+                    }
+                }
+            } else if wide {
+                text.push_str(&(val as i64).to_string());
+            } else {
+                text.push_str(&(val as u32 as i32).to_string());
+            }
+        }
+        text.push(']');
+        return Some(ctx.ok_string(&text));
+    }
+
+    let idx = ctx.arg_i32(1);
+    if idx < 0 || idx as usize >= atomic_array_len(ctx) {
+        return Some(Err(format!("java.lang.IndexOutOfBoundsException: Index {idx} out of bounds for length {}", atomic_array_len(ctx))));
+    }
+    let idx = idx as usize;
+    let old_val = atomic_array_get(ctx, wide, idx);
+
+    match ctx.method {
+        crate::vm::METHOD_GET => Some(ctx.ok_val(pack(old_val))),
+        "set" | "lazySet" => {
+            let val = value_at(ctx, 2);
+            atomic_array_set(ctx, wide, idx, val);
+            Some(ctx.ok_void())
+        }
+        "getAndSet" => {
+            let val = value_at(ctx, 2);
+            atomic_array_set(ctx, wide, idx, val);
+            Some(ctx.ok_val(pack(old_val)))
+        }
+        "compareAndSet" | "weakCompareAndSet" | "weakCompareAndSetAcquire" | "weakCompareAndSetRelease" | "weakCompareAndSetPlain" => {
+            let expect = value_at(ctx, 2);
+            let update = value_at(ctx, 2 + width);
+            let swapped = old_val == expect;
+            if swapped {
+                atomic_array_set(ctx, wide, idx, update);
+            }
+            Some(ctx.ok_bool(swapped))
+        }
+        "compareAndExchange" | "weakCompareAndExchange" | "compareAndExchangeAcquire" | "compareAndExchangeRelease" => {
+            let expect = value_at(ctx, 2);
+            let update = value_at(ctx, 2 + width);
+            if old_val == expect {
+                atomic_array_set(ctx, wide, idx, update);
+            }
+            Some(ctx.ok_val(pack(old_val)))
+        }
+        "getAndIncrement" | "getAndDecrement" | "getAndAdd" | "incrementAndGet" | "decrementAndGet" | "addAndGet" => {
+            let delta = match ctx.method {
+                "getAndIncrement" | "incrementAndGet" => 1,
+                "getAndDecrement" | "decrementAndGet" => u64::MAX,
+                _ if wide => ctx.arg_u64(2),
+                _ => ctx.arg_i32(2) as i64 as u64,
+            };
+            let new_val = old_val.wrapping_add(delta);
+            let new_val = if wide { new_val } else { new_val & 0xffff_ffff };
+            atomic_array_set(ctx, wide, idx, new_val);
+            Some(ctx.ok_val(pack(if ctx.method.starts_with("getAnd") { old_val } else { new_val })))
+        }
+        "getAndUpdate" | "updateAndGet" | "getAndAccumulate" | "accumulateAndGet" => {
+            let accumulate = matches!(ctx.method, "getAndAccumulate" | "accumulateAndGet");
+            let func_at = if accumulate { 2 + width } else { 2 };
+            let func_id = ctx.arg(func_at);
+            if func_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let apply = if reference { "apply" } else if wide { "applyAsLong" } else { "applyAsInt" };
+            let mut call_args = vec![old_val as u32];
+            if wide {
+                call_args.push((old_val >> 32) as u32);
+            }
+            if accumulate {
+                let x = value_at(ctx, 2);
+                call_args.push(x as u32);
+                if wide {
+                    call_args.push((x >> 32) as u32);
+                }
+            }
+            let result = match invoke_instance_method(ctx.vm, func_id, apply, &call_args) {
+                Ok(value) => if wide || reference { value } else { value & 0xffff_ffff },
+                Err(e) => return Some(Err(e)),
+            };
+            atomic_array_set(ctx, wide, idx, result);
+            Some(ctx.ok_val(pack(if ctx.method.starts_with("getAnd") { old_val } else { result })))
+        }
+        _ => None,
+    }
+}
+
+
+// AtomicReferenceFieldUpdater, AtomicIntegerFieldUpdater, and
+// AtomicLongFieldUpdater share one shape: the updater instance
+// carries "_updater_class" (declaring descriptor), "_updater_field",
+// and "_updater_type" strings, and every operation reads/writes the
+// target field through the same layout-aware path as reflection.
+// newUpdater validates the field exists in the declaring hierarchy
+// (dex) or fails by name for a native declaring class, matching the
+// JDK IllegalArgumentException for a missing field.
+fn updater_field_exists(ctx: &NativeCall, dclass: &str, fname: &str) -> bool {
+    let mut current = dclass.to_string();
+    for _ in 0..64 {
+        let mut found = false;
+        let mut superclass = String::new();
+        for dex in &ctx.vm.dex_files {
+            if let Some(def) = dex.find_class(&current) {
+                found = def.instance_fields.iter().chain(def.static_fields.iter()).any(|f| {
+                    dex.get_field(f.field_idx).map(|(_, _, name)| name) == Some(fname)
+                });
+                superclass = if def.superclass_idx == u32::MAX { String::new() } else { dex.get_type_name(def.superclass_idx).unwrap_or("").to_string() };
+                break;
+            }
+        }
+        if found {
+            return true;
+        }
+        if superclass.is_empty() || superclass == current {
+            return false;
+        }
+        current = superclass;
+    }
+    false
+}
+
+fn updater_invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
+    let wide = ctx.class == "java/util/concurrent/atomic/AtomicLongFieldUpdater";
+    let reference = ctx.class == "java/util/concurrent/atomic/AtomicReferenceFieldUpdater";
+    if ctx.method == "newUpdater" {
+        // (Class tclass, [Class vclass,] String fieldName)
+        let tclass_id = ctx.arg(0);
+        let fname_id = if reference { ctx.arg(2) } else { ctx.arg(1) };
+        let dclass = match ctx.vm.heap.get(tclass_id) {
+            Some(DalvikObject::Class(d)) => d.clone(),
+            _ => return Some(Err("java.lang.NullPointerException: newUpdater".to_string())),
+        };
+        let fname = match ctx.vm.heap.get_string(fname_id) {
+            Some(s) => s.to_string(),
+            None => return Some(Err("java.lang.NullPointerException: newUpdater field".to_string())),
+        };
+        if !updater_field_exists(ctx, &dclass, &fname) {
+            return Some(Err(format!("java.lang.IllegalArgumentException: field {fname} not found in {}", dclass)));
+        }
+        let dclass_id = ctx.vm.heap.alloc_string(&dclass);
+        let mut fields = crate::hash::InternalMap::default();
+        fields.insert("_updater_class".to_string(), dclass_id);
+        fields.insert("_updater_field".to_string(), fname_id);
+        let desc = format!("L{};", ctx.class);
+        let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+            class_name: crate::vm::intern_class_name(&desc),
+            fields: fields.into(),
+        });
+        return Some(ctx.ok_val(id as u64));
+    }
+    let dclass = ctx.vm.heap.get_string(field_u32(ctx.vm, ctx.this(), "_updater_class")).unwrap_or("").to_string();
+    let fname = ctx.vm.heap.get_string(field_u32(ctx.vm, ctx.this(), "_updater_field")).unwrap_or("").to_string();
+    if dclass.is_empty() || fname.is_empty() {
+        return Some(Err("java.lang.IllegalStateException: updater not initialized".to_string()));
+    }
+    let obj_id = ctx.arg(1);
+    if obj_id == 0 {
+        return Some(Err("java.lang.NullPointerException: updater target".to_string()));
+    }
+    let (low, high) = super::super::lang::reflect::read_field_val(ctx.vm, obj_id, &fname, &dclass, 0);
+    let current = (low as u64) | ((high as u64) << 32);
+    let pack = |val: u64| if wide || reference { val } else { val as u32 as i32 as i64 as u64 };
+    let value_at = |ctx: &NativeCall, idx: usize| if wide { ctx.arg_u64(idx) } else { ctx.arg(idx) as u64 };
+    let width = if wide { 2 } else { 1 };
+    let write = |ctx: &mut NativeCall, val: u64| {
+        super::super::lang::reflect::write_field_val(ctx.vm, super::super::lang::reflect::FieldWrite {
+            obj_id, fname: &fname, dclass: &dclass, mods: 0,
+            low: val as u32, high: (val >> 32) as u32, is_wide: wide,
+        });
+    };
+    match ctx.method {
+        crate::vm::METHOD_GET => Some(ctx.ok_val(pack(current))),
+        "set" | "lazySet" => {
+            let val = value_at(ctx, 2);
+            write(ctx, val);
+            Some(ctx.ok_void())
+        }
+        "getAndSet" => {
+            let val = value_at(ctx, 2);
+            write(ctx, val);
+            Some(ctx.ok_val(pack(current)))
+        }
+        "compareAndSet" | "weakCompareAndSet" | "weakCompareAndSetAcquire" | "weakCompareAndSetRelease" | "weakCompareAndSetPlain" => {
+            let expect = value_at(ctx, 2);
+            let update = value_at(ctx, 2 + width);
+            let swapped = if wide { current == expect } else { low == expect as u32 };
+            if swapped {
+                write(ctx, update);
+            }
+            Some(ctx.ok_bool(swapped))
+        }
+        "compareAndExchange" | "weakCompareAndExchange" | "compareAndExchangeAcquire" | "compareAndExchangeRelease" => {
+            let expect = value_at(ctx, 2);
+            let update = value_at(ctx, 2 + width);
+            if if wide { current == expect } else { low == expect as u32 } {
+                write(ctx, update);
+            }
+            Some(ctx.ok_val(pack(current)))
+        }
+        "getAndIncrement" | "getAndDecrement" | "getAndAdd" | "incrementAndGet" | "decrementAndGet" | "addAndGet" => {
+            let delta = match ctx.method {
+                "getAndIncrement" | "incrementAndGet" => 1,
+                "getAndDecrement" | "decrementAndGet" => u64::MAX,
+                _ if wide => ctx.arg_u64(2),
+                _ => ctx.arg_i32(2) as i64 as u64,
+            };
+            let new_val = current.wrapping_add(delta);
+            let new_val = if wide { new_val } else { new_val & 0xffff_ffff };
+            write(ctx, new_val);
+            Some(ctx.ok_val(pack(if ctx.method.starts_with("getAnd") { current } else { new_val })))
+        }
+        "getAndUpdate" | "updateAndGet" | "getAndAccumulate" | "accumulateAndGet" => {
+            let accumulate = matches!(ctx.method, "getAndAccumulate" | "accumulateAndGet");
+            let func_at = if accumulate { 2 + width } else { 2 };
+            let func_id = ctx.arg(func_at);
+            if func_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let apply = if reference { "apply" } else if wide { "applyAsLong" } else { "applyAsInt" };
+            let mut call_args = vec![low];
+            if wide {
+                call_args.push(high);
+            }
+            if accumulate {
+                let x = value_at(ctx, 2);
+                call_args.push(x as u32);
+                if wide {
+                    call_args.push((x >> 32) as u32);
+                }
+            }
+            let result = match invoke_instance_method(ctx.vm, func_id, apply, &call_args) {
+                Ok(value) => if wide || reference { value } else { value & 0xffff_ffff },
+                Err(e) => return Some(Err(e)),
+            };
+            write(ctx, result);
+            Some(ctx.ok_val(pack(if ctx.method.starts_with("getAnd") { current } else { result })))
         }
         _ => None,
     }
@@ -2358,6 +2722,128 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         | ("java/util/concurrent/atomic/AtomicLong", "floatValue")
         | ("java/util/concurrent/atomic/AtomicLong", "doubleValue")
         | ("java/util/concurrent/atomic/AtomicLong", crate::vm::METHOD_TO_STRING) => atomic_invoke(ctx),
+
+        ("java/util/concurrent/atomic/AtomicLongArray", "<init>")
+        | ("java/util/concurrent/atomic/AtomicLongArray", "length")
+        | ("java/util/concurrent/atomic/AtomicLongArray", "get")
+        | ("java/util/concurrent/atomic/AtomicLongArray", "set")
+        | ("java/util/concurrent/atomic/AtomicLongArray", "lazySet")
+        | ("java/util/concurrent/atomic/AtomicLongArray", "getAndSet")
+        | ("java/util/concurrent/atomic/AtomicLongArray", "compareAndSet")
+        | ("java/util/concurrent/atomic/AtomicLongArray", "weakCompareAndSet")
+        | ("java/util/concurrent/atomic/AtomicLongArray", "compareAndExchange")
+        | ("java/util/concurrent/atomic/AtomicLongArray", "weakCompareAndExchange")
+        | ("java/util/concurrent/atomic/AtomicLongArray", "getAndIncrement")
+        | ("java/util/concurrent/atomic/AtomicLongArray", "getAndDecrement")
+        | ("java/util/concurrent/atomic/AtomicLongArray", "getAndAdd")
+        | ("java/util/concurrent/atomic/AtomicLongArray", "incrementAndGet")
+        | ("java/util/concurrent/atomic/AtomicLongArray", "decrementAndGet")
+        | ("java/util/concurrent/atomic/AtomicLongArray", "addAndGet")
+        | ("java/util/concurrent/atomic/AtomicLongArray", "getAndUpdate")
+        | ("java/util/concurrent/atomic/AtomicLongArray", "updateAndGet")
+        | ("java/util/concurrent/atomic/AtomicLongArray", "getAndAccumulate")
+        | ("java/util/concurrent/atomic/AtomicLongArray", "accumulateAndGet")
+        | ("java/util/concurrent/atomic/AtomicLongArray", "toString")
+        | ("java/util/concurrent/atomic/AtomicIntegerArray", "<init>")
+        | ("java/util/concurrent/atomic/AtomicIntegerArray", "length")
+        | ("java/util/concurrent/atomic/AtomicIntegerArray", "get")
+        | ("java/util/concurrent/atomic/AtomicIntegerArray", "set")
+        | ("java/util/concurrent/atomic/AtomicIntegerArray", "lazySet")
+        | ("java/util/concurrent/atomic/AtomicIntegerArray", "getAndSet")
+        | ("java/util/concurrent/atomic/AtomicIntegerArray", "compareAndSet")
+        | ("java/util/concurrent/atomic/AtomicIntegerArray", "weakCompareAndSet")
+        | ("java/util/concurrent/atomic/AtomicIntegerArray", "compareAndExchange")
+        | ("java/util/concurrent/atomic/AtomicIntegerArray", "weakCompareAndExchange")
+        | ("java/util/concurrent/atomic/AtomicIntegerArray", "getAndIncrement")
+        | ("java/util/concurrent/atomic/AtomicIntegerArray", "getAndDecrement")
+        | ("java/util/concurrent/atomic/AtomicIntegerArray", "getAndAdd")
+        | ("java/util/concurrent/atomic/AtomicIntegerArray", "incrementAndGet")
+        | ("java/util/concurrent/atomic/AtomicIntegerArray", "decrementAndGet")
+        | ("java/util/concurrent/atomic/AtomicIntegerArray", "addAndGet")
+        | ("java/util/concurrent/atomic/AtomicIntegerArray", "getAndUpdate")
+        | ("java/util/concurrent/atomic/AtomicIntegerArray", "updateAndGet")
+        | ("java/util/concurrent/atomic/AtomicIntegerArray", "getAndAccumulate")
+        | ("java/util/concurrent/atomic/AtomicIntegerArray", "accumulateAndGet")
+        | ("java/util/concurrent/atomic/AtomicIntegerArray", "toString")
+        | ("java/util/concurrent/atomic/AtomicReferenceArray", "<init>")
+        | ("java/util/concurrent/atomic/AtomicReferenceArray", "length")
+        | ("java/util/concurrent/atomic/AtomicReferenceArray", "get")
+        | ("java/util/concurrent/atomic/AtomicReferenceArray", "set")
+        | ("java/util/concurrent/atomic/AtomicReferenceArray", "lazySet")
+        | ("java/util/concurrent/atomic/AtomicReferenceArray", "getAndSet")
+        | ("java/util/concurrent/atomic/AtomicReferenceArray", "compareAndSet")
+        | ("java/util/concurrent/atomic/AtomicReferenceArray", "weakCompareAndSet")
+        | ("java/util/concurrent/atomic/AtomicReferenceArray", "compareAndExchange")
+        | ("java/util/concurrent/atomic/AtomicReferenceArray", "weakCompareAndExchange")
+        | ("java/util/concurrent/atomic/AtomicReferenceArray", "getAndIncrement")
+        | ("java/util/concurrent/atomic/AtomicReferenceArray", "getAndDecrement")
+        | ("java/util/concurrent/atomic/AtomicReferenceArray", "getAndAdd")
+        | ("java/util/concurrent/atomic/AtomicReferenceArray", "incrementAndGet")
+        | ("java/util/concurrent/atomic/AtomicReferenceArray", "decrementAndGet")
+        | ("java/util/concurrent/atomic/AtomicReferenceArray", "addAndGet")
+        | ("java/util/concurrent/atomic/AtomicReferenceArray", "getAndUpdate")
+        | ("java/util/concurrent/atomic/AtomicReferenceArray", "updateAndGet")
+        | ("java/util/concurrent/atomic/AtomicReferenceArray", "getAndAccumulate")
+        | ("java/util/concurrent/atomic/AtomicReferenceArray", "accumulateAndGet")
+        | ("java/util/concurrent/atomic/AtomicReferenceArray", "toString") => atomic_array_invoke(ctx),
+
+        ("java/util/concurrent/atomic/AtomicReferenceFieldUpdater", "newUpdater")
+        | ("java/util/concurrent/atomic/AtomicReferenceFieldUpdater", "get")
+        | ("java/util/concurrent/atomic/AtomicReferenceFieldUpdater", "set")
+        | ("java/util/concurrent/atomic/AtomicReferenceFieldUpdater", "lazySet")
+        | ("java/util/concurrent/atomic/AtomicReferenceFieldUpdater", "getAndSet")
+        | ("java/util/concurrent/atomic/AtomicReferenceFieldUpdater", "compareAndSet")
+        | ("java/util/concurrent/atomic/AtomicReferenceFieldUpdater", "weakCompareAndSet")
+        | ("java/util/concurrent/atomic/AtomicReferenceFieldUpdater", "compareAndExchange")
+        | ("java/util/concurrent/atomic/AtomicReferenceFieldUpdater", "weakCompareAndExchange")
+        | ("java/util/concurrent/atomic/AtomicReferenceFieldUpdater", "getAndIncrement")
+        | ("java/util/concurrent/atomic/AtomicReferenceFieldUpdater", "getAndDecrement")
+        | ("java/util/concurrent/atomic/AtomicReferenceFieldUpdater", "getAndAdd")
+        | ("java/util/concurrent/atomic/AtomicReferenceFieldUpdater", "incrementAndGet")
+        | ("java/util/concurrent/atomic/AtomicReferenceFieldUpdater", "decrementAndGet")
+        | ("java/util/concurrent/atomic/AtomicReferenceFieldUpdater", "addAndGet")
+        | ("java/util/concurrent/atomic/AtomicReferenceFieldUpdater", "getAndUpdate")
+        | ("java/util/concurrent/atomic/AtomicReferenceFieldUpdater", "updateAndGet")
+        | ("java/util/concurrent/atomic/AtomicReferenceFieldUpdater", "getAndAccumulate")
+        | ("java/util/concurrent/atomic/AtomicReferenceFieldUpdater", "accumulateAndGet")
+        | ("java/util/concurrent/atomic/AtomicIntegerFieldUpdater", "newUpdater")
+        | ("java/util/concurrent/atomic/AtomicIntegerFieldUpdater", "get")
+        | ("java/util/concurrent/atomic/AtomicIntegerFieldUpdater", "set")
+        | ("java/util/concurrent/atomic/AtomicIntegerFieldUpdater", "lazySet")
+        | ("java/util/concurrent/atomic/AtomicIntegerFieldUpdater", "getAndSet")
+        | ("java/util/concurrent/atomic/AtomicIntegerFieldUpdater", "compareAndSet")
+        | ("java/util/concurrent/atomic/AtomicIntegerFieldUpdater", "weakCompareAndSet")
+        | ("java/util/concurrent/atomic/AtomicIntegerFieldUpdater", "compareAndExchange")
+        | ("java/util/concurrent/atomic/AtomicIntegerFieldUpdater", "weakCompareAndExchange")
+        | ("java/util/concurrent/atomic/AtomicIntegerFieldUpdater", "getAndIncrement")
+        | ("java/util/concurrent/atomic/AtomicIntegerFieldUpdater", "getAndDecrement")
+        | ("java/util/concurrent/atomic/AtomicIntegerFieldUpdater", "getAndAdd")
+        | ("java/util/concurrent/atomic/AtomicIntegerFieldUpdater", "incrementAndGet")
+        | ("java/util/concurrent/atomic/AtomicIntegerFieldUpdater", "decrementAndGet")
+        | ("java/util/concurrent/atomic/AtomicIntegerFieldUpdater", "addAndGet")
+        | ("java/util/concurrent/atomic/AtomicIntegerFieldUpdater", "getAndUpdate")
+        | ("java/util/concurrent/atomic/AtomicIntegerFieldUpdater", "updateAndGet")
+        | ("java/util/concurrent/atomic/AtomicIntegerFieldUpdater", "getAndAccumulate")
+        | ("java/util/concurrent/atomic/AtomicIntegerFieldUpdater", "accumulateAndGet")
+        | ("java/util/concurrent/atomic/AtomicLongFieldUpdater", "newUpdater")
+        | ("java/util/concurrent/atomic/AtomicLongFieldUpdater", "get")
+        | ("java/util/concurrent/atomic/AtomicLongFieldUpdater", "set")
+        | ("java/util/concurrent/atomic/AtomicLongFieldUpdater", "lazySet")
+        | ("java/util/concurrent/atomic/AtomicLongFieldUpdater", "getAndSet")
+        | ("java/util/concurrent/atomic/AtomicLongFieldUpdater", "compareAndSet")
+        | ("java/util/concurrent/atomic/AtomicLongFieldUpdater", "weakCompareAndSet")
+        | ("java/util/concurrent/atomic/AtomicLongFieldUpdater", "compareAndExchange")
+        | ("java/util/concurrent/atomic/AtomicLongFieldUpdater", "weakCompareAndExchange")
+        | ("java/util/concurrent/atomic/AtomicLongFieldUpdater", "getAndIncrement")
+        | ("java/util/concurrent/atomic/AtomicLongFieldUpdater", "getAndDecrement")
+        | ("java/util/concurrent/atomic/AtomicLongFieldUpdater", "getAndAdd")
+        | ("java/util/concurrent/atomic/AtomicLongFieldUpdater", "incrementAndGet")
+        | ("java/util/concurrent/atomic/AtomicLongFieldUpdater", "decrementAndGet")
+        | ("java/util/concurrent/atomic/AtomicLongFieldUpdater", "addAndGet")
+        | ("java/util/concurrent/atomic/AtomicLongFieldUpdater", "getAndUpdate")
+        | ("java/util/concurrent/atomic/AtomicLongFieldUpdater", "updateAndGet")
+        | ("java/util/concurrent/atomic/AtomicLongFieldUpdater", "getAndAccumulate")
+        | ("java/util/concurrent/atomic/AtomicLongFieldUpdater", "accumulateAndGet") => updater_invoke(ctx),
 
         // AtomicReference
         ("java/util/concurrent/atomic/AtomicReference", "<init>") => {
@@ -4223,6 +4709,21 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
 
 // Registered native bodies: registration resolves each declaring
 // identity to exactly one of these through the one native route.
+
+// Interface dispatch on a dex subclass of a native Runnable
+// (FutureTask) resolves to the Runnable identity; run the
+// receiver's own virtual run instead.
+pub(crate) fn runnable_run<'b>(vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    let receiver = match vm.heap.get(this_id) {
+        Some(DalvikObject::Instance { class_name, .. }) => super::super::common::clean_class_name(class_name).to_string(),
+        _ => String::new(),
+    };
+    if receiver.is_empty() || receiver == "java/lang/Runnable" {
+        return Err("java.lang.UnsatisfiedLinkError: dalvikvm: unimplemented native java.lang.Runnable.run()V".to_string());
+    }
+    invoke_instance_method(vm, this_id, "run", &[]).map(|_| None)
+}
 
 pub(crate) fn atomic_reference_get<'b>(vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
