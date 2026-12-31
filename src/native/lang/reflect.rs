@@ -226,7 +226,7 @@ fn wrap_invocation_target(vm: &mut Vm, err: String) -> String {
     "java.lang.reflect.InvocationTargetException".to_string()
 }
 
-fn field_info(vm: &Vm, field_id: u32) -> (String, String, String, u32) {
+pub(crate) fn field_info(vm: &Vm, field_id: u32) -> (String, String, String, u32) {
     match vm.heap.get(field_id) {
         Some(DalvikObject::Instance { fields, .. }) => {
             let name = fields
@@ -269,7 +269,7 @@ fn protected_native_access(vm: &Vm, fname: &str, dclass: &str, obj_id: u32) -> b
     !super::class_defined_in_dex(vm, dclass)
 }
 
-fn read_field_val(vm: &mut Vm, obj_id: u32, fname: &str, dclass: &str, mods: u32) -> (u32, u32) {
+pub(crate) fn read_field_val(vm: &mut Vm, obj_id: u32, fname: &str, dclass: &str, mods: u32) -> (u32, u32) {
     let is_static = (mods & 0x0008) != 0 || obj_id == 0;
     if is_static {
         let val = vm.get_static_field(dclass, fname);
@@ -740,17 +740,17 @@ fn validate_field_set(vm: &Vm, ftype: &str, val_id: u32) -> Option<String> {
     None
 }
 
-struct FieldWrite<'a> {
-    obj_id: u32,
-    fname: &'a str,
-    dclass: &'a str,
-    mods: u32,
-    low: u32,
-    high: u32,
-    is_wide: bool,
+pub(crate) struct FieldWrite<'a> {
+    pub(crate) obj_id: u32,
+    pub(crate) fname: &'a str,
+    pub(crate) dclass: &'a str,
+    pub(crate) mods: u32,
+    pub(crate) low: u32,
+    pub(crate) high: u32,
+    pub(crate) is_wide: bool,
 }
 
-fn write_field_val(vm: &mut Vm, write: FieldWrite<'_>) {
+pub(crate) fn write_field_val(vm: &mut Vm, write: FieldWrite<'_>) {
     let FieldWrite { obj_id, fname, dclass, mods, low, high, is_wide } = write;
     let is_static = (mods & 0x0008) != 0 || obj_id == 0;
     if is_static {

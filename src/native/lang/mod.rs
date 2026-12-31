@@ -387,6 +387,216 @@ pub(crate) fn unsafe_instance(vm: &mut Vm) -> u32 {
     id
 }
 
+
+// Unsafe field access by offset. Offsets are opaque tokens: the hash
+// of declaring class plus field name, registered on the Unsafe
+// instance against "declaring\0name\0type\0mods" so get/put/CAS by
+// offset resolve back to the real field and read/write through the
+// same layout-aware path as reflection. Array bases use a fixed
+// 16-byte base offset and element-size scale. An offset that was
+// never registered fails by name, never a guessed field.
+fn unsafe_register_offset(ctx: &mut NativeCall, field_id: u32) -> Result<u64, String> {
+    let (name, dclass, type_desc, mods) = reflect::field_info(ctx.vm, field_id);
+    if name.is_empty() {
+        return Err("java.lang.NullPointerException: field offset".to_string());
+    }
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for b in dclass.bytes().chain([0]).chain(name.bytes()) {
+        hash ^= b as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    let offset = hash | 1;
+    let record = format!("{dclass}\0{name}\0{type_desc}\0{mods}");
+    let record_id = ctx.vm.heap.alloc_string(&record);
+    let this_id = ctx.this();
+    if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+        fields.insert(format!("_unsafe_off_{offset}"), record_id);
+    }
+    Ok(offset)
+}
+
+fn unsafe_field_for_offset(ctx: &NativeCall, offset: u64) -> Option<(String, String, String, u32)> {
+    let record_id = field_u32(ctx.vm, ctx.this(), &format!("_unsafe_off_{offset}"));
+    let record = ctx.vm.heap.get_string(record_id)?;
+    let mut parts = record.split('\0');
+    let dclass = parts.next()?.to_string();
+    let name = parts.next()?.to_string();
+    let type_desc = parts.next().unwrap_or("").to_string();
+    let mods = parts.next().and_then(|m| m.parse().ok()).unwrap_or(0);
+    Some((name, dclass, type_desc, mods))
+}
+
+fn unsafe_array_scale(elem: &str) -> u64 {
+    match elem {
+        "Z" | "B" => 1,
+        "C" | "S" => 2,
+        "J" | "D" => 8,
+        _ => 4,
+    }
+}
+
+// Read (low, high) at base+offset. Base is an instance, a Class
+// object for statics, or an array.
+fn unsafe_read(ctx: &mut NativeCall, base_id: u32, offset: u64) -> Result<(u32, u32), String> {
+    if base_id == 0 {
+        return Err("java.lang.NullPointerException: Unsafe base".to_string());
+    }
+    if let Some(DalvikObject::Array { element_type, data }) = ctx.vm.heap.get(base_id).cloned() {
+        let elem = element_type.trim_start_matches('[');
+        let scale = unsafe_array_scale(elem);
+        if offset < 16 || !(offset - 16).is_multiple_of(scale) {
+            return Err(format!("java.lang.IllegalArgumentException: Unsafe array offset {offset}"));
+        }
+        let idx = ((offset - 16) / scale) as usize;
+        if idx >= data.len() {
+            return Err("java.lang.IndexOutOfBoundsException: Unsafe array offset".to_string());
+        }
+        return Ok(match &data {
+            ArrayData::Boolean(v) => (v[idx] as u32, 0),
+            ArrayData::Byte(v) => (v[idx] as i32 as u32, 0),
+            ArrayData::Char(v) => (v[idx] as u32, 0),
+            ArrayData::Short(v) => (v[idx] as i32 as u32, 0),
+            ArrayData::Int(v) => (v[idx] as u32, 0),
+            ArrayData::Float(v) => (v[idx].to_bits(), 0),
+            ArrayData::Long(v) => (v[idx] as u32, (v[idx] >> 32) as u32),
+            ArrayData::Double(v) => (v[idx].to_bits() as u32, (v[idx].to_bits() >> 32) as u32),
+            ArrayData::Object(v) => (v[idx], 0),
+        });
+    }
+    let (name, dclass, _type_desc, mods) = unsafe_field_for_offset(ctx, offset)
+        .ok_or_else(|| format!("java.lang.IllegalArgumentException: unregistered Unsafe offset {offset}"))?;
+    let is_class_base = matches!(ctx.vm.heap.get(base_id), Some(DalvikObject::Class(_)));
+    let obj_id = if is_class_base { 0 } else { base_id };
+    let mods = if is_class_base { mods | 0x0008 } else { mods };
+    Ok(reflect::read_field_val(ctx.vm, obj_id, &name, &dclass, mods))
+}
+
+fn unsafe_write(ctx: &mut NativeCall, base_id: u32, offset: u64, low: u32, high: u32, is_wide: bool) -> Result<(), String> {
+    if base_id == 0 {
+        return Err("java.lang.NullPointerException: Unsafe base".to_string());
+    }
+    if let Some(DalvikObject::Array { element_type, .. }) = ctx.vm.heap.get(base_id).cloned() {
+        let elem = element_type.trim_start_matches('[').to_string();
+        let scale = unsafe_array_scale(&elem);
+        if offset < 16 || !(offset - 16).is_multiple_of(scale) {
+            return Err(format!("java.lang.IllegalArgumentException: Unsafe array offset {offset}"));
+        }
+        let idx = ((offset - 16) / scale) as usize;
+        if let Some(DalvikObject::Array { data, .. }) = ctx.vm.heap.get_mut(base_id) {
+            if idx >= data.len() {
+                return Err("java.lang.IndexOutOfBoundsException: Unsafe array offset".to_string());
+            }
+            match data {
+                ArrayData::Boolean(v) => v[idx] = (low != 0) as u8,
+                ArrayData::Byte(v) => v[idx] = low as i8,
+                ArrayData::Char(v) => v[idx] = low as u16,
+                ArrayData::Short(v) => v[idx] = low as i16,
+                ArrayData::Int(v) => v[idx] = low as i32,
+                ArrayData::Float(v) => v[idx] = f32::from_bits(low),
+                ArrayData::Long(v) => v[idx] = ((high as u64) << 32 | low as u64) as i64,
+                ArrayData::Double(v) => v[idx] = f64::from_bits((high as u64) << 32 | low as u64),
+                ArrayData::Object(v) => v[idx] = low,
+            }
+        }
+        return Ok(());
+    }
+    let (name, dclass, _type_desc, mods) = unsafe_field_for_offset(ctx, offset)
+        .ok_or_else(|| format!("java.lang.IllegalArgumentException: unregistered Unsafe offset {offset}"))?;
+    let is_class_base = matches!(ctx.vm.heap.get(base_id), Some(DalvikObject::Class(_)));
+    let obj_id = if is_class_base { 0 } else { base_id };
+    let mods = if is_class_base { mods | 0x0008 } else { mods };
+    reflect::write_field_val(ctx.vm, reflect::FieldWrite { obj_id, fname: &name, dclass: &dclass, mods, low, high, is_wide });
+    Ok(())
+}
+
+fn unsafe_invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
+    let method = ctx.method;
+    match method {
+        "objectFieldOffset" | "staticFieldOffset" => {
+            let field_id = ctx.arg(1);
+            Some(match unsafe_register_offset(ctx, field_id) {
+                Ok(offset) => ctx.ok_val(offset),
+                Err(e) => Err(e),
+            })
+        }
+        "staticFieldBase" => {
+            let field_id = ctx.arg(1);
+            let (_name, dclass, _type_desc, _mods) = reflect::field_info(ctx.vm, field_id);
+            if dclass.is_empty() {
+                return Some(Err("java.lang.NullPointerException: staticFieldBase".to_string()));
+            }
+            let id = ctx.vm.heap.alloc(DalvikObject::Class(dclass));
+            Some(ctx.ok_val(id as u64))
+        }
+        "arrayBaseOffset" => Some(ctx.ok_val(16)),
+        "arrayIndexScale" => {
+            let class_id = ctx.arg(1);
+            let scale = match ctx.vm.heap.get(class_id) {
+                Some(DalvikObject::Class(desc)) => unsafe_array_scale(desc.trim_start_matches('[')),
+                _ => return Some(Err("java.lang.NullPointerException: arrayIndexScale".to_string())),
+            };
+            Some(ctx.ok_val(scale))
+        }
+        "addressSize" => Some(ctx.ok_val(8)),
+        "pageSize" => Some(ctx.ok_val(4096)),
+        "loadFence" | "storeFence" | "fullFence" => Some(ctx.ok_void()),
+        _ if method.starts_with("get") || method.starts_with("put")
+            || method.starts_with("compareAnd") || method.starts_with("getAnd") => {
+            let base_id = ctx.arg(1);
+            let offset = ctx.arg_u64(2);
+            let wide = method.contains("Long") || method.contains("Double");
+            let (low, high) = match unsafe_read(ctx, base_id, offset) {
+                Ok(v) => v,
+                Err(e) => return Some(Err(e)),
+            };
+            let current = (low as u64) | ((high as u64) << 32);
+            if method.starts_with("get") && !method.starts_with("getAnd") {
+                let val = match method {
+                    m if m.contains("Boolean") => (low != 0) as u64,
+                    m if m.contains("Byte") => low as u8 as i8 as i64 as u64,
+                    m if m.contains("Short") => low as u16 as i16 as i64 as u64,
+                    m if m.contains("Char") => (low & 0xffff) as u64,
+                    _ if wide => current,
+                    _ => low as i32 as i64 as u64,
+                };
+                return Some(ctx.ok_val(val));
+            }
+            // Value argument follows base + offset (wide offset).
+            let value_at = 4;
+            let value = if wide { ctx.arg_u64(value_at) } else { ctx.arg(value_at) as u64 };
+            if method.starts_with("put") {
+                return Some(match unsafe_write(ctx, base_id, offset, value as u32, (value >> 32) as u32, wide) {
+                    Ok(()) => ctx.ok_void(),
+                    Err(e) => Err(e),
+                });
+            }
+            if method.starts_with("compareAnd") {
+                let expect = value;
+                let update = if wide { ctx.arg_u64(value_at + 2) } else { ctx.arg(value_at + 1) as u64 };
+                let matches = if wide { current == expect } else { low == expect as u32 };
+                if matches && let Err(e) = unsafe_write(ctx, base_id, offset, update as u32, (update >> 32) as u32, wide) {
+                    return Some(Err(e));
+                }
+                if method.contains("Exchange") {
+                    return Some(ctx.ok_val(if wide { current } else { low as i32 as i64 as u64 }));
+                }
+                return Some(ctx.ok_bool(matches));
+            }
+            // getAndAdd / getAndSet
+            let new_val = if method.contains("Add") {
+                current.wrapping_add(value)
+            } else {
+                value
+            };
+            if let Err(e) = unsafe_write(ctx, base_id, offset, new_val as u32, (new_val >> 32) as u32, wide) {
+                return Some(Err(e));
+            }
+            Some(ctx.ok_val(if wide { current } else { low as i32 as i64 as u64 }))
+        }
+        _ => None,
+    }
+}
+
 pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, String>> {
     let clean = clean_class_name(ctx.class);
 
@@ -526,26 +736,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             Some(ctx.ok_val(id as u64))
         }
 
-        ("sun/misc/Unsafe", "objectFieldOffset") => {
-            // Offsets are opaque tokens here; field identity hashed
-            // into a stable nonzero value. putObject/getObject by
-            // offset are not implemented and fail by name.
-            let field_id = ctx.arg(1);
-            let name = match ctx.vm.heap.get(field_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields
-                    .get(crate::vm::FIELD_NAME)
-                    .and_then(|&id| ctx.vm.heap.get_string(id))
-                    .unwrap_or("")
-                    .to_string(),
-                _ => return Some(Err("java.lang.NullPointerException: objectFieldOffset".to_string())),
-            };
-            let mut hash: u64 = 0xcbf29ce484222325;
-            for b in name.bytes() {
-                hash ^= b as u64;
-                hash = hash.wrapping_mul(0x100000001b3);
-            }
-            Some(ctx.ok_val(hash | 1))
-        }
+        ("sun/misc/Unsafe", _) if ctx.method != "getUnsafe" && ctx.method != "allocateInstance" => unsafe_invoke(ctx),
 
         ("java/lang/Object", "clone") => {
             let this_id = ctx.arg(0);
