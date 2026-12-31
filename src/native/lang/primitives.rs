@@ -238,6 +238,38 @@ fn float_to_hex_string(v: f32) -> String {
     format!("{}0x1.{}p{}", sign, frac, exp - 127)
 }
 
+// JDK Integer.decode and Long.decode grammar: optional sign, then
+// 0x, 0X, or # for hex, a leading 0 for octal, else decimal.
+fn decode_long(text: &str) -> Option<i64> {
+    let (sign, rest) = match text.strip_prefix('-') {
+        Some(r) => (-1i128, r),
+        None => (1i128, text.strip_prefix('+').unwrap_or(text)),
+    };
+    let (digits, radix) = if let Some(hex) = rest.strip_prefix("0x").or_else(|| rest.strip_prefix("0X")).or_else(|| rest.strip_prefix('#')) {
+        (hex, 16)
+    } else if rest.len() > 1 && rest.starts_with('0') {
+        (&rest[1..], 8)
+    } else {
+        (rest, 10)
+    };
+    if digits.is_empty() {
+        return None;
+    }
+    let magnitude = i128::from_str_radix(digits, radix).ok()?;
+    let value = sign * magnitude;
+    if value < i64::MIN as i128 || value > i64::MAX as i128 {
+        return None;
+    }
+    Some(value as i64)
+}
+
+fn alloc_wrapper(vm: &mut Vm, class_desc: &'static str, low: u32, high: Option<u32>) -> u32 {
+    vm.heap.alloc(DalvikObject::Instance {
+        class_name: crate::vm::intern_class_name(class_desc),
+        fields: InstanceFields::wrapper(low, high),
+    })
+}
+
 fn parse_int_input(ctx: &NativeCall) -> Result<(String, u32), String> {
     let s_id = ctx.arg(0);
     if s_id == 0 {
@@ -879,6 +911,88 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 .map(|v| v.eq_ignore_ascii_case("true"))
                 .unwrap_or(false);
             Some(ctx.ok_bool(val))
+        }
+
+        ("java/lang/Boolean", "<init>")
+        | ("java/lang/Byte", "<init>")
+        | ("java/lang/Character", "<init>")
+        | ("java/lang/Short", "<init>")
+        | ("java/lang/Integer", "<init>")
+        | ("java/lang/Long", "<init>")
+        | ("java/lang/Float", "<init>")
+        | ("java/lang/Double", "<init>") => {
+            // Deprecated wrapper constructors still box a real value;
+            // guest code such as Kotlin Boxing calls them directly.
+            let this_id = ctx.this();
+            let sig = ctx.sig.unwrap_or("");
+            let (low, high) = if sig.starts_with("(Ljava/lang/String;") {
+                let text = ctx.vm.heap.get_string(ctx.arg(1)).unwrap_or("").to_string();
+                match clean {
+                    "java/lang/Boolean" => (text.eq_ignore_ascii_case("true") as u32, None),
+                    "java/lang/Float" => match parse_java_float(&text) {
+                        Some(v) => (v.to_bits(), None),
+                        None => return Some(Err(number_format_error(&text))),
+                    },
+                    "java/lang/Double" => match parse_java_double(&text) {
+                        Some(v) => (v.to_bits() as u32, Some((v.to_bits() >> 32) as u32)),
+                        None => return Some(Err(number_format_error(&text))),
+                    },
+                    _ => match decode_long(text.trim()) {
+                        Some(v) if clean == "java/lang/Long" => (v as u32, Some((v >> 32) as u32)),
+                        Some(v) => (v as u32, None),
+                        None => return Some(Err(number_format_error(&text))),
+                    },
+                }
+            } else if matches!(clean, "java/lang/Long" | "java/lang/Double") {
+                (ctx.arg(1), Some(ctx.arg(2)))
+            } else {
+                (ctx.arg(1), None)
+            };
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert(crate::vm::FIELD_VALUE.to_string(), low);
+                if let Some(high) = high {
+                    fields.insert(crate::vm::FIELD_VALUE_HIGH.to_string(), high);
+                }
+            }
+            Some(ctx.ok_void())
+        }
+
+        ("java/lang/Integer", "getInteger") => {
+            let name = ctx.vm.heap.get_string(ctx.arg(0)).unwrap_or("").to_string();
+            let value = ctx.vm.properties.get(&name).and_then(|text| decode_long(text.trim()));
+            match value {
+                Some(v) => {
+                    let id = alloc_wrapper(ctx.vm, "Ljava/lang/Integer;", v as u32, None);
+                    Some(ctx.ok_val(id as u64))
+                }
+                None if ctx.sig.is_some_and(|sig| sig.starts_with("(Ljava/lang/String;Ljava/lang/Integer;)")) => {
+                    Some(ctx.ok_val(ctx.arg(1) as u64))
+                }
+                None if ctx.args.len() > 1 => {
+                    let id = alloc_wrapper(ctx.vm, "Ljava/lang/Integer;", ctx.arg(1), None);
+                    Some(ctx.ok_val(id as u64))
+                }
+                None => Some(ctx.ok_val(0)),
+            }
+        }
+
+        ("java/lang/Long", "getLong") => {
+            let name = ctx.vm.heap.get_string(ctx.arg(0)).unwrap_or("").to_string();
+            let value = ctx.vm.properties.get(&name).and_then(|text| decode_long(text.trim()));
+            match value {
+                Some(v) => {
+                    let id = alloc_wrapper(ctx.vm, "Ljava/lang/Long;", v as u32, Some((v >> 32) as u32));
+                    Some(ctx.ok_val(id as u64))
+                }
+                None if ctx.sig.is_some_and(|sig| sig.starts_with("(Ljava/lang/String;Ljava/lang/Long;)")) => {
+                    Some(ctx.ok_val(ctx.arg(1) as u64))
+                }
+                None if ctx.args.len() > 2 => {
+                    let id = alloc_wrapper(ctx.vm, "Ljava/lang/Long;", ctx.arg(1), Some(ctx.arg(2)));
+                    Some(ctx.ok_val(id as u64))
+                }
+                None => Some(ctx.ok_val(0)),
+            }
         }
 
         ("java/lang/Byte", crate::vm::METHOD_VALUE_OF) => {
