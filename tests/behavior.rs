@@ -687,3 +687,8 @@ fn calendar_reflect_behavior() {
 fn reflect_calendar_map_behavior() {
     check("ReflectCalendarMapBehavior");
 }
+
+#[test]
+fn park_permit_behavior() {
+    check("ParkPermitBehavior");
+}
