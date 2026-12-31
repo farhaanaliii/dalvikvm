@@ -928,6 +928,8 @@ fn run() -> i32 {
             output_cap: policy.output_bytes.unwrap_or(dalvikvm::sandbox_process::DEFAULT_OUTPUT_CAP),
             allow_env: policy.allow_env.clone(),
             show_stats: sandbox_stats,
+            net_allowed: !policy.allow_hosts.is_empty()
+                || policy.allow_native.iter().any(|entry| entry.starts_with("java/net/") || entry.starts_with("javax/net/") || entry.starts_with("sun/net/") || entry.contains("Socket")),
         });
         #[cfg(not(unix))]
         return dalvikvm::sandbox_process::run_broker_unavailable();
