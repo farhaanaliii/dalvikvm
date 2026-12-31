@@ -2752,6 +2752,15 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
             Some(Ok(Some(1)))
         }
 
+        ("java/util/ArrayList", "ensureCapacity")
+        | ("java/util/Vector", "ensureCapacity")
+        | ("java/util/ArrayList", "trimToSize")
+        | ("java/util/Vector", "trimToSize") => {
+            // Capacity is not observable through the List API; the
+            // native storage grows on demand.
+            Some(ctx.ok_void())
+        }
+
         ("java/util/ArrayList", "<init>")
         | ("java/util/Vector", "<init>")
         | ("java/util/HashSet", "<init>")

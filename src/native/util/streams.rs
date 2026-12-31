@@ -506,6 +506,26 @@ pub(super) fn alloc_spliterator(vm: &mut Vm, elems: Vec<u32>, characteristics: u
     })
 }
 
+// Iterator-backed spliterator for Spliterators.spliteratorUnknownSize
+// and friends: elements pull from the guest iterator on demand, so
+// infinite or mutating iterators keep JDK timing.
+pub(super) fn alloc_iterator_spliterator(vm: &mut Vm, iterator_id: u32, characteristics: u32) -> u32 {
+    let mut fields = crate::vm::InstanceFields::default();
+    fields.insert("_spliterator_iterator".to_string(), iterator_id);
+    fields.insert(crate::vm::FIELD_CHARACTERISTICS.to_string(), characteristics);
+    vm.heap.alloc(DalvikObject::Instance {
+        class_name: crate::vm::intern_class_name("Ljava/util/Spliterator;"),
+        fields,
+    })
+}
+
+pub(super) fn spliterator_iterator(vm: &Vm, id: u32) -> u32 {
+    match vm.heap.get(id) {
+        Some(DalvikObject::Instance { fields, .. }) => fields.get("_spliterator_iterator").copied().unwrap_or(0),
+        _ => 0,
+    }
+}
+
 pub(super) fn spliterator_parts(vm: &Vm, id: u32) -> (Vec<u32>, u32, u32) {
     match vm.heap.get(id) {
         Some(DalvikObject::Instance { fields, .. }) => {
@@ -526,6 +546,14 @@ pub(super) fn spliterator_set_cursor(vm: &mut Vm, id: u32, cursor: u32) {
 
 pub(super) fn collect_spliterator(vm: &mut Vm, spliterator_id: u32) -> Result<Vec<u32>, String> {
     let is_native = matches!(vm.heap.get(spliterator_id), Some(DalvikObject::Instance { class_name, .. }) if *class_name == "Ljava/util/Spliterator;");
+    if is_native && spliterator_iterator(vm, spliterator_id) != 0 {
+        let iterator_id = spliterator_iterator(vm, spliterator_id);
+        let mut elems = Vec::new();
+        while invoke_instance_method(vm, iterator_id, "hasNext", &[])? != 0 {
+            elems.push(invoke_instance_method(vm, iterator_id, crate::vm::METHOD_NEXT, &[])? as u32);
+        }
+        return Ok(elems);
+    }
     if is_native {
         let (elems, cursor, _) = spliterator_parts(vm, spliterator_id);
         spliterator_set_cursor(vm, spliterator_id, elems.len() as u32);
@@ -944,6 +972,12 @@ pub(super) fn stream_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Result<
             return Some(Ok(Some(if characteristics & ctx.arg(1) == ctx.arg(1) { 1 } else { 0 })));
         }
         ("java/util/Spliterator", "estimateSize") | ("java/util/Spliterator", "getExactSizeIfKnown") => {
+            if spliterator_iterator(ctx.vm, ctx.this()) != 0 {
+                let (_, _, characteristics) = spliterator_parts(ctx.vm, ctx.this());
+                if characteristics & SPLITERATOR_SIZED == 0 {
+                    return Some(Ok(Some(if ctx.method == "getExactSizeIfKnown" { u64::MAX } else { i64::MAX as u64 })));
+                }
+            }
             let (elems, cursor, characteristics) = spliterator_parts(ctx.vm, ctx.this());
             if ctx.method == "getExactSizeIfKnown" && characteristics & SPLITERATOR_SIZED == 0 {
                 return Some(Ok(Some(u64::MAX)));
@@ -955,6 +989,24 @@ pub(super) fn stream_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Result<
             let consumer_id = ctx.arg(1);
             if consumer_id == 0 {
                 return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let iterator_id = spliterator_iterator(ctx.vm, this_id);
+            if iterator_id != 0 {
+                let item = match invoke_instance_method(ctx.vm, iterator_id, "hasNext", &[]) {
+                    Ok(0) => return Some(Ok(Some(0))),
+                    Ok(_) => match invoke_instance_method(ctx.vm, iterator_id, crate::vm::METHOD_NEXT, &[]) {
+                        Ok(item) => item as u32,
+                        Err(e) => return Some(Err(e)),
+                    },
+                    Err(e) => return Some(Err(e)),
+                };
+                ctx.vm.pin_root(item);
+                let accepted = invoke_instance_method(ctx.vm, consumer_id, crate::vm::METHOD_ACCEPT, &[item]);
+                ctx.vm.unpin_root(item);
+                return Some(match accepted {
+                    Ok(_) => Ok(Some(1)),
+                    Err(e) => Err(e),
+                });
             }
             let (elems, cursor, _) = spliterator_parts(ctx.vm, this_id);
             if (cursor as usize) >= elems.len() {
@@ -978,6 +1030,26 @@ pub(super) fn stream_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Result<
             if consumer_id == 0 {
                 return Some(Err("java.lang.NullPointerException".to_string()));
             }
+            let iterator_id = spliterator_iterator(ctx.vm, this_id);
+            if iterator_id != 0 {
+                loop {
+                    let item = match invoke_instance_method(ctx.vm, iterator_id, "hasNext", &[]) {
+                        Ok(0) => break,
+                        Ok(_) => match invoke_instance_method(ctx.vm, iterator_id, crate::vm::METHOD_NEXT, &[]) {
+                            Ok(item) => item as u32,
+                            Err(e) => return Some(Err(e)),
+                        },
+                        Err(e) => return Some(Err(e)),
+                    };
+                    ctx.vm.pin_root(item);
+                    let accepted = invoke_instance_method(ctx.vm, consumer_id, crate::vm::METHOD_ACCEPT, &[item]);
+                    ctx.vm.unpin_root(item);
+                    if let Err(e) = accepted {
+                        return Some(Err(e));
+                    }
+                }
+                return Some(ctx.ok_void());
+            }
             let (elems, cursor, _) = spliterator_parts(ctx.vm, this_id);
             spliterator_set_cursor(ctx.vm, this_id, elems.len() as u32);
             let checkpoint = ctx.vm.pin_checkpoint();
@@ -1000,6 +1072,28 @@ pub(super) fn stream_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Result<
         }
         ("java/util/Spliterator", "trySplit") => {
             let this_id = ctx.this();
+            let iterator_id = spliterator_iterator(ctx.vm, this_id);
+            if iterator_id != 0 {
+                // JDK IteratorSpliterator.trySplit drains a batch
+                // (1024, growing) into an array spliterator.
+                let mut batch = Vec::new();
+                while batch.len() < 1024 {
+                    match invoke_instance_method(ctx.vm, iterator_id, "hasNext", &[]) {
+                        Ok(0) => break,
+                        Ok(_) => match invoke_instance_method(ctx.vm, iterator_id, crate::vm::METHOD_NEXT, &[]) {
+                            Ok(item) => batch.push(item as u32),
+                            Err(e) => return Some(Err(e)),
+                        },
+                        Err(e) => return Some(Err(e)),
+                    }
+                }
+                if batch.is_empty() {
+                    return Some(Ok(Some(0)));
+                }
+                let (_, _, characteristics) = spliterator_parts(ctx.vm, this_id);
+                let id = alloc_spliterator(ctx.vm, batch, characteristics | SPLITERATOR_SIZED | SPLITERATOR_SUBSIZED);
+                return Some(Ok(Some(id as u64)));
+            }
             let (elems, cursor, characteristics) = spliterator_parts(ctx.vm, this_id);
             let remaining = elems.len().saturating_sub(cursor as usize);
             if remaining < 2 {
@@ -1020,6 +1114,39 @@ pub(super) fn stream_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Result<
         ("java/util/Spliterators", "emptySpliterator") => {
             let id = alloc_spliterator(ctx.vm, Vec::new(), SPLITERATOR_SIZED | SPLITERATOR_SUBSIZED);
             return Some(Ok(Some(id as u64)));
+        }
+        ("java/util/Spliterators", "spliteratorUnknownSize") => {
+            let iterator_id = ctx.arg(0);
+            if iterator_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let characteristics = ctx.arg(1) & !(SPLITERATOR_SIZED | SPLITERATOR_SUBSIZED);
+            let id = alloc_iterator_spliterator(ctx.vm, iterator_id, characteristics);
+            return Some(Ok(Some(id as u64)));
+        }
+        ("java/util/Spliterators", "spliterator") => {
+            // (Iterator, long, int), (Collection, int), (Object[], int)
+            let sig = ctx.sig.unwrap_or("");
+            if sig.starts_with("(Ljava/util/Iterator;") {
+                let iterator_id = ctx.arg(0);
+                if iterator_id == 0 {
+                    return Some(Err("java.lang.NullPointerException".to_string()));
+                }
+                let characteristics = ctx.arg(3) | SPLITERATOR_SIZED;
+                let id = alloc_iterator_spliterator(ctx.vm, iterator_id, characteristics);
+                return Some(Ok(Some(id as u64)));
+            }
+            if sig.starts_with("(Ljava/util/Collection;") {
+                let elems = get_collection_items(ctx.vm, ctx.arg(0));
+                let id = alloc_spliterator(ctx.vm, elems, ctx.arg(1) | SPLITERATOR_SIZED | SPLITERATOR_SUBSIZED);
+                return Some(Ok(Some(id as u64)));
+            }
+            if sig.starts_with("([Ljava/lang/Object;") {
+                let elems = get_collection_items(ctx.vm, ctx.arg(0));
+                let id = alloc_spliterator(ctx.vm, elems, ctx.arg(1) | SPLITERATOR_SIZED | SPLITERATOR_SUBSIZED);
+                return Some(Ok(Some(id as u64)));
+            }
+            return None;
         }
         _ => {}
     }
