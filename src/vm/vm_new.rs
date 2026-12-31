@@ -464,6 +464,7 @@ impl Vm {
             reentrant_locks: InternalMap::default(),
             condition_states: InternalMap::default(),
             thread_blockers: InternalMap::default(),
+            park_permits: InternalMap::default(),
             executor_pools: InternalMap::default(),
             weak_refs: Vec::new(),
             execution_budget: None,

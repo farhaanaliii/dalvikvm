@@ -307,6 +307,9 @@ impl Vm {
         for &id in self.thread_blockers.keys() {
             push!(id, &mut stack, &mut marked);
         }
+        for &id in self.park_permits.keys() {
+            push!(id, &mut stack, &mut marked);
+        }
         for (&id, pool) in &self.executor_pools {
             if pool.is_active() {
                 push!(id, &mut stack, &mut marked);
@@ -624,6 +627,7 @@ impl Vm {
             self.reentrant_locks.retain(|id, state| marked.get(*id as usize).copied().unwrap_or(false) || state.owner_key != 0 || !state.waiters.is_empty());
             self.condition_states.retain(|id, state| marked.get(*id as usize).copied().unwrap_or(false) || !state.waiters.is_empty());
             self.thread_blockers.retain(|id, _| marked.get(*id as usize).copied().unwrap_or(false));
+            self.park_permits.retain(|id, _| marked.get(*id as usize).copied().unwrap_or(false));
             self.executor_pools.retain(|id, pool| marked.get(*id as usize).copied().unwrap_or(false) || pool.is_active());
         }
         self.gc_mark_buf = marked;

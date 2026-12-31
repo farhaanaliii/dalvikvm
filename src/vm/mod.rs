@@ -3136,6 +3136,7 @@ pub struct Vm {
     pub(crate) reentrant_locks: InternalMap<ObjectId, ReentrantLockState>,
     pub(crate) condition_states: InternalMap<ObjectId, ConditionState>,
     pub(crate) thread_blockers: InternalMap<ObjectId, Arc<crate::threading::Blocker>>,
+    pub(crate) park_permits: InternalMap<ObjectId, bool>,
     pub(crate) executor_pools: InternalMap<ObjectId, Arc<ExecutorPool>>,
     pub(crate) weak_refs: Vec<ObjectId>,
     pub execution_budget: Option<u64>,
@@ -3359,6 +3360,40 @@ impl Vm {
         self.thread_blockers.remove(&thread_id);
 
         outcome
+    }
+
+    // LockSupport park and unpark. A permit is one bit per thread:
+    // unpark sets it and wakes a parked thread, park consumes it or
+    // blocks until unpark, interrupt, or timeout. Permit check and
+    // blocker registration both happen under the GIL, and unpark
+    // needs the GIL, so no wakeup can slip between them.
+    pub fn park_current_thread(&mut self, timeout: Option<std::time::Duration>) {
+        let thread_id = self.current_thread_object();
+        if self.park_permits.get(&thread_id).copied().unwrap_or(false) {
+            self.park_permits.insert(thread_id, false);
+            return;
+        }
+        if self.thread_interrupted(thread_id) {
+            return;
+        }
+        if timeout == Some(std::time::Duration::ZERO) {
+            crate::threading::yield_releasing();
+            return;
+        }
+        let outcome = self.block_current_thread(thread_id, timeout);
+        if !matches!(outcome, crate::threading::BlockOutcome::Interrupted) {
+            self.park_permits.insert(thread_id, false);
+        }
+    }
+
+    pub fn unpark_thread(&mut self, thread_id: ObjectId) {
+        if thread_id == 0 {
+            return;
+        }
+        self.park_permits.insert(thread_id, true);
+        if let Some(blocker) = self.thread_blockers.get(&thread_id) {
+            blocker.wake_notified();
+        }
     }
 
     pub fn thread_sleep(&mut self, duration: std::time::Duration) -> Result<(), String> {

@@ -3143,6 +3143,30 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(Ok(None))
         }
 
+        ("java/util/concurrent/ScheduledThreadPoolExecutor", "setRemoveOnCancelPolicy")
+        | ("java/util/concurrent/ScheduledThreadPoolExecutor", "setExecuteExistingDelayedTasksAfterShutdownPolicy")
+        | ("java/util/concurrent/ScheduledThreadPoolExecutor", "setContinueExistingPeriodicTasksAfterShutdownPolicy") => {
+            let field = match ctx.method {
+                "setRemoveOnCancelPolicy" => "_remove_on_cancel",
+                "setExecuteExistingDelayedTasksAfterShutdownPolicy" => "_execute_delayed_after_shutdown",
+                _ => "_continue_periodic_after_shutdown",
+            };
+            set_field(ctx.vm, ctx.this(), field, if ctx.arg(1) != 0 { 1 } else { 2 });
+            Some(Ok(None))
+        }
+
+        ("java/util/concurrent/ScheduledThreadPoolExecutor", "getRemoveOnCancelPolicy")
+        | ("java/util/concurrent/ScheduledThreadPoolExecutor", "getExecuteExistingDelayedTasksAfterShutdownPolicy")
+        | ("java/util/concurrent/ScheduledThreadPoolExecutor", "getContinueExistingPeriodicTasksAfterShutdownPolicy") => {
+            let (field, default) = match ctx.method {
+                "getRemoveOnCancelPolicy" => ("_remove_on_cancel", false),
+                "getExecuteExistingDelayedTasksAfterShutdownPolicy" => ("_execute_delayed_after_shutdown", true),
+                _ => ("_continue_periodic_after_shutdown", false),
+            };
+            let stored = field_u32(ctx.vm, ctx.this(), field);
+            Some(ctx.ok_bool(if stored == 0 { default } else { stored == 1 }))
+        }
+
         ("java/util/concurrent/ThreadPoolExecutor", "getQueue")
         | ("java/util/concurrent/ScheduledThreadPoolExecutor", "getQueue") => {
             let pool = ensure_pool(ctx)?;
@@ -4642,38 +4666,38 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/util/concurrent/locks/LockSupport", "park") => {
-            crate::threading::yield_releasing();
+            ctx.vm.park_current_thread(None);
             Some(Ok(None))
         }
 
         ("java/util/concurrent/locks/LockSupport", "parkNanos") => {
-            let nanos = if ctx.sig.is_some_and(|sig| sig.contains("Object")) { ctx.arg_u64(1) as i64 } else if ctx.args.len() >= 2 { ctx.arg_u64(0) as i64 } else { 0 };
+            let nanos = if ctx.sig.is_some_and(|sig| sig.contains("Object")) { ctx.arg_u64(1) as i64 } else { ctx.arg_u64(0) as i64 };
             if nanos > 0 {
-                crate::threading::sleep_releasing(std::time::Duration::from_nanos(nanos as u64));
+                ctx.vm.park_current_thread(Some(std::time::Duration::from_nanos(nanos as u64)));
             } else {
-                crate::threading::yield_releasing();
+                ctx.vm.park_current_thread(Some(std::time::Duration::ZERO));
             }
-
             Some(Ok(None))
         }
 
         ("java/util/concurrent/locks/LockSupport", "parkUntil") => {
-            let deadline_ms = if ctx.sig.is_some_and(|sig| sig.contains("Object")) { ctx.arg_u64(1) as i64 } else if ctx.args.len() >= 2 { ctx.arg_u64(0) as i64 } else { 0 };
+            let deadline_ms = if ctx.sig.is_some_and(|sig| sig.contains("Object")) { ctx.arg_u64(1) as i64 } else { ctx.arg_u64(0) as i64 };
             let now_ms = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_millis() as i64)
                 .unwrap_or(0);
-
             if deadline_ms > now_ms {
-                crate::threading::sleep_releasing(std::time::Duration::from_millis((deadline_ms - now_ms) as u64));
+                ctx.vm.park_current_thread(Some(std::time::Duration::from_millis((deadline_ms - now_ms) as u64)));
             } else {
-                crate::threading::yield_releasing();
+                ctx.vm.park_current_thread(Some(std::time::Duration::ZERO));
             }
-
             Some(Ok(None))
         }
 
-        ("java/util/concurrent/locks/LockSupport", "unpark") => Some(Ok(None)),
+        ("java/util/concurrent/locks/LockSupport", "unpark") => {
+            ctx.vm.unpark_thread(ctx.arg(0));
+            Some(Ok(None))
+        }
 
         ("java/util/concurrent/CountDownLatch", "await") => {
             let this_id = ctx.this();

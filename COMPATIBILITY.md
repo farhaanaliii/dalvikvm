@@ -211,7 +211,13 @@ deep where those programs needed it and thin elsewhere:
   built with (getQueue identity, prefilled tasks, direct queue
   mutation), and ThreadFactory for ThreadPoolExecutor,
   ScheduledThreadPoolExecutor, and the Executors variants are real,
-  while the ForkJoinPool worker factory is unimplemented, periodic
+  including the scheduled pool policy flags
+  (removeOnCancel, executeExistingDelayedTasksAfterShutdown, and
+  continueExistingPeriodicTasksAfterShutdown). LockSupport park,
+  parkNanos, parkUntil, and unpark carry the real one-permit
+  semantics: unpark before park leaves the permit, and a parked
+  thread wakes on unpark, interrupt, or timeout. The ForkJoinPool
+  worker factory is unimplemented, periodic
   schedule (scheduleAtFixedRate, scheduleWithFixedDelay) is
   unimplemented and throws visibly, CompletableFuture stages stay
   inline on the caller thread, and parallel stream operations stay
