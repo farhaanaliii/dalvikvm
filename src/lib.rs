@@ -56,7 +56,12 @@
 //! Linux the worker adds Landlock path/TCP rules, a seccomp
 //! syscall allowlist, and best-effort namespaces, each named
 //! in the `--sandbox-stats` isolation line; macOS is
-//! Unix-basic and Windows fails by name.
+//! Unix-basic, and Windows gets a Job Object worker (one
+//! process, CPU and memory limits, kill on broker death)
+//! with file and network deny in-process only and
+//! per-file-size and open-file OS limits unavailable-windows.
+//! The sandbox is beta, not guaranteed secure, and has had
+//! no security audit; do not rely on it alone for hostile code.
 
 #![warn(clippy::undocumented_unsafe_blocks)]
 

@@ -130,6 +130,7 @@ are not bundled with dalvikvm. The rules are in
 | Tests | 684 passing; 508 in beta.3 |
 | Release-profile binary | about 10.0 MB, Linux x86_64 |
 | Proven tools | ECJ 3.27.0, D8 8.2.47, R8 8.2.47, apksigner 0.9, manifest-merger 32.5.3 |
+| Tested libraries | ZXing core 3.5.3, Gson 2.11, OkHttp, Guava 33.4.8, Jsoup 1.24.1, plus Protobuf, Moshi and Kotlin coroutines at fixture scope |
 | Unimplemented hits | 0 in frozen gate runs |
 
 ## How it runs
@@ -165,7 +166,7 @@ Java semantics where coverage exists.
 | R8 8.2.47 | Shrinks and optimizes with a keep rule. On dev, valid dex, not byte-identical to host JVM output. Beta.3 release notes record byte-identical frozen artefacts for its tested R8 workload; the dev gate workload differs. |
 | apksigner 0.9 | Signs and verifies APKs, v1, v2 and v3. Full app build signed and verified end to end. |
 | manifest-merger 32.5.3 | Merges Android manifests, byte-identical to the JVM oracle on tested inputs. |
-| Kotlin 2.0.21 (tried, not a proven tool) | Hello plus data class, lambdas, when, templates and ranges, compiled with kotlinc 2.0.21 and dexed with D8. Output byte-identical to the JVM oracle. Coroutines and reflect not tried. |
+| Kotlin 2.0.21 (tried, not a proven tool) | Hello plus data class, lambdas, when, templates and ranges, compiled with kotlinc 2.0.21 and dexed with D8. Output byte-identical to the JVM oracle. Kotlin reflect not tried; coroutines surface is covered at fixture scope, see Compatibility. |
 
 Proven means that exact tool version ran end to end on the
 tested workload and matched the recorded output, except R8

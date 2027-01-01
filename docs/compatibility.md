@@ -29,7 +29,7 @@ promised and can fail by name on an unimplemented native.
 | R8 8.2.47 | Shrinks and optimizes with a keep rule. On dev, valid dex, not byte-identical to host JVM output, shrinking decisions differ; about 88s on the full app at `-Xmx96m`. Beta.3 release notes record byte-identical frozen artefacts for its tested R8 workload; the dev gate workload differs. |
 | apksigner 0.9 | Signs and verifies APKs, v1, v2 and v3. Full app build signed and verified end to end. Bare dex without its help resources cannot print help; signing itself works. |
 | manifest-merger 32.5.3 | Merges Android manifests, byte-identical to the JVM oracle on tested inputs. XML gaps below apply. |
-| Kotlin 2.0.21 (tried, not a proven tool) | Hello plus data class, lambdas, when, templates and ranges, compiled with kotlinc 2.0.21 and dexed with D8 8.2.47, output byte-identical to the JVM oracle, zero unimplemented hits. Coroutines and reflect not tried. |
+| Kotlin 2.0.21 (tried, not a proven tool) | Hello plus data class, lambdas, when, templates and ranges, compiled with kotlinc 2.0.21 and dexed with D8 8.2.47, output byte-identical to the JVM oracle, zero unimplemented hits. Kotlin reflect not tried; coroutines surface is covered at fixture scope below. |
 
 The frozen gate is the discipline behind this table. ECJ,
 D8, signing and merger outputs matched recorded references
@@ -38,7 +38,7 @@ host JVM output. Zero unimplemented-native hits were
 recorded in those gate runs. Proven means that exact
 version and workload, not every input. Tried, for Kotlin,
 means the listed workload matched the JVM oracle;
-coroutines and reflection were not tried.
+Kotlin reflection was not tried; coroutines are covered at fixture scope below.
 
 A full Android app build was proven end to end: ECJ
 compiled 383 classes, D8 and R8 each produced a dex, and
@@ -52,6 +52,25 @@ Everything else is explicitly out of scope for now: no
 JNI, no Android framework, no GUI, headless only. This is
 not a JDK or ART replacement. New surface is added when a
 supported tool needs it, not to chase general JDK breadth.
+
+## Tested libraries
+
+Real libraries dexed and run against a JVM oracle.
+Proven means the workload listed, not the whole library:
+
+| Library | State |
+| --- | --- |
+| ZXing core 3.5.3 | QR, Code128, Code39, EAN13, DataMatrix, PDF417 and Aztec encode and decode, identical to the JVM. Raw pixels only, no BufferedImage, AWT, camera or Android paths. |
+| Gson 2.11 | Nested objects, SerializedName, transient, enums, nulls, generics, Unsafe allocation. Values exact, field order differs (dex sorted, JVM declaration). |
+| OkHttp | HTTP, TLS and async, SAN and hostname verification, wrong-host and self-signed rejected. |
+| Guava 33.4.8 | Collections, cache and concurrency workloads identical to the JVM. Known gap: atomic field updater caller-access check for a private field of another guest class, not a host escape. |
+| Jsoup 1.24.1 | HTML parse, selectors and cleaning identical to the JVM. |
+| Protobuf, Moshi, Kotlin coroutines | Integrated with behavior fixtures for the surface they needed: calendar and date formatting, reflection and generic method types, TreeMap and map dispatch, LockSupport permits, scheduled executors. Fixture scope only. |
+
+
+> [!WARNING]
+> The sandbox is beta and is NOT guaranteed secure. No security audit, escapes may exist, and it must not be the only protection for hostile code. Use an OS container, a VM, or a low-privilege user. In-process sandbox is policy, not OS isolation. Process sandbox worker is same-user: Linux Landlock, seccomp and namespaces are best-effort and may be unavailable (check the isolation line), macOS is Unix-basic only, Windows is Job Object limits only with file and network deny in-process only and per-file-size and open-file OS limits unavailable-windows.
+
 
 ## Formats
 

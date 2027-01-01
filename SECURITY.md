@@ -1,5 +1,10 @@
 # Security
 
+> [!WARNING]
+> The sandbox is beta and is NOT guaranteed secure. It has had no security audit, and escapes may exist. Do not rely on it as the only protection for hostile or untrusted code. For hostile code, use an OS container, a VM, or a low-privilege user account, with the sandbox as one extra layer at most.
+>
+> The in-process sandbox is policy inside the VM, not OS isolation. The process sandbox worker runs as the same user. On Linux, Landlock, seccomp and namespaces are best-effort and may be unavailable, so check the isolation line. macOS is Unix-basic only. Windows is Job Object limits only, with file and network deny in-process only and per-file-size and open-file OS limits unavailable-windows.
+
 Found a security bug? Do not open a public issue. Email
 i.farhanali.dev@gmail.com with what you found, the version or commit
 you tested, the command you ran, and a small dex or Java program that

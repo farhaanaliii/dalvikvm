@@ -253,6 +253,9 @@ the `Vm` after an abort is the safest option. The CLI
 `--max-steps` option is this same budget with a named
 error and exit code 1.
 
+> [!WARNING]
+> The sandbox is beta and is NOT guaranteed secure. No security audit, escapes may exist, and it must not be the only protection for hostile code. Use an OS container, a VM, or a low-privilege user. In-process sandbox is policy, not OS isolation. Process sandbox worker is same-user: Linux Landlock, seccomp and namespaces are best-effort and may be unavailable (check the isolation line), macOS is Unix-basic only, Windows is Job Object limits only with file and network deny in-process only and per-file-size and open-file OS limits unavailable-windows.
+
 A budget alone is not a security sandbox. For host denial,
 install a sandbox policy before running guest code:
 
