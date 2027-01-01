@@ -69,7 +69,8 @@ fn main() {
     match execute_method(&mut vm, &dex, dexbuild::CLASS_DESC, "boom", &proto, &code, &[]) {
         Ok(_) => panic!("invoke_method: boom returned normally, expected a throw"),
         Err(err) => {
-            let headline = err.lines().next().unwrap_or("");
+            let guest = err.guest().expect("invoke_method: boom must fail as a guest error, not a host trap");
+            let headline = guest.lines().next().unwrap_or("");
             println!("boom() surfaced in Rust as Err: {headline}");
         }
     }

@@ -115,10 +115,11 @@ impl Vm {
     // threads, abort busy guest threads at the next interpreter
     // checkpoint with the VmShutdown trap, and join every guest
     // thread spawned against this Vm, daemon included. Idempotent
-    // and terminal: after shutdown, execute_method traps with
-    // VmShutdown and new guest threads fail by name. Call it from
-    // the owning host thread while it is not executing guest code
-    // (after reset_after_budget_abort if a trap unwound here).
+    // and terminal: after shutdown, execute_method returns the
+    // VmShutdown trap as a typed Err and new guest threads fail by
+    // name. Call it from the owning host thread while it is not
+    // executing guest code (after reset_after_budget_abort if a
+    // trap returned here).
     // Dropping the Vm runs shutdown, so embedders no longer join by
     // hand; a guest thread blocked in a host native call (socket or
     // file I/O) is joined only after that call returns, exactly as

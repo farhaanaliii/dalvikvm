@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use dalvikvm::vm::{ExecutionBudgetExceeded, SandboxTrap, SandboxTrapKind, Vm, VmShutdown, VmTrap};
+use dalvikvm::vm::{ExecuteError, SandboxPolicy, SandboxTrapKind, Vm, VmShutdown, VmTrap};
 
 fn source(run_body: &str, main_body: &str) -> String {
     format!(
@@ -17,12 +17,16 @@ fn boxed_vm(source: &str) -> (Box<Vm>, Arc<dalvikvm::dex::DexFile>) {
 }
 
 fn run_main(vm: &mut Vm, dex: &Arc<dalvikvm::dex::DexFile>) {
+    run_main_result(vm, dex).unwrap();
+}
+
+fn run_main_result(vm: &mut Vm, dex: &Arc<dalvikvm::dex::DexFile>) -> Result<u64, ExecuteError> {
     let def = dex.find_class("Lx;").unwrap();
     let encoded = def.direct_methods.iter().find(|m| dex.get_method(m.method_idx).unwrap().1 == "main").unwrap();
     let proto = dex.get_method(encoded.method_idx).unwrap().2.clone();
     let code = encoded.code.clone().unwrap();
-    dalvikvm::interp::ensure_class_initialized(vm, "Lx;").unwrap();
-    dalvikvm::interp::execute_method(vm, dex, "Lx;", "main", &proto, &code, &[]).unwrap();
+    dalvikvm::interp::ensure_class_initialized(vm, "Lx;")?;
+    dalvikvm::interp::execute_method(vm, dex, "Lx;", "main", &proto, &code, &[])
 }
 
 const START_DAEMON: &str = r#"
@@ -84,15 +88,47 @@ fn shutdown_is_terminal_and_trap_is_distinct() {
     run_main(&mut vm, &dex);
     vm.shutdown();
 
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_main(&mut vm, &dex)));
-    let payload = result.expect_err("execute after shutdown must trap");
-    match VmTrap::from_payload(payload) {
-        Ok(VmTrap::Shutdown(shutdown)) => assert_eq!(shutdown, VmShutdown),
-        other => panic!("expected distinct shutdown trap, got {:?}", other.map(|trap| trap.to_string())),
+    // No catch_unwind: the trap is a typed Err, distinct from a
+    // guest failure.
+    let err = run_main_result(&mut vm, &dex).expect_err("execute after shutdown must trap");
+    match err.trap() {
+        Some(VmTrap::Shutdown(shutdown)) => assert_eq!(*shutdown, VmShutdown),
+        other => panic!("expected distinct shutdown trap, got {:?}", other),
     }
+    assert!(err.guest().is_none());
+}
 
-    let sandbox = VmTrap::from_payload(Box::new(SandboxTrap { kind: SandboxTrapKind::Fuel, detail: "fuel".to_string() })).unwrap();
-    assert!(matches!(sandbox, VmTrap::Sandbox(_)));
-    let budget = VmTrap::from_payload(Box::new(ExecutionBudgetExceeded { limit: 1, steps: 2 })).unwrap();
-    assert!(matches!(budget, VmTrap::Budget(_)));
+#[test]
+fn sandbox_and_budget_traps_are_typed_err_not_panic() {
+    let loop_body = "    :loop\n    goto :loop\n";
+    let (mut vm, dex) = boxed_vm(&source("", loop_body));
+    let mut policy = SandboxPolicy::deny_host();
+    policy.fuel = Some(10_000);
+    vm.set_sandbox(Some(policy));
+    let err = run_main_result(&mut vm, &dex).expect_err("fuel quota must trap");
+    match err.trap() {
+        Some(VmTrap::Sandbox(trap)) => assert_eq!(trap.kind, SandboxTrapKind::Fuel),
+        other => panic!("expected sandbox trap, got {:?}", other),
+    }
+    vm.reset_after_budget_abort();
+    drop(vm);
+
+    let (mut vm, dex) = boxed_vm(&source("", loop_body));
+    vm.set_execution_budget(Some(10_000));
+    let err = run_main_result(&mut vm, &dex).expect_err("budget must trap");
+    match err.trap() {
+        Some(VmTrap::Budget(exceeded)) => assert_eq!(exceeded.limit, 10_000),
+        other => panic!("expected budget trap, got {:?}", other),
+    }
+    vm.reset_after_budget_abort();
+}
+
+#[test]
+fn guest_throw_is_guest_err_not_trap() {
+    let throw_body = "    new-instance v0, Ljava/lang/IllegalStateException;\n    invoke-direct {v0}, Ljava/lang/IllegalStateException;-><init>()V\n    throw v0\n";
+    let (mut vm, dex) = boxed_vm(&source("", throw_body));
+    let err = run_main_result(&mut vm, &dex).expect_err("guest throw must fail");
+    let guest = err.guest().expect("guest throw must be a guest error");
+    assert!(guest.message().contains("IllegalStateException"), "guest error names throwable: {}", guest);
+    assert!(err.trap().is_none());
 }

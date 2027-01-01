@@ -7030,7 +7030,7 @@ pub fn enum_constants(vm: &mut Vm, class_id: u32) -> Result<Vec<u32>, String> {
         _ => return Ok(Vec::new()),
     };
 
-    crate::interp::ensure_class_initialized(vm, &class_desc)?;
+    crate::interp::ensure_class_initialized_vm_error(vm, &class_desc).map_err(|e| e.into_message())?;
     let values_id = vm.get_static_field(&class_desc, "$VALUES") as u32;
     if values_id != 0
         && let Some(DalvikObject::Array { data: crate::vm::ArrayData::Object(items), .. }) = vm.heap.get(values_id) {

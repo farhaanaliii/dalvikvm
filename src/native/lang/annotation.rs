@@ -86,7 +86,7 @@ fn annotation_value_to_registers(vm: &mut Vm, v: &AnnotationValue) -> (u32, u32)
                 format!("L{};", cls.replace('.', "/"))
             };
 
-            let _ = crate::interp::ensure_class_initialized(vm, &desc);
+            let _ = crate::interp::ensure_class_initialized_vm_error(vm, &desc);
             let val = vm.get_static_field(&desc, name);
             if val != 0 {
                 (val as u32, 0)

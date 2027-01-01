@@ -1524,8 +1524,8 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             if !is_enum {
                 return Some(ctx.ok_val(0));
             }
-            if let Err(e) = crate::interp::ensure_class_initialized(ctx.vm, &class_desc) {
-                return Some(Err(e));
+            if let Err(e) = crate::interp::ensure_class_initialized_vm_error(ctx.vm, &class_desc) {
+                return Some(Err(e.into_message()));
             }
             let mut ids: Vec<u32> = constant_names.iter()
                 .map(|name| ctx.vm.get_static_field(&class_desc, name) as u32)
@@ -2591,8 +2591,8 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
 
             let name_str = ctx.vm.heap.get_string(name_id).unwrap_or("").to_string();
             if !class_desc.is_empty() {
-                if let Err(e) = crate::interp::ensure_class_initialized(ctx.vm, &class_desc) {
-                    return Some(Err(e));
+                if let Err(e) = crate::interp::ensure_class_initialized_vm_error(ctx.vm, &class_desc) {
+                    return Some(Err(e.into_message()));
                 }
 
                 let val = ctx.vm.get_static_field(&class_desc, &name_str);

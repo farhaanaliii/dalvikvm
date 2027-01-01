@@ -265,11 +265,12 @@ fn remsec_budget_aborts_infinite_guest_loop_and_vm_reusable_after_reset() {
     let mut vm = Vm::new();
     vm.set_execution_budget(Some(10_000));
 
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        dalvikvm::interp::execute_method(&mut vm, &dex, "LLoop;", "spin", &proto, &spin, &[])
-    }));
-    let payload = result.expect_err("infinite loop must abort under a budget");
-    let exceeded = payload.downcast::<dalvikvm::vm::ExecutionBudgetExceeded>().expect("typed budget payload");
+    let result = dalvikvm::interp::execute_method(&mut vm, &dex, "LLoop;", "spin", &proto, &spin, &[]);
+    let err = result.expect_err("infinite loop must abort under a budget");
+    let exceeded = match err.trap() {
+        Some(dalvikvm::vm::VmTrap::Budget(exceeded)) => *exceeded,
+        other => panic!("typed budget trap expected, got {:?}", other),
+    };
     assert_eq!(exceeded.limit, 10_000);
     assert!(exceeded.steps > 10_000 && exceeded.steps <= 10_000 + dalvikvm::vm::BUDGET_CHECKPOINT_STEPS);
     assert!(vm.budget_exceeded());

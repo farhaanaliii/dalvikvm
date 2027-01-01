@@ -8,9 +8,9 @@
 // environment natives trap unless the call is inside a scoped
 // allow (a canonical root, a host, an env name) or the exact
 // native identity is allowlisted. Fuel, deadline, heap,
-// stack, output, and host quotas bound resource use. A trap is a
-// Rust panic payload, so guest try/catch cannot catch it; embedders
-// catch SandboxTrap with catch_unwind, then call
+// stack, output, and host quotas bound resource use. A trap unwinds
+// guest frames internally, so guest try/catch cannot catch it; the
+// public boundary returns it as ExecuteError::Trap. Call
 // Vm::reset_after_budget_abort before reusing or dropping the Vm.
 //
 // This is not OS isolation. A bug in a native body is an escape, and

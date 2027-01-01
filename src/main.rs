@@ -606,12 +606,13 @@ fn load_dex_from_path(path_str: &str, verbose: bool, threads: usize, budget: &mu
 }
 
 fn main() {
-    // A budget abort is an expected outcome with its own message
-    // below, not a crash; keep the default panic report for
-    // everything else.
+    // A budget or sandbox trap is an expected outcome with its own
+    // message below, not a crash; it returns as a typed Err on this
+    // thread and unwinds silently on guest threads. Keep the
+    // default panic report for everything else.
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        if info.payload().downcast_ref::<dalvikvm::vm::ExecutionBudgetExceeded>().is_none() && info.payload().downcast_ref::<dalvikvm::vm::SandboxTrap>().is_none() {
+        if info.payload().downcast_ref::<dalvikvm::vm::ExecutionBudgetExceeded>().is_none() && info.payload().downcast_ref::<dalvikvm::vm::SandboxTrap>().is_none() && info.payload().downcast_ref::<dalvikvm::vm::VmShutdown>().is_none() {
             default_hook(info);
         }
     }));
@@ -1167,32 +1168,32 @@ fn run() -> i32 {
         }
     }
 
-    let run_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<_, dalvikvm::vm::VmError> {
-        dalvikvm::interp::ensure_class_initialized(&mut vm, &target_desc).map_err(dalvikvm::vm::VmError::from)?;
-        execute_method(&mut vm, &dex, &target_desc, "main", &proto, &code, &[args_arr_id])
-    }));
+    // Host traps arrive as typed Err values from the public
+    // boundary, distinct from guest failures; no catch_unwind here.
+    let run_result = dalvikvm::interp::ensure_class_initialized(&mut vm, &target_desc)
+        .and_then(|()| execute_method(&mut vm, &dex, &target_desc, "main", &proto, &code, &[args_arr_id]));
     let run_result = match run_result {
-        Ok(result) => result,
-        Err(payload) => match payload.downcast::<dalvikvm::vm::SandboxTrap>() {
-            Ok(trap) => {
-                eprintln!("dalvikvm: {}", trap);
-                if sandbox_stats && let Some(stats) = vm.sandbox_stats() {
-                    eprintln!("dalvikvm: sandbox stats native_calls={} denied={} traps={} output_bytes={} file_opens={} socket_opens={} threads_started={} fuel_steps={}", stats.native_calls, stats.denied, stats.traps, stats.output_bytes, stats.file_opens, stats.socket_opens, stats.threads_started, stats.fuel_steps);
-                }
-                vm.print_profile();
-                return finish(1, Some(trap.kind), vm.sandbox_stats());
+        Ok(value) => Ok(value),
+        Err(dalvikvm::vm::ExecuteError::Guest(err)) => Err(err),
+        Err(dalvikvm::vm::ExecuteError::Trap(dalvikvm::vm::VmTrap::Sandbox(trap))) => {
+            eprintln!("dalvikvm: {}", trap);
+            if sandbox_stats && let Some(stats) = vm.sandbox_stats() {
+                eprintln!("dalvikvm: sandbox stats native_calls={} denied={} traps={} output_bytes={} file_opens={} socket_opens={} threads_started={} fuel_steps={}", stats.native_calls, stats.denied, stats.traps, stats.output_bytes, stats.file_opens, stats.socket_opens, stats.threads_started, stats.fuel_steps);
             }
-            Err(payload) => match payload.downcast::<dalvikvm::vm::ExecutionBudgetExceeded>() {
-            Ok(exceeded) => {
-                eprintln!("dalvikvm: {}", exceeded);
-                vm.print_profile();
-                return finish(1, Some(dalvikvm::vm::SandboxTrapKind::Fuel), vm.sandbox_stats());
-            }
-                Err(payload) => std::panic::resume_unwind(payload),
-            },
-        },
+            vm.print_profile();
+            return finish(1, Some(trap.kind), vm.sandbox_stats());
+        }
+        Err(dalvikvm::vm::ExecuteError::Trap(dalvikvm::vm::VmTrap::Budget(exceeded))) => {
+            eprintln!("dalvikvm: {}", exceeded);
+            vm.print_profile();
+            return finish(1, Some(dalvikvm::vm::SandboxTrapKind::Fuel), vm.sandbox_stats());
+        }
+        Err(dalvikvm::vm::ExecuteError::Trap(dalvikvm::vm::VmTrap::Shutdown(shutdown))) => {
+            eprintln!("dalvikvm: {}", shutdown);
+            vm.print_profile();
+            return finish(1, None, vm.sandbox_stats());
+        }
     };
-
     if let Err(err) = run_result {
         if err.message().starts_with("Exception in thread \"main\"") {
             eprintln!("{}", err);

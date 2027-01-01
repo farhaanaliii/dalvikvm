@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use dalvikvm::vm::{SandboxPolicy, SandboxStats, SandboxTrap, SandboxTrapKind, Vm};
+use dalvikvm::vm::{ExecuteError, SandboxPolicy, SandboxStats, SandboxTrapKind, Vm, VmTrap};
 
 mod common;
 
@@ -35,25 +35,20 @@ fn run_on_worker(source: &str, policy: Option<SandboxPolicy>) -> Outcome {
     let proto = dex.get_method(encoded.method_idx).unwrap().2.clone();
     let code = encoded.code.clone().unwrap();
 
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        dalvikvm::interp::ensure_class_initialized(&mut vm, "Lx;").map_err(|e| e.to_string())?;
-        dalvikvm::interp::execute_method(&mut vm, &dex, "Lx;", "main", &proto, &code, &[]).map_err(|e| e.to_string())
-    }));
+    let result = dalvikvm::interp::ensure_class_initialized(&mut vm, "Lx;")
+        .and_then(|()| dalvikvm::interp::execute_method(&mut vm, &dex, "Lx;", "main", &proto, &code, &[]));
 
     match result {
-        Ok(Ok(_)) => Outcome::Done(vm.stdout_buffer.take().unwrap()),
-        Ok(Err(err)) => Outcome::GuestError(err),
-        Err(payload) => match payload.downcast::<SandboxTrap>() {
-            Ok(trap) => {
-                let stats = vm.sandbox_stats();
-                vm.reset_after_budget_abort();
-                Outcome::Trap(trap.kind, vm.stdout_buffer.take().unwrap(), stats)
-            }
-            Err(payload) => std::panic::resume_unwind(payload),
-        },
+        Ok(_) => Outcome::Done(vm.stdout_buffer.take().unwrap()),
+        Err(ExecuteError::Guest(err)) => Outcome::GuestError(err.to_string()),
+        Err(ExecuteError::Trap(VmTrap::Sandbox(trap))) => {
+            let stats = vm.sandbox_stats();
+            vm.reset_after_budget_abort();
+            Outcome::Trap(trap.kind, vm.stdout_buffer.take().unwrap(), stats)
+        }
+        Err(other) => panic!("expected sandbox trap, got {}", other),
     }
 }
-
 fn program(body: &str) -> String {
     format!(".class public Lx;\n.super Ljava/lang/Object;\n.method public static main()V\n    .registers 10\n{body}\n    return-void\n.end method\n")
 }

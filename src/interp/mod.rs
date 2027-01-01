@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 use crate::dex::{CodeItem, DexFile, ProtoId};
 use crate::opcode::{DecodedInsn, Opcode};
-use crate::vm::{ArrayData, CallFrame, CalleeLayout, DalvikObject, InlineTarget, Vm, VmError};
+use crate::vm::{ArrayData, CallFrame, CalleeLayout, DalvikObject, ExecuteError, InlineTarget, Vm, VmError, VmTrap};
 use crate::native::common::clean_class_name;
 mod callback;
 pub use callback::*;
@@ -127,9 +127,36 @@ fn apply_static_initials(vm: &mut Vm, desc: &str, initials: &[(u32, crate::ir::A
     }
 }
 
-#[inline]
-pub fn ensure_class_initialized(vm: &mut Vm, class_name: &str) -> Result<(), String> {
-    ensure_class_initialized_vm_error(vm, class_name).map_err(|e| e.into_message())
+// Public boundary: a host trap raised by a class initializer
+// (sandbox, budget, shutdown) returns as ExecuteError::Trap, never
+// as a panic; a guest initializer failure returns as
+// ExecuteError::Guest. Nested calls from inside guest execution use
+// ensure_class_initialized_vm_error directly, so a trap keeps
+// unwinding past guest frames instead of becoming a value guest
+// code could observe and continue from.
+pub fn ensure_class_initialized(vm: &mut Vm, class_name: &str) -> Result<(), ExecuteError> {
+    if crate::vm::exec_depth() > 0 {
+        return ensure_class_initialized_vm_error(vm, class_name).map_err(ExecuteError::Guest);
+    }
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ensure_class_initialized_vm_error(vm, class_name))) {
+        Ok(result) => result.map_err(ExecuteError::Guest),
+        Err(payload) => Err(trap_from_payload(payload)),
+    }
+}
+
+// Convert a caught unwind payload at the public boundary: a typed
+// host trap becomes ExecuteError::Trap after releasing the lock and
+// execution bookkeeping the unwind skipped; any other panic is a
+// host bug and keeps unwinding.
+fn trap_from_payload(payload: Box<dyn std::any::Any + Send>) -> ExecuteError {
+    match VmTrap::from_payload(payload) {
+        Ok(trap) => {
+            crate::vm::exec_reset();
+            crate::threading::release_all();
+            ExecuteError::Trap(trap)
+        }
+        Err(payload) => std::panic::resume_unwind(payload),
+    }
 }
 
 pub(crate) fn ensure_class_initialized_vm_error(vm: &mut Vm, class_name: &str) -> Result<(), VmError> {
@@ -244,7 +271,7 @@ pub(crate) fn ensure_class_initialized_vm_error(vm: &mut Vm, class_name: &str) -
                                 apply_static_initials(vm, &desc, &initials);
                             }
                             match &found_clinit {
-                                Some((clinit_dex, proto, code)) => execute_method(vm, clinit_dex, &desc, "<clinit>", proto, code, &[]),
+                                Some((clinit_dex, proto, code)) => execute_method_inner(vm, clinit_dex, &desc, "<clinit>", proto, code, &[]),
                                 None => Ok(0),
                             }
                         }
@@ -310,7 +337,32 @@ fn class_init_failed_error(vm: &mut Vm, desc: &str) -> String {
 }
 
 
+// Public boundary: guest failures return as ExecuteError::Guest
+// and host traps (sandbox, budget, shutdown) as
+// ExecuteError::Trap; neither reaches the embedder as a panic. A
+// call nested inside guest execution on this thread keeps the
+// inner behavior, so a trap unwinds past every guest frame instead
+// of becoming a value a native callback could hand back to guest
+// code.
 pub fn execute_method(
+    vm: &mut Vm,
+    dex: &DexFile,
+    class_name: &str,
+    method_name: &str,
+    proto: &ProtoId,
+    code: &CodeItem,
+    args: &[u32],
+) -> Result<u64, ExecuteError> {
+    if crate::vm::exec_depth() > 0 {
+        return execute_method_inner(vm, dex, class_name, method_name, proto, code, args).map_err(ExecuteError::Guest);
+    }
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| execute_method_inner(vm, dex, class_name, method_name, proto, code, args))) {
+        Ok(result) => result.map_err(ExecuteError::Guest),
+        Err(payload) => Err(trap_from_payload(payload)),
+    }
+}
+
+pub(crate) fn execute_method_inner(
     vm: &mut Vm,
     dex: &DexFile,
     class_name: &str,

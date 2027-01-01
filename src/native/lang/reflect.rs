@@ -1,4 +1,4 @@
-use crate::interp::execute_method;
+use crate::interp::execute_method_inner;
 use crate::native::call::NativeCall;
 use crate::vm::{ArrayData, DalvikObject, Vm};
 use crate::native::common::{clean_class_name, field_u32};
@@ -1648,11 +1648,11 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                     }
 
                     if let Some(code) = enc_method.code.clone() {
-                        if let Err(e) = crate::interp::ensure_class_initialized(ctx.vm, &class_desc) {
-                            return Some(Err(e));
+                        if let Err(e) = crate::interp::ensure_class_initialized_vm_error(ctx.vm, &class_desc) {
+                            return Some(Err(e.into_message()));
                         }
 
-                        let res = match execute_method(
+                        let res = match execute_method_inner(
                             ctx.vm,
                             &target_dex,
                             &class_desc,

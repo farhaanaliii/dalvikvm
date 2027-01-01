@@ -4,7 +4,7 @@ fn run(source: &str, class: &str, method: &str) -> Result<u64, String> {
     let dex = Arc::new(dalvikvm::parse_smali(source)?);
     let mut vm = dalvikvm::vm::Vm::new();
     vm.add_dex(Arc::clone(&dex));
-    dalvikvm::interp::ensure_class_initialized(&mut vm, class)?;
+    dalvikvm::interp::ensure_class_initialized(&mut vm, class).map_err(|e| e.to_string())?;
     let def = dex.find_class(class).ok_or("class missing")?;
     let encoded = def.direct_methods.iter().chain(&def.virtual_methods)
         .find(|m| dex.strings[dex.methods[m.method_idx as usize].name_idx as usize] == method)

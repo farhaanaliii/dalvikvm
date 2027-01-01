@@ -315,7 +315,7 @@ fn materialize(vm: &mut Vm, dex: &DexFile, value: &crate::ir::AnnotationValue) -
             let (class, _, name) = dex.get_field(id.0)
                 .ok_or_else(|| format!("call site field {} out of range", id.0))?;
             let (class, name) = (class.to_string(), name.to_string());
-            ensure_class_initialized(vm, &class)?;
+            ensure_class_initialized_vm_error(vm, &class).map_err(|e| e.into_message())?;
             let value = vm.get_static_field_resolved(&class, &name);
             (value as u32, (value >> 32) as u32)
         }

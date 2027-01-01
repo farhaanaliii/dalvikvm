@@ -50,11 +50,16 @@ pub fn exec_reset() {
     CURRENT_VM.with(|c| c.set(0));
 }
 
-// Panic payload raised when a guest execution exceeds the budget set
-// with Vm::set_execution_budget. Embedders catch it with
-// std::panic::catch_unwind around execute_method, downcast the
-// payload to this type, then call Vm::reset_after_budget_abort on
-// the same thread before reusing or dropping the Vm.
+pub(crate) fn exec_depth() -> usize {
+    EXEC_DEPTH.with(|c| c.get())
+}
+
+// Raised when a guest execution exceeds the budget set with
+// Vm::set_execution_budget. Internally it unwinds guest frames as a
+// panic payload so guest try/catch cannot catch it; the public
+// execute_method boundary converts it to ExecuteError::Trap. Call
+// Vm::reset_after_budget_abort on the same thread before reusing or
+// dropping the Vm.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExecutionBudgetExceeded {
     pub limit: u64,
@@ -69,13 +74,13 @@ impl std::fmt::Display for ExecutionBudgetExceeded {
 
 impl std::error::Error for ExecutionBudgetExceeded {}
 
-// Panic payload raised when guest execution is aborted because the
-// Vm is shutting down (Vm::shutdown or drop). Distinct from
-// SandboxTrap and ExecutionBudgetExceeded: shutdown is the host
-// ending the Vm lifecycle, not a policy or budget verdict on the
-// guest. Guest try/catch cannot catch it. On a guest thread it is
-// caught by the thread runner and the thread ends; on the calling
-// thread it unwinds out of execute_method.
+// Raised when guest execution is aborted because the Vm is shutting
+// down (Vm::shutdown or drop). Distinct from SandboxTrap and
+// ExecutionBudgetExceeded: shutdown is the host ending the Vm
+// lifecycle, not a policy or budget verdict on the guest. Guest
+// try/catch cannot catch it. On a guest thread the thread runner
+// ends the thread; on the calling thread the public execute_method
+// boundary returns it as ExecuteError::Trap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VmShutdown;
 
@@ -87,10 +92,11 @@ impl std::fmt::Display for VmShutdown {
 
 impl std::error::Error for VmShutdown {}
 
-// The three typed host traps that can unwind out of guest execution.
-// They are distinct payload types on purpose; this enum is only a
-// convenience for embedders matching a catch_unwind payload in one
-// place. Guest exceptions never travel this channel.
+// The three typed host traps that can abort guest execution. They
+// are distinct types on purpose. Internally they unwind as panic
+// payloads so guest try/catch cannot catch them; the public
+// boundary converts them to ExecuteError::Trap. Guest exceptions
+// never travel this channel.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VmTrap {
     Sandbox(crate::vm::SandboxTrap),
@@ -124,6 +130,57 @@ impl std::fmt::Display for VmTrap {
 }
 
 impl std::error::Error for VmTrap {}
+
+// The error channel of the public execution boundary
+// (interp::execute_method, interp::ensure_class_initialized).
+// Guest is a Java-visible failure: a thrown guest exception or an
+// unimplemented native, named in the VmError. Trap is a host trap:
+// sandbox policy, execution budget, or Vm shutdown. The two never
+// mix, and neither reaches the embedder as a panic.
+#[derive(Debug, Clone)]
+pub enum ExecuteError {
+    Guest(VmError),
+    Trap(VmTrap),
+}
+
+impl ExecuteError {
+    pub fn guest(&self) -> Option<&VmError> {
+        match self {
+            Self::Guest(err) => Some(err),
+            Self::Trap(_) => None,
+        }
+    }
+
+    pub fn trap(&self) -> Option<&VmTrap> {
+        match self {
+            Self::Guest(_) => None,
+            Self::Trap(trap) => Some(trap),
+        }
+    }
+}
+
+impl std::fmt::Display for ExecuteError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Guest(err) => write!(f, "{}", err),
+            Self::Trap(trap) => write!(f, "{}", trap),
+        }
+    }
+}
+
+impl std::error::Error for ExecuteError {}
+
+impl From<VmError> for ExecuteError {
+    fn from(err: VmError) -> Self {
+        Self::Guest(err)
+    }
+}
+
+impl From<VmTrap> for ExecuteError {
+    fn from(trap: VmTrap) -> Self {
+        Self::Trap(trap)
+    }
+}
 
 // Steps charged per budget checkpoint. The interpreter reaches a
 // checkpoint every 1024 backward branches or invokes, so a budget

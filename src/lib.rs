@@ -34,19 +34,22 @@
 //! initialization set, exception traces, frame registers) is
 //! crate-private; embedders read it through accessors.
 //!
-//! Three typed host traps can unwind out of guest execution, and
-//! they are distinct payload types: `vm::SandboxTrap` (policy),
-//! `vm::ExecutionBudgetExceeded` (budget), and `vm::VmShutdown`
-//! (host ended the lifecycle). `vm::VmTrap::from_payload` matches
-//! a catch_unwind payload against all three in one place. Guest
-//! exceptions never travel this channel.
+//! The public execution boundary returns `vm::ExecuteError`:
+//! `Guest` for a Java-visible failure (a thrown guest exception or
+//! an unimplemented native, named in the `vm::VmError`) and `Trap`
+//! for a host trap. The three traps are distinct types:
+//! `vm::SandboxTrap` (policy), `vm::ExecutionBudgetExceeded`
+//! (budget), and `vm::VmShutdown` (host ended the lifecycle),
+//! carried as `vm::VmTrap` variants. Neither channel reaches the
+//! embedder as a panic, and guest exceptions never travel the trap
+//! channel.
 //!
 //! Untrusted dex can loop forever. `Vm::set_execution_budget` caps
 //! guest execution at roughly a step limit (checked every 1024
-//! backward branches or invokes); exceeding it panics with
-//! `vm::ExecutionBudgetExceeded` out of `execute_method`. Catch it
-//! with `catch_unwind`, then call `Vm::reset_after_budget_abort` on
-//! the same thread before reusing or dropping the `Vm`. The default
+//! backward branches or invokes); exceeding it returns
+//! `ExecuteError::Trap(VmTrap::Budget(..))` from `execute_method`.
+//! Call `Vm::reset_after_budget_abort` on the same thread before
+//! reusing or dropping the `Vm`. The default
 //! is unlimited. A native operation interrupted mid-update by the
 //! abort may leave the object it was mutating inconsistent, so
 //! dropping the `Vm` after an abort is the safest option.
@@ -56,8 +59,9 @@
 //! process, environment, and unclassified natives trap unless
 //! scoped-allowed or allowlisted by exact identity,
 //! and fuel, deadline, heap, stack, output, and host quotas bound
-//! resource use. Traps panic with `vm::SandboxTrap`, which guest
-//! try/catch cannot catch. This is in-process policy, not OS
+//! resource use. A trap returns as
+//! `ExecuteError::Trap(VmTrap::Sandbox(..))`; guest try/catch
+//! cannot catch it. This is in-process policy, not OS
 //! isolation. The process sandbox (`sandbox_process`, CLI `--sandbox-isolate`)
 //! runs the guest in a disposable worker process under a broker
 //! with OS limits, a scrubbed environment, an empty working

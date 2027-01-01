@@ -356,7 +356,7 @@ pub(crate) fn invoke_instance_method_sig_vm_error(
                     vm.profiler.callback_dex_calls += 1;
                 }
 
-                return execute_method(vm, &dex, class_name, method_name, &proto, &code, full_args);
+                return execute_method_inner(vm, &dex, class_name, method_name, &proto, &code, full_args);
             }
         }
 
@@ -431,7 +431,7 @@ pub(crate) fn invoke_instance_method_sig_vm_error(
                 vm.profiler.callback_dex_calls += 1;
             }
 
-            execute_method(vm, &dex, target_class, method_name, &proto, &code, full_args)
+            execute_method_inner(vm, &dex, target_class, method_name, &proto, &code, full_args)
         }
         None => {
             let mut cur = Some(class_name);
