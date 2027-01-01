@@ -248,6 +248,7 @@ mod unix {
     unsafe extern "C" {
         fn setrlimit(resource: i32, limit: *const RLimit) -> i32;
         fn setsid() -> i32;
+        fn dup(old: i32) -> i32;
         fn dup2(old: i32, new: i32) -> i32;
         fn kill(pid: i32, signal: i32) -> i32;
         fn close(fd: i32) -> i32;
@@ -842,9 +843,15 @@ mod unix {
     /// not a broker socket, so the reserved flag alone never runs
     /// guest code. Returns the stream for the result frame.
     pub fn worker_handshake() -> Result<UnixStream, String> {
-        // SAFETY: fd 3 is the broker socket dup2'ed in pre_exec;
-        // ownership moves to the returned stream exactly once.
-        let stream = unsafe { UnixStream::from_raw_fd(3) };
+        // SAFETY: dup validates fd 3 before ownership exists, so
+        // the flag alone fails by name instead of owning an
+        // invalid fd; the returned stream owns only the dup.
+        let fd = unsafe { dup(3) };
+        if fd < 0 {
+            return Err("worker IPC closed before START: --sandbox-worker needs the isolation broker".to_string());
+        }
+        // SAFETY: fd is the fresh dup above, owned exactly once.
+        let stream = unsafe { UnixStream::from_raw_fd(fd) };
         let mut reader = BufReader::new(stream.try_clone().map_err(|e| format!("worker IPC clone failed: {}", e))?);
         match read_frame(&mut reader)? {
             Some(line) if line == "START\n" => {}
