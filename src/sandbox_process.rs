@@ -52,6 +52,8 @@
 
 use std::io::{BufRead, Read};
 
+#[cfg(any(not(unix), test))]
+use crate::vm::SandboxPolicy;
 use crate::vm::{SandboxStats, SandboxTrapKind};
 
 /// OS resource limits for the disposable worker. Defaults bound a
@@ -1373,16 +1375,25 @@ pub use unix::{apply_limits, harden_worker, install_seccomp, run_broker, send_re
 
 #[cfg(not(unix))]
 pub fn harden_worker(_request: &HardenRequest) -> Result<WorkerHardening, String> {
-    Ok(WorkerHardening {
-        landlock: "unavailable-nonunix".to_string(),
-        seccomp: "unavailable-nonunix".to_string(),
-        uid: "host".to_string(),
-    })
+    Err("worker hardening is not supported on this platform".to_string())
+}
+
+// The named failure carries the limits and policy quotas that
+// cannot be applied, so a non-Unix run never silently drops
+// them and never runs the guest in-process instead.
+#[cfg(any(not(unix), test))]
+fn broker_unavailable_message(limits: &SandboxLimits, policy: &SandboxPolicy) -> String {
+    format!(
+        "dalvikvm: sandbox isolation failed: process isolation is not supported on this platform; \
+         sandbox limits (memory={} cpu_seconds={} file_size={} open_files={}) and policy quotas \
+         (deadline={:?} output_bytes={:?}) were not applied; --sandbox still runs in-process",
+        limits.memory_bytes, limits.cpu_seconds, limits.file_size_bytes, limits.open_files, policy.deadline, policy.output_bytes
+    )
 }
 
 #[cfg(not(unix))]
-pub fn run_broker_unavailable() -> i32 {
-    eprintln!("dalvikvm: sandbox isolation failed: process isolation is not supported on this platform; --sandbox still runs in-process");
+pub fn run_broker_unavailable(limits: &SandboxLimits, policy: &SandboxPolicy) -> i32 {
+    eprintln!("{}", broker_unavailable_message(limits, policy));
     1
 }
 
@@ -1390,6 +1401,17 @@ pub fn run_broker_unavailable() -> i32 {
 mod tests {
     use super::*;
     use std::io::BufReader;
+
+    #[test]
+    fn broker_unavailable_names_unapplied_limits_and_policy() {
+        let limits = SandboxLimits { memory_bytes: 123, cpu_seconds: 4, file_size_bytes: 56, open_files: 7 };
+        let policy = SandboxPolicy { output_bytes: Some(89), ..Default::default() };
+        let message = broker_unavailable_message(&limits, &policy);
+        assert!(message.contains("memory=123"), "{}", message);
+        assert!(message.contains("cpu_seconds=4"), "{}", message);
+        assert!(message.contains("output_bytes=Some(89)"), "{}", message);
+        assert!(message.contains("were not applied"), "{}", message);
+    }
 
     #[test]
     fn result_frame_roundtrips() {

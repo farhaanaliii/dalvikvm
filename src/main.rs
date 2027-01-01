@@ -938,7 +938,7 @@ fn run() -> i32 {
                 || policy.allow_native.iter().any(|entry| entry.starts_with("java/net/") || entry.starts_with("javax/net/") || entry.starts_with("sun/net/") || entry.contains("Socket")),
         });
         #[cfg(not(unix))]
-        return dalvikvm::sandbox_process::run_broker_unavailable();
+        return dalvikvm::sandbox_process::run_broker_unavailable(&sandbox_limits, &policy);
     }
 
     if sandbox_worker {
