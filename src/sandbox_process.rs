@@ -560,11 +560,15 @@ fn broker_loop(
         return Ok(1);
     }
 
+    #[cfg(windows)]
+    let BrokerStatus::Exited(code) = status;
+
+    #[cfg(not(windows))]
     let code = match status {
         BrokerStatus::Exited(code) => code,
+
         // The signal path above returns first; this arm only
-        // keeps the match exhaustive on Unix. On Windows the
-        // status has the single Exited variant.
+        // keeps the match exhaustive on Unix.
         #[cfg(unix)]
         BrokerStatus::Signaled(_) => return Err("worker exited with an unknown status".to_string()),
     };
