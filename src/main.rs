@@ -132,16 +132,25 @@ original single-dash options):
                           the host permits them, each named in
                           the --sandbox-stats isolation line.
                           macOS gets the Unix-basic worker only.
-                          Implies --sandbox. Windows and other
-                          non-Unix platforms fail by name.
+                          Windows gets a Job Object worker: one
+                          active process, CPU and committed-memory
+                          limits, kill on broker death; file and
+                          network restriction there is the
+                          in-process policy only, named in the
+                          isolation line. Implies --sandbox.
+                          Other platforms fail by name.
   --sandbox-limit-memory=<size>
-                          worker address-space limit (default 2g)
+                          worker memory limit (default 2g;
+                          address space on Unix, committed
+                          memory in the Windows job)
   --sandbox-limit-cpu-seconds=<n>
                           worker CPU limit (default 120)
   --sandbox-limit-file-size=<size>
-                          worker per-file size limit (default 64m)
+                          worker per-file size limit (default 64m;
+                          unavailable on Windows, named there)
   --sandbox-limit-open-files=<n>
-                          worker open-file limit (default 256)
+                          worker open-file limit (default 256;
+                          unavailable on Windows, named there)
                           Each limit flag implies --sandbox-isolate.
   --threads <n>           worker threads for parsing class
   --threads=<n>           definitions in large dex files (512 or
@@ -189,14 +198,18 @@ fn cli_error(message: &str) -> ! {
 // handshake. finish() reports the result frame before returning
 // the exit code, so every worker exit path is broker-visible.
 #[cfg(unix)]
-static WORKER_IPC: std::sync::Mutex<Option<std::os::unix::net::UnixStream>> = std::sync::Mutex::new(None);
+type WorkerIpc = std::os::unix::net::UnixStream;
+#[cfg(windows)]
+type WorkerIpc = dalvikvm::sandbox_process::WorkerIpc;
+#[cfg(any(unix, windows))]
+static WORKER_IPC: std::sync::Mutex<Option<WorkerIpc>> = std::sync::Mutex::new(None);
 
 fn finish(code: i32, trap: Option<dalvikvm::vm::SandboxTrapKind>, stats: Option<dalvikvm::vm::SandboxStats>) -> i32 {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     if let Some(stream) = WORKER_IPC.lock().unwrap().as_mut() {
         dalvikvm::sandbox_process::send_result(stream, &dalvikvm::sandbox_process::WorkerResult { exit_code: code, trap, stats });
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     let _ = (trap, stats);
     code
 }
@@ -650,6 +663,10 @@ fn run() -> i32 {
     let mut sandbox_stats = false;
     let mut sandbox_isolate = false;
     let mut sandbox_worker = false;
+    #[cfg(windows)]
+    let mut sandbox_ipc_read: Option<usize> = None;
+    #[cfg(windows)]
+    let mut sandbox_ipc_write: Option<usize> = None;
     let mut sandbox_limits = dalvikvm::sandbox_process::SandboxLimits::default();
     // Worker argv as parsed: isolation flags consumed by the
     // broker, paths absolutized, everything else verbatim.
@@ -697,6 +714,28 @@ fn run() -> i32 {
         } else if arg == "--sandbox-worker" {
             sandbox_worker = true;
             worker_recorded = true;
+        } else if let Some(_value) = arg.strip_prefix("--sandbox-ipc-read=") {
+            #[cfg(windows)]
+            {
+                sandbox_ipc_read = _value.parse::<usize>().ok().filter(|handle| *handle != 0);
+                if sandbox_ipc_read.is_none() {
+                    cli_error(&format!("{}: not a valid worker IPC handle", arg));
+                }
+                worker_recorded = true;
+            }
+            #[cfg(not(windows))]
+            cli_error(&format!("Unknown argument: {}", arg));
+        } else if let Some(_value) = arg.strip_prefix("--sandbox-ipc-write=") {
+            #[cfg(windows)]
+            {
+                sandbox_ipc_write = _value.parse::<usize>().ok().filter(|handle| *handle != 0);
+                if sandbox_ipc_write.is_none() {
+                    cli_error(&format!("{}: not a valid worker IPC handle", arg));
+                }
+                worker_recorded = true;
+            }
+            #[cfg(not(windows))]
+            cli_error(&format!("Unknown argument: {}", arg));
         } else if arg == "--sandbox-isolate" {
             sandbox_isolate = true;
             sandbox.get_or_insert_with(Default::default);
@@ -926,7 +965,7 @@ fn run() -> i32 {
         // The in-process policy always runs inside the worker, even when the
         // operator named only --sandbox-isolate.
         worker_args.insert(0, "--sandbox".into());
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         return dalvikvm::sandbox_process::run_broker(dalvikvm::sandbox_process::BrokerRequest {
             worker_args,
             limits: sandbox_limits,
@@ -937,7 +976,7 @@ fn run() -> i32 {
             net_allowed: !policy.allow_hosts.is_empty()
                 || policy.allow_native.iter().any(|entry| entry.starts_with("java/net/") || entry.starts_with("javax/net/") || entry.starts_with("sun/net/") || entry.contains("Socket")),
         });
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         return dalvikvm::sandbox_process::run_broker_unavailable(&sandbox_limits, &policy);
     }
 
@@ -954,7 +993,21 @@ fn run() -> i32 {
                 return 1;
             }
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        match (sandbox_ipc_read, sandbox_ipc_write) {
+            (Some(read), Some(write)) => match dalvikvm::sandbox_process::worker_handshake(read, write) {
+                Ok(stream) => *WORKER_IPC.lock().unwrap() = Some(stream),
+                Err(message) => {
+                    eprintln!("dalvikvm: sandbox isolation failed: {}", message);
+                    return 1;
+                }
+            },
+            _ => {
+                eprintln!("dalvikvm: sandbox isolation failed: worker IPC closed before START: --sandbox-worker needs the isolation broker");
+                return 1;
+            }
+        }
+        #[cfg(not(any(unix, windows)))]
         {
             eprintln!("dalvikvm: sandbox isolation failed: process isolation is not supported on this platform");
             return 1;
@@ -1054,7 +1107,7 @@ fn run() -> i32 {
     }
 
     if sandbox_worker {
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         {
             let policy = vm.sandbox_policy().cloned().unwrap_or_default();
             let net_allowed = !policy.allow_hosts.is_empty()

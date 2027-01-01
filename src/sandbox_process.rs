@@ -44,15 +44,22 @@
 //! Linux is the hardened platform. macOS gets the Unix-basic
 //! layer (worker process, rlimits, process group, env scrub,
 //! in-process policy) with Landlock, seccomp, and namespaces reported
-//! unavailable by name. On Windows and other non-Unix platforms
-//! isolation fails by name instead of silently running
-//! in-process. The worker entry point is the
+//! unavailable by name. Windows gets a Job Object worker:
+//! created suspended, assigned to the job before it resumes,
+//! one active process (no child processes), process and job
+//! CPU and committed-memory limits, and kill-on-job-close so
+//! broker death kills the worker. Windows has no Landlock or
+//! seccomp equivalent here: file and network restriction on
+//! Windows is the in-process policy only, and per-file-size
+//! and open-file OS limits are reported unavailable by name
+//! instead of being faked. Other platforms fail by name
+//! instead of silently running in-process. The worker entry point is the
 //! CLI's reserved `--sandbox-worker` flag; embedders get the
 //! limits type and the frame codec, not a second VM entry point.
 
-use std::io::{BufRead, Read};
+use std::io::{BufRead, Read, Write};
 
-#[cfg(any(not(unix), test))]
+#[cfg(any(not(any(unix, windows)), test))]
 use crate::vm::SandboxPolicy;
 use crate::vm::{SandboxStats, SandboxTrapKind};
 
@@ -78,6 +85,107 @@ impl Default for SandboxLimits {
 
 /// Default broker output cap when the policy sets no output quota.
 pub const DEFAULT_OUTPUT_CAP: u64 = 16 * 1024 * 1024;
+
+/// Everything the broker needs from the parsed CLI. The worker
+/// argv already carries the in-process sandbox flags; the
+/// broker adds the reserved worker flag and consumes the
+/// isolation flags. This is the whole embedder broker surface:
+/// one request, one exit code, no platform handle types.
+pub struct BrokerRequest {
+    pub worker_args: Vec<std::ffi::OsString>,
+    pub limits: SandboxLimits,
+    pub deadline: Option<std::time::Duration>,
+    pub output_cap: u64,
+    pub allow_env: Vec<String>,
+    pub show_stats: bool,
+    // Policy allows some network reach. On Linux the worker
+    // keeps the host net namespace and socket syscalls, with
+    // in-process host checks and Landlock port rules still
+    // gating connects. Windows has no OS network layer here;
+    // the in-process policy is the network gate there.
+    pub net_allowed: bool,
+}
+
+pub fn send_running(stream: &mut impl Write) {
+    let _ = stream.write_all(b"RUNNING\n");
+    let _ = stream.flush();
+}
+
+pub fn send_running_report(stream: &mut impl Write, hardening: &WorkerHardening) {
+    let _ = stream.write_all(format!("RUNNING {}\n", hardening.report()).as_bytes());
+    let _ = stream.flush();
+}
+
+pub fn send_result(stream: &mut impl Write, result: &WorkerResult) {
+    let _ = stream.write_all(encode_result(result).as_bytes());
+    let _ = stream.flush();
+}
+
+// Windows command-line quoting, the documented inverse of the
+// C runtime argument parser: quote only when the argument is
+// empty or carries space, tab, or quote; backslashes double
+// only before a quote or the closing quote.
+#[cfg(any(windows, test))]
+fn quote_windows_arg(arg: &[u16], out: &mut Vec<u16>) {
+    let needs_quote = arg.is_empty() || arg.iter().any(|c| matches!(c, 0x20 | 0x09 | 0x22));
+    if !needs_quote {
+        out.extend_from_slice(arg);
+        return;
+    }
+    out.push(0x22);
+    let mut backslashes = 0usize;
+    for c in arg {
+        match c {
+            0x5c => backslashes += 1,
+            0x22 => {
+                out.extend(std::iter::repeat_n(0x5c, backslashes * 2 + 1));
+                out.push(0x22);
+                backslashes = 0;
+            }
+            _ => {
+                out.extend(std::iter::repeat_n(0x5c, backslashes));
+                backslashes = 0;
+                out.push(*c);
+            }
+        }
+    }
+    out.extend(std::iter::repeat_n(0x5c, backslashes * 2));
+    out.push(0x22);
+}
+
+#[cfg(any(windows, test))]
+fn windows_command_line(args: &[Vec<u16>]) -> Vec<u16> {
+    let mut out = Vec::new();
+    for (index, arg) in args.iter().enumerate() {
+        if index > 0 {
+            out.push(0x20);
+        }
+        quote_windows_arg(arg, &mut out);
+    }
+    out.push(0);
+    out
+}
+
+// Windows environment block: name=value pairs, NUL separated,
+// double NUL terminated, sorted case-insensitively by name as
+// CreateProcess requires. Names compare on their uppercase
+// form; the original spelling is kept in the block.
+#[cfg(any(windows, test))]
+fn windows_env_block(mut pairs: Vec<(Vec<u16>, Vec<u16>)>) -> Vec<u16> {
+    pairs.sort_by(|a, b| {
+        let upper = |name: &[u16]| name.iter().map(|c| char::from_u32(*c as u32).map_or(*c, |ch| ch.to_ascii_uppercase() as u16)).collect::<Vec<_>>();
+        upper(&a.0).cmp(&upper(&b.0))
+    });
+    let mut out = Vec::new();
+    for (name, value) in &pairs {
+        out.extend_from_slice(name);
+        out.push(0x3d);
+        out.extend_from_slice(value);
+        out.push(0);
+    }
+    out.push(0);
+    out
+}
 
 /// What the worker may still reach at OS level after hardening.
 /// Read roots are the classpath and bootclasspath entries;
@@ -106,11 +214,12 @@ pub struct WorkerHardening {
     pub landlock: String,
     pub seccomp: String,
     pub uid: String,
+    pub job: String,
 }
 
 impl WorkerHardening {
     pub fn report(&self) -> String {
-        format!("landlock={} seccomp={} uid={}", self.landlock, self.seccomp, self.uid)
+        format!("landlock={} seccomp={} uid={} job={}", self.landlock, self.seccomp, self.uid, self.job)
     }
 }
 
@@ -218,19 +327,269 @@ pub fn read_frame(reader: &mut impl BufRead) -> Result<Option<String>, String> {
     Ok(Some(line))
 }
 
+#[cfg(any(unix, windows))]
+enum BrokerStatus {
+    Exited(i32),
+    #[cfg(unix)]
+    Signaled(i32),
+}
+
+#[cfg(any(unix, windows))]
+fn temp_work_dir() -> Result<std::path::PathBuf, String> {
+    let base = std::env::temp_dir();
+    for attempt in 0..100u32 {
+        let dir = base.join(format!("dalvikvm-sandbox-{}-{}", std::process::id(), attempt));
+        match create_work_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("sandbox work dir create failed: {}", e)),
+        }
+    }
+    Err("sandbox work dir create failed: no free name".to_string())
+}
+
+#[cfg(unix)]
+fn create_work_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir(dir)?;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+}
+
+#[cfg(windows)]
+fn create_work_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    windows::create_work_dir(dir)
+}
+
+#[cfg(any(unix, windows))]
+fn forward_output(mut from: impl Read + Send + 'static, mut to: impl Write + Send + 'static, counter: std::sync::Arc<std::sync::atomic::AtomicU64>, cap: u64, over: std::sync::Arc<std::sync::atomic::AtomicBool>) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 8192];
+        loop {
+            match from.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    let total = counter.fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed) + n as u64;
+                    if total > cap {
+                        over.store(true, std::sync::atomic::Ordering::Relaxed);
+                        break;
+                    }
+                    if to.write_all(&buf[..n]).is_err() || to.flush().is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    })
+}
+
+// Shared broker contract for every platform worker: output
+// forwarding under one cap, START/READY handshake, RUNNING
+// starts the deadline clock, one RESULT frame, deadline or
+// output kill through the platform kill closure, and named
+// errors for malformed frames or a worker death with no
+// result. Platform code only spawns the worker, applies its
+// OS limits before guest code can run, and maps its wait
+// status into BrokerStatus.
+#[cfg(any(unix, windows))]
+#[allow(clippy::too_many_arguments)]
+fn broker_loop(
+    request: &BrokerRequest,
+    stdout: impl Read + Send + 'static,
+    stderr: impl Read + Send + 'static,
+    ipc_read: impl Read + Send + 'static,
+    mut ipc_write: impl Write,
+    mut try_wait: impl FnMut() -> Result<Option<BrokerStatus>, String>,
+    mut kill: impl FnMut(),
+    isolation_suffix: &str,
+) -> Result<i32, String> {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    let limits = request.limits;
+    let counter = Arc::new(AtomicU64::new(0));
+    let over_cap = Arc::new(AtomicBool::new(false));
+    let out_thread = forward_output(stdout, std::io::stdout(), Arc::clone(&counter), request.output_cap, Arc::clone(&over_cap));
+    let err_thread = forward_output(stderr, std::io::stderr(), Arc::clone(&counter), request.output_cap, Arc::clone(&over_cap));
+
+    let mut ipc = std::io::BufReader::new(ipc_read);
+    let handshake = (|| -> Result<(), String> {
+        ipc_write.write_all(b"START\n").map_err(|e| format!("worker IPC write failed: {}", e))?;
+        match read_frame(&mut ipc)? {
+            Some(line) if line == "READY\n" => Ok(()),
+            Some(line) => Err(format!("worker handshake frame '{}' is not READY", line.trim())),
+            None => Err("worker closed IPC before READY".to_string()),
+        }
+    })();
+    if let Err(message) = handshake {
+        kill();
+        while try_wait()?.is_none() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let _ = out_thread.join();
+        let _ = err_thread.join();
+        return Err(message);
+    }
+
+    // Frames after READY arrive on a reader thread: RUNNING
+    // starts the broker deadline clock (dex loading is not
+    // guest time; the CPU limit bounds a hostile parse), and
+    // RESULT carries the exit frame. A malformed frame is a
+    // named broker error once the worker is reaped.
+    let (frame_tx, frame_rx) = std::sync::mpsc::channel::<Result<Option<String>, String>>();
+    let ipc_thread = std::thread::spawn(move || loop {
+        match read_frame(&mut ipc) {
+            Ok(Some(line)) => {
+                if frame_tx.send(Ok(Some(line))).is_err() {
+                    break;
+                }
+            }
+            other => {
+                let _ = frame_tx.send(other);
+                break;
+            }
+        }
+    });
+
+    let broker_started = Instant::now();
+    let mut kill_at: Option<Instant> = None;
+    let mut running_report: Option<String> = None;
+    let mut result: Option<WorkerResult> = None;
+    let mut frame_error: Option<String> = None;
+    let mut killed_for: Option<&str> = None;
+    // One frame handler for both drain points. Only the first
+    // RUNNING starts the deadline clock: a guest that escapes
+    // the in-process policy far enough to write the IPC channel
+    // must not extend its own deadline or forge a second result.
+    macro_rules! handle_frame {
+        ($frame:expr, $start_clock:expr) => {
+            match $frame {
+                Ok(Some(line)) if line == "RUNNING\n" || line.starts_with("RUNNING ") => {
+                    if running_report.is_some() {
+                        frame_error = Some("worker sent a second RUNNING frame".to_string());
+                    } else {
+                        running_report = Some(line.trim().trim_start_matches("RUNNING").trim().to_string());
+                        if $start_clock {
+                            kill_at = request.deadline.map(|d| Instant::now() + d + Duration::from_millis(250));
+                        }
+                    }
+                }
+                Ok(Some(line)) => match decode_result(&line) {
+                    Ok(decoded) if result.is_none() => result = Some(decoded),
+                    Ok(_) => frame_error = Some("worker sent a second RESULT frame".to_string()),
+                    Err(message) => frame_error = Some(message),
+                },
+                Ok(None) => {}
+                Err(message) => frame_error = Some(message),
+            }
+        };
+    }
+    let status = loop {
+        while let Ok(frame) = frame_rx.try_recv() {
+            handle_frame!(frame, true);
+        }
+        if over_cap.load(Ordering::Relaxed) && killed_for.is_none() {
+            killed_for = Some("output");
+            kill();
+        }
+        if let Some(at) = kill_at && Instant::now() >= at && killed_for.is_none() {
+            killed_for = Some("deadline");
+            kill();
+        }
+        match try_wait()? {
+            Some(status) => break status,
+            None => std::thread::sleep(Duration::from_millis(5)),
+        }
+    };
+    let _ = out_thread.join();
+    let _ = err_thread.join();
+    let _ = ipc_thread.join();
+    while let Ok(frame) = frame_rx.try_recv() {
+        handle_frame!(frame, false);
+    }
+    let _ = kill_at;
+    if request.show_stats {
+        let report = running_report.as_deref().filter(|r| !r.is_empty()).unwrap_or("landlock=unknown seccomp=unknown uid=unknown job=unknown");
+        eprintln!("dalvikvm: sandbox isolation {} {}", report, isolation_suffix);
+    }
+    if let Some(message) = frame_error {
+        return Err(message);
+    }
+
+    if let Some(kind) = killed_for {
+        let detail = if kind == "output" {
+            format!("worker output exceeded the {} byte cap and the worker was killed", request.output_cap)
+        } else {
+            "worker exceeded the deadline in a blocking call and was killed".to_string()
+        };
+        eprintln!("dalvikvm: sandbox trap ({}): {}", kind, detail);
+        if request.show_stats {
+            eprintln!("dalvikvm: sandbox stats unavailable: worker killed");
+        }
+        return Ok(1);
+    }
+
+    #[cfg(unix)]
+    if let BrokerStatus::Signaled(signal) = status {
+        let name = match signal {
+            9 => "SIGKILL",
+            11 => "SIGSEGV",
+            6 => "SIGABRT",
+            24 => "SIGXCPU",
+            25 => "SIGXFSZ",
+            _ => "signal",
+        };
+        let hint = match signal {
+            // RLIMIT_CPU with soft == hard kills with SIGKILL
+            // at the limit; name it when the timing matches.
+            9 if broker_started.elapsed() >= Duration::from_secs(limits.cpu_seconds).saturating_sub(Duration::from_millis(200)) => format!(" (CPU limit {}s)", limits.cpu_seconds),
+            24 => format!(" (CPU limit {}s)", limits.cpu_seconds),
+            25 => format!(" (file size limit {} bytes)", limits.file_size_bytes),
+            6 | 11 => format!(" (memory limit {} bytes may have been hit)", limits.memory_bytes),
+            _ => String::new(),
+        };
+        eprintln!("dalvikvm: sandbox worker died by {}{}{}", name, if name == "signal" { format!(" {}", signal) } else { String::new() }, hint);
+        return Ok(1);
+    }
+
+    let BrokerStatus::Exited(code) = status else {
+        return Err("worker exited with an unknown status".to_string());
+    };
+    match result {
+        Some(result) => {
+            if result.exit_code != code {
+                return Err(format!("worker result exit {} does not match process exit {}", result.exit_code, code));
+            }
+            if request.show_stats {
+                match result.stats {
+                    Some(s) => eprintln!("dalvikvm: sandbox stats native_calls={} denied={} traps={} output_bytes={} file_opens={} socket_opens={} threads_started={} fuel_steps={}", s.native_calls, s.denied, s.traps, s.output_bytes, s.file_opens, s.socket_opens, s.threads_started, s.fuel_steps),
+                    None => eprintln!("dalvikvm: sandbox stats unavailable: worker sent none"),
+                }
+            }
+            Ok(code)
+        }
+        None => {
+            // A Job Object CPU limit terminates the worker with
+            // no result frame; name it when the timing matches,
+            // the same hint the Unix signal path gives.
+            let cpu_hint = if broker_started.elapsed() >= Duration::from_secs(limits.cpu_seconds).saturating_sub(Duration::from_millis(200)) {
+                format!("; CPU limit {}s may have been hit", limits.cpu_seconds)
+            } else {
+                String::new()
+            };
+            Err(format!("sandbox worker died without a result frame (exit code {}; memory limit {} bytes may have been hit{})", code, limits.memory_bytes, cpu_hint))
+        }
+    }
+}
+
 #[cfg(unix)]
 mod unix {
     use super::*;
-    use std::ffi::OsString;
     use std::io::{BufReader, Write};
     use std::os::unix::io::FromRawFd;
     use std::os::unix::net::UnixStream;
     use std::os::unix::process::{CommandExt, ExitStatusExt};
-    use std::path::PathBuf;
-    use std::process::{Child, Command, Stdio};
-    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-    use std::sync::Arc;
-    use std::time::{Duration, Instant};
+    use std::process::{Command, Stdio};
 
     // rlimit resource ids and prctl options are stable kernel ABI
     // on Linux; macOS shares the rlimit ids used here except
@@ -476,65 +835,10 @@ mod unix {
         Ok(())
     }
 
-    /// Everything the broker needs from the parsed CLI. The worker
-    /// argv already carries the in-process sandbox flags; the
-    /// broker adds the
-    /// reserved worker flag and consumes the isolation flags.
-    pub struct BrokerRequest {
-        pub worker_args: Vec<OsString>,
-        pub limits: SandboxLimits,
-        pub deadline: Option<Duration>,
-        pub output_cap: u64,
-        pub allow_env: Vec<String>,
-        pub show_stats: bool,
-        // Policy allows some network reach: the worker keeps the
-        // host net namespace and socket syscalls; in-process host
-        // checks and Landlock port rules still gate connects.
-        pub net_allowed: bool,
-    }
-
-    fn temp_work_dir() -> Result<PathBuf, String> {
-        let base = std::env::temp_dir();
-        for attempt in 0..100u32 {
-            let dir = base.join(format!("dalvikvm-sandbox-{}-{}", std::process::id(), attempt));
-            match std::fs::create_dir(&dir) {
-                Ok(()) => {
-                    use std::os::unix::fs::PermissionsExt;
-                    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).map_err(|e| format!("sandbox work dir permissions failed: {}", e))?;
-                    return Ok(dir);
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(format!("sandbox work dir create failed: {}", e)),
-            }
-        }
-        Err("sandbox work dir create failed: no free name".to_string())
-    }
-
-    fn forward(mut from: impl Read + Send + 'static, mut to: impl Write + Send + 'static, counter: Arc<AtomicU64>, cap: u64, over: Arc<AtomicBool>) -> std::thread::JoinHandle<()> {
-        std::thread::spawn(move || {
-            let mut buf = [0u8; 8192];
-            loop {
-                match from.read(&mut buf) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => {
-                        let total = counter.fetch_add(n as u64, Ordering::Relaxed) + n as u64;
-                        if total > cap {
-                            over.store(true, Ordering::Relaxed);
-                            break;
-                        }
-                        if to.write_all(&buf[..n]).is_err() || to.flush().is_err() {
-                            break;
-                        }
-                    }
-                }
-            }
-        })
-    }
-
-    fn kill_group(child: &Child) {
+    fn kill_group(pid: u32) {
         // SAFETY: negative pid targets the worker process group,
         // created by setsid in pre_exec; SIGKILL is 9 on Unix.
-        unsafe { kill(-(child.id() as i32), 9) };
+        unsafe { kill(-(pid as i32), 9) };
     }
 
     /// Run one disposable worker and return the broker exit code.
@@ -671,7 +975,7 @@ mod unix {
                 match pipe.read_exact(&mut bytes) {
                     Ok(()) => u16::from_le_bytes(bytes),
                     Err(e) => {
-                        kill_group(&child);
+                        kill_group(child.id());
                         let _ = child.wait();
                         return Err(format!("worker namespace status read failed: {}", e));
                     }
@@ -681,164 +985,29 @@ mod unix {
             0u16
         };
 
-        let counter = Arc::new(AtomicU64::new(0));
-        let over_cap = Arc::new(AtomicBool::new(false));
-        let out_thread = forward(child.stdout.take().expect("piped stdout"), std::io::stdout(), Arc::clone(&counter), request.output_cap, Arc::clone(&over_cap));
-        let err_thread = forward(child.stderr.take().expect("piped stderr"), std::io::stderr(), Arc::clone(&counter), request.output_cap, Arc::clone(&over_cap));
-
-        let mut ipc = BufReader::new(broker_side);
-        let handshake = (|| -> Result<(), String> {
-            ipc.get_mut().write_all(b"START\n").map_err(|e| format!("worker IPC write failed: {}", e))?;
-            match read_frame(&mut ipc)? {
-                Some(line) if line == "READY\n" => Ok(()),
-                Some(line) => Err(format!("worker handshake frame '{}' is not READY", line.trim())),
-                None => Err("worker closed IPC before READY".to_string()),
-            }
-        })();
-        if let Err(message) = handshake {
-            kill_group(&child);
-            let _ = child.wait();
-            let _ = out_thread.join();
-            let _ = err_thread.join();
-            return Err(message);
-        }
-
-        // Frames after READY arrive on a reader thread: RUNNING
-        // starts the broker deadline clock (dex loading is not
-        // guest time; the CPU limit bounds a hostile parse), and
-        // RESULT carries the exit frame. A malformed frame is a
-        // named broker error once the worker is reaped.
-        let (frame_tx, frame_rx) = std::sync::mpsc::channel::<Result<Option<String>, String>>();
-        let ipc_thread = std::thread::spawn(move || loop {
-            match read_frame(&mut ipc) {
-                Ok(Some(line)) => {
-                    if frame_tx.send(Ok(Some(line))).is_err() {
-                        break;
-                    }
-                }
-                other => {
-                    let _ = frame_tx.send(other);
-                    break;
-                }
-            }
-        });
-
-        let broker_started = Instant::now();
-        let mut kill_at: Option<Instant> = None;
-        let mut running_report: Option<String> = None;
-        let mut result: Option<WorkerResult> = None;
-        let mut frame_error: Option<String> = None;
-        let mut killed_for: Option<&str> = None;
-        // One frame handler for both drain points. Only the first
-        // RUNNING starts the deadline clock: a guest that escapes
-        // the in-process policy far enough to write fd 3 must not extend its
-        // own deadline or forge a second result.
-        macro_rules! handle_frame {
-            ($frame:expr, $start_clock:expr) => {
-                match $frame {
-                    Ok(Some(line)) if line == "RUNNING\n" || line.starts_with("RUNNING ") => {
-                        if running_report.is_some() {
-                            frame_error = Some("worker sent a second RUNNING frame".to_string());
-                        } else {
-                            running_report = Some(line.trim().trim_start_matches("RUNNING").trim().to_string());
-                            if $start_clock {
-                                kill_at = request.deadline.map(|d| Instant::now() + d + Duration::from_millis(250));
-                            }
-                        }
-                    }
-                    Ok(Some(line)) => match decode_result(&line) {
-                        Ok(decoded) if result.is_none() => result = Some(decoded),
-                        Ok(_) => frame_error = Some("worker sent a second RESULT frame".to_string()),
-                        Err(message) => frame_error = Some(message),
-                    },
-                    Ok(None) => {}
-                    Err(message) => frame_error = Some(message),
-                }
-            };
-        }
-        let status = loop {
-            while let Ok(frame) = frame_rx.try_recv() {
-                handle_frame!(frame, true);
-            }
-            if over_cap.load(Ordering::Relaxed) && killed_for.is_none() {
-                killed_for = Some("output");
-                kill_group(&child);
-            }
-            if let Some(at) = kill_at && Instant::now() >= at && killed_for.is_none() {
-                killed_for = Some("deadline");
-                kill_group(&child);
-            }
-            match child.try_wait().map_err(|e| format!("worker wait failed: {}", e))? {
-                Some(status) => break status,
-                None => std::thread::sleep(Duration::from_millis(5)),
-            }
-        };
-        let _ = out_thread.join();
-        let _ = err_thread.join();
-        let _ = ipc_thread.join();
-        while let Ok(frame) = frame_rx.try_recv() {
-            handle_frame!(frame, false);
-        }
-        let _ = kill_at;
-        if request.show_stats {
-            let report = running_report.as_deref().filter(|r| !r.is_empty()).unwrap_or("landlock=unknown seccomp=unknown uid=unknown");
-            eprintln!("dalvikvm: sandbox isolation {} namespaces={}", report, namespace_names(namespace_mask));
-        }
-        if let Some(message) = frame_error {
-            return Err(message);
-        }
-
-        if let Some(kind) = killed_for {
-            let detail = if kind == "output" {
-                format!("worker output exceeded the {} byte cap and the worker was killed", request.output_cap)
-            } else {
-                "worker exceeded the deadline in a blocking call and was killed".to_string()
-            };
-            eprintln!("dalvikvm: sandbox trap ({}): {}", kind, detail);
-            if request.show_stats {
-                eprintln!("dalvikvm: sandbox stats unavailable: worker killed");
-            }
-            return Ok(1);
-        }
-
-        if let Some(signal) = status.signal() {
-            let name = match signal {
-                9 => "SIGKILL",
-                11 => "SIGSEGV",
-                6 => "SIGABRT",
-                24 => "SIGXCPU",
-                25 => "SIGXFSZ",
-                _ => "signal",
-            };
-            let hint = match signal {
-                // RLIMIT_CPU with soft == hard kills with SIGKILL
-                // at the limit; name it when the timing matches.
-                9 if broker_started.elapsed() >= Duration::from_secs(limits.cpu_seconds).saturating_sub(Duration::from_millis(200)) => format!(" (CPU limit {}s)", limits.cpu_seconds),
-                24 => format!(" (CPU limit {}s)", limits.cpu_seconds),
-                25 => format!(" (file size limit {} bytes)", limits.file_size_bytes),
-                6 | 11 => format!(" (memory limit {} bytes may have been hit)", limits.memory_bytes),
-                _ => String::new(),
-            };
-            eprintln!("dalvikvm: sandbox worker died by {}{}{}", name, if name == "signal" { format!(" {}", signal) } else { String::new() }, hint);
-            return Ok(1);
-        }
-
-        let code = status.code().unwrap_or(1);
-        match result {
-            Some(result) => {
-                if result.exit_code != code {
-                    return Err(format!("worker result exit {} does not match process exit {}", result.exit_code, code));
-                }
-                if request.show_stats {
-                    match result.stats {
-                        Some(s) => eprintln!("dalvikvm: sandbox stats native_calls={} denied={} traps={} output_bytes={} file_opens={} socket_opens={} threads_started={} fuel_steps={}", s.native_calls, s.denied, s.traps, s.output_bytes, s.file_opens, s.socket_opens, s.threads_started, s.fuel_steps),
-                        None => eprintln!("dalvikvm: sandbox stats unavailable: worker sent none"),
-                    }
-                }
-                Ok(code)
-            }
-            None => Err(format!("worker exited without a result frame (exit code {}; memory limit {} bytes may have been hit)", code, limits.memory_bytes)),
-        }
+        let pid = child.id();
+        let stdout = child.stdout.take().expect("piped stdout");
+        let stderr = child.stderr.take().expect("piped stderr");
+        let ipc_read = broker_side.try_clone().map_err(|e| format!("worker IPC clone failed: {}", e))?;
+        let suffix = format!("namespaces={}", namespace_names(namespace_mask));
+        let mut child = child;
+        broker_loop(
+            &request,
+            stdout,
+            stderr,
+            ipc_read,
+            broker_side,
+            move || match child.try_wait() {
+                Ok(Some(status)) => Ok(Some(match status.signal() {
+                    Some(signal) => BrokerStatus::Signaled(signal),
+                    None => BrokerStatus::Exited(status.code().unwrap_or(1)),
+                })),
+                Ok(None) => Ok(None),
+                Err(e) => Err(format!("worker wait failed: {}", e)),
+            },
+            move || kill_group(pid),
+            &suffix,
+        )
     }
 
     /// Worker side of the handshake. Fails by name when fd 3 is
@@ -863,16 +1032,6 @@ mod unix {
         let mut stream = stream;
         stream.write_all(b"READY\n").map_err(|e| format!("worker IPC write failed: {}", e))?;
         Ok(stream)
-    }
-
-    pub fn send_running(stream: &mut UnixStream) {
-        let _ = stream.write_all(b"RUNNING\n");
-        let _ = stream.flush();
-    }
-
-    pub fn send_result(stream: &mut UnixStream, result: &WorkerResult) {
-        let _ = stream.write_all(encode_result(result).as_bytes());
-        let _ = stream.flush();
     }
 
     /// Apply the worker's own limits again from inside, for the
@@ -1351,7 +1510,7 @@ mod unix {
             let seccomp = install_seccomp_allowlist(request.net_allowed)?;
             #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
             let seccomp = "unavailable-arch".to_string();
-            Ok(WorkerHardening { landlock, seccomp, uid })
+            Ok(WorkerHardening { landlock, seccomp, uid, job: "unavailable-unix".to_string() })
         }
         #[cfg(not(target_os = "linux"))]
         {
@@ -1360,20 +1519,621 @@ mod unix {
                 landlock: "unavailable-macos".to_string(),
                 seccomp: "unavailable-macos".to_string(),
                 uid: "host".to_string(),
+                job: "unavailable-unix".to_string(),
             })
         }
     }
 
-    pub fn send_running_report(stream: &mut UnixStream, hardening: &WorkerHardening) {
-        let _ = stream.write_all(format!("RUNNING {}\n", hardening.report()).as_bytes());
-        let _ = stream.flush();
-    }
 }
 
 #[cfg(unix)]
-pub use unix::{apply_limits, harden_worker, install_seccomp, run_broker, send_result, send_running, send_running_report, worker_handshake, BrokerRequest};
+pub use unix::{apply_limits, harden_worker, install_seccomp, run_broker, worker_handshake};
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+mod windows {
+    use super::*;
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::FromRawHandle;
+
+    type Handle = *mut core::ffi::c_void;
+
+    const HANDLE_FLAG_INHERIT: u32 = 0x1;
+    const STARTF_USESTDHANDLES: u32 = 0x100;
+    const CREATE_SUSPENDED: u32 = 0x4;
+    const CREATE_UNICODE_ENVIRONMENT: u32 = 0x400;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const EXTENDED_STARTUPINFO_PRESENT: u32 = 0x0008_0000;
+    const PROC_THREAD_ATTRIBUTE_HANDLE_LIST: usize = 0x0002_0002;
+    const GENERIC_READ: u32 = 0x8000_0000;
+    const FILE_SHARE_READ_WRITE: u32 = 0x3;
+    const OPEN_EXISTING: u32 = 0x3;
+    const FILE_TYPE_PIPE: u32 = 0x3;
+    const WAIT_OBJECT_0: u32 = 0x0;
+    const WAIT_TIMEOUT: u32 = 0x102;
+    const INFINITE: u32 = 0xffff_ffff;
+
+    const JOB_OBJECT_LIMIT_PROCESS_TIME: u32 = 0x2;
+    const JOB_OBJECT_LIMIT_JOB_TIME: u32 = 0x4;
+    const JOB_OBJECT_LIMIT_ACTIVE_PROCESS: u32 = 0x8;
+    const JOB_OBJECT_LIMIT_PROCESS_MEMORY: u32 = 0x100;
+    const JOB_OBJECT_LIMIT_JOB_MEMORY: u32 = 0x200;
+    const JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION: u32 = 0x400;
+    const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x2000;
+    const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION: u32 = 9;
+    const REQUIRED_JOB_FLAGS: u32 = JOB_OBJECT_LIMIT_PROCESS_TIME
+        | JOB_OBJECT_LIMIT_JOB_TIME
+        | JOB_OBJECT_LIMIT_ACTIVE_PROCESS
+        | JOB_OBJECT_LIMIT_PROCESS_MEMORY
+        | JOB_OBJECT_LIMIT_JOB_MEMORY
+        | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+
+    #[repr(C)]
+    struct SecurityAttributes {
+        length: u32,
+        security_descriptor: *mut core::ffi::c_void,
+        inherit_handle: i32,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct StartupInfo {
+        cb: u32,
+        reserved: *mut u16,
+        desktop: *mut u16,
+        title: *mut u16,
+        x: u32,
+        y: u32,
+        x_size: u32,
+        y_size: u32,
+        x_count_chars: u32,
+        y_count_chars: u32,
+        fill_attribute: u32,
+        flags: u32,
+        show_window: u16,
+        reserved2: u16,
+        reserved2_ptr: *mut u8,
+        std_input: Handle,
+        std_output: Handle,
+        std_error: Handle,
+    }
+
+    #[repr(C)]
+    struct StartupInfoEx {
+        startup: StartupInfo,
+        attribute_list: *mut core::ffi::c_void,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct ProcessInformation {
+        process: Handle,
+        thread: Handle,
+        process_id: u32,
+        thread_id: u32,
+    }
+
+    // JOBOBJECT_EXTENDED_LIMIT_INFORMATION layout is stable
+    // Win32 ABI. The size assert pins the 64-bit layout the
+    // Windows CI target uses; fields stay in ABI order on
+    // 32-bit too, where usize simply narrows.
+    #[repr(C)]
+    #[derive(Default)]
+    struct JobBasicLimits {
+        per_process_user_time_limit: i64,
+        per_job_user_time_limit: i64,
+        limit_flags: u32,
+        minimum_working_set_size: usize,
+        maximum_working_set_size: usize,
+        active_process_limit: u32,
+        affinity: usize,
+        priority_class: u32,
+        scheduling_class: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct JobIoCounters {
+        read_operation_count: u64,
+        write_operation_count: u64,
+        other_operation_count: u64,
+        read_transfer_count: u64,
+        write_transfer_count: u64,
+        other_transfer_count: u64,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct JobExtendedLimits {
+        basic: JobBasicLimits,
+        io: JobIoCounters,
+        process_memory_limit: usize,
+        job_memory_limit: usize,
+        peak_process_memory_used: usize,
+        peak_job_memory_used: usize,
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    const _: () = assert!(std::mem::size_of::<JobExtendedLimits>() == 144);
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateJobObjectW(attributes: *mut SecurityAttributes, name: *const u16) -> Handle;
+        fn SetInformationJobObject(job: Handle, class: u32, info: *const core::ffi::c_void, length: u32) -> i32;
+        fn QueryInformationJobObject(job: Handle, class: u32, info: *mut core::ffi::c_void, length: u32, returned: *mut u32) -> i32;
+        fn AssignProcessToJobObject(job: Handle, process: Handle) -> i32;
+        fn TerminateJobObject(job: Handle, exit_code: u32) -> i32;
+        fn IsProcessInJob(process: Handle, job: Handle, result: *mut i32) -> i32;
+        fn CreatePipe(read: *mut Handle, write: *mut Handle, attributes: *mut SecurityAttributes, size: u32) -> i32;
+        fn CreateFileW(name: *const u16, access: u32, share: u32, attributes: *mut SecurityAttributes, disposition: u32, flags: u32, template: Handle) -> Handle;
+        fn CreateDirectoryW(path: *const u16, attributes: *mut SecurityAttributes) -> i32;
+        fn SetHandleInformation(handle: Handle, mask: u32, flags: u32) -> i32;
+        fn GetHandleInformation(handle: Handle, flags: *mut u32) -> i32;
+        fn GetFileType(handle: Handle) -> u32;
+        fn CloseHandle(handle: Handle) -> i32;
+        fn LocalFree(memory: Handle) -> Handle;
+        fn InitializeProcThreadAttributeList(list: *mut core::ffi::c_void, count: u32, flags: u32, size: *mut usize) -> i32;
+        fn UpdateProcThreadAttribute(list: *mut core::ffi::c_void, flags: u32, attribute: usize, value: *mut core::ffi::c_void, size: usize, previous: *mut core::ffi::c_void, returned: *mut usize) -> i32;
+        fn DeleteProcThreadAttributeList(list: *mut core::ffi::c_void);
+        fn CreateProcessW(
+            application: *const u16,
+            command_line: *mut u16,
+            process_attributes: *mut SecurityAttributes,
+            thread_attributes: *mut SecurityAttributes,
+            inherit_handles: i32,
+            flags: u32,
+            environment: *mut core::ffi::c_void,
+            current_directory: *const u16,
+            startup: *mut StartupInfoEx,
+            process_information: *mut ProcessInformation,
+        ) -> i32;
+        fn ResumeThread(thread: Handle) -> u32;
+        fn TerminateProcess(process: Handle, exit_code: u32) -> i32;
+        fn WaitForSingleObject(handle: Handle, milliseconds: u32) -> u32;
+        fn GetExitCodeProcess(process: Handle, exit_code: *mut u32) -> i32;
+    }
+
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl: *const u16, revision: u32, descriptor: *mut *mut core::ffi::c_void, size: *mut u32) -> i32;
+    }
+
+    struct OwnedHandle(Handle);
+
+    impl OwnedHandle {
+        fn raw(&self) -> Handle {
+            self.0
+        }
+
+        fn into_file(self) -> std::fs::File {
+            let handle = self.0;
+            std::mem::forget(self);
+            // SAFETY: handle is a live pipe handle owned by this
+            // wrapper exactly once; ownership moves to the File.
+            unsafe { std::fs::File::from_raw_handle(handle) }
+        }
+    }
+
+    impl Drop for OwnedHandle {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: the wrapper owns this handle exactly
+                // once and it is closed nowhere else.
+                unsafe { CloseHandle(self.0) };
+            }
+        }
+    }
+
+    fn os_error(what: &str) -> String {
+        format!("{} failed: {}", what, std::io::Error::last_os_error())
+    }
+
+    fn wide(value: &std::ffi::OsStr) -> Vec<u16> {
+        value.encode_wide().collect()
+    }
+
+    fn wide_null(value: &std::ffi::OsStr) -> Vec<u16> {
+        let mut out = wide(value);
+        out.push(0);
+        out
+    }
+
+    // Empty worker cwd with an owner-only DACL, the Windows
+    // counterpart of the Unix 0700 work dir. The worker runs
+    // as the same user, so this bounds other users, not the
+    // guest; the in-process file policy bounds the guest.
+    pub(crate) fn create_work_dir(dir: &std::path::Path) -> std::io::Result<()> {
+        let sddl: Vec<u16> = "D:P(A;;FA;;;OW)".encode_utf16().chain([0]).collect();
+        let mut descriptor: *mut core::ffi::c_void = std::ptr::null_mut();
+        // SAFETY: sddl is NUL-terminated and descriptor is a
+        // live out slot; the returned descriptor is freed with
+        // LocalFree below on every path.
+        if unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(), 1, &mut descriptor, std::ptr::null_mut()) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let mut attributes = SecurityAttributes { length: std::mem::size_of::<SecurityAttributes>() as u32, security_descriptor: descriptor, inherit_handle: 0 };
+        let path = wide_null(dir.as_os_str());
+        // SAFETY: path is NUL-terminated and attributes points
+        // to a live descriptor for the call.
+        let created = unsafe { CreateDirectoryW(path.as_ptr(), &mut attributes) };
+        let error = std::io::Error::last_os_error();
+        // SAFETY: descriptor came from the conversion call
+        // above and is freed exactly once here.
+        unsafe { LocalFree(descriptor) };
+        if created == 0 {
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    fn create_job(limits: &SandboxLimits) -> Result<OwnedHandle, String> {
+        // SAFETY: null attributes and name create an anonymous
+        // job owned by the returned handle.
+        let job = unsafe { CreateJobObjectW(std::ptr::null_mut(), std::ptr::null()) };
+        if job.is_null() {
+            return Err(os_error("CreateJobObjectW"));
+        }
+        let job = OwnedHandle(job);
+        let cpu_100ns = limits
+            .cpu_seconds
+            .checked_mul(10_000_000)
+            .and_then(|value| i64::try_from(value).ok())
+            .ok_or_else(|| format!("sandbox CPU limit {}s is too large for a Windows job object", limits.cpu_seconds))?;
+        let memory = usize::try_from(limits.memory_bytes).map_err(|_| format!("sandbox memory limit {} bytes is too large for this Windows target", limits.memory_bytes))?;
+        let mut info = JobExtendedLimits::default();
+        info.basic.per_process_user_time_limit = cpu_100ns;
+        info.basic.per_job_user_time_limit = cpu_100ns;
+        info.basic.limit_flags = REQUIRED_JOB_FLAGS | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
+        info.basic.active_process_limit = 1;
+        info.process_memory_limit = memory;
+        info.job_memory_limit = memory;
+        // SAFETY: info is a live extended-limits struct of the
+        // exact ABI size for the class named.
+        if unsafe { SetInformationJobObject(job.raw(), JOB_OBJECT_EXTENDED_LIMIT_INFORMATION, (&info as *const JobExtendedLimits).cast(), std::mem::size_of::<JobExtendedLimits>() as u32) } == 0 {
+            return Err(os_error("SetInformationJobObject"));
+        }
+        Ok(job)
+    }
+
+    fn create_pipe() -> Result<(OwnedHandle, OwnedHandle), String> {
+        let mut attributes = SecurityAttributes { length: std::mem::size_of::<SecurityAttributes>() as u32, security_descriptor: std::ptr::null_mut(), inherit_handle: 1 };
+        let (mut read, mut write) = (std::ptr::null_mut(), std::ptr::null_mut());
+        // SAFETY: read and write are live out slots and
+        // attributes requests inheritable pipe ends; the broker
+        // clears inheritance on its own ends right after.
+        if unsafe { CreatePipe(&mut read, &mut write, &mut attributes, 0) } == 0 {
+            return Err(os_error("CreatePipe"));
+        }
+        Ok((OwnedHandle(read), OwnedHandle(write)))
+    }
+
+    fn clear_inherit(handle: &OwnedHandle) -> Result<(), String> {
+        // SAFETY: handle is a live broker-owned pipe end.
+        if unsafe { SetHandleInformation(handle.raw(), HANDLE_FLAG_INHERIT, 0) } == 0 {
+            return Err(os_error("SetHandleInformation"));
+        }
+        Ok(())
+    }
+
+    fn open_nul_stdin() -> Result<OwnedHandle, String> {
+        let mut attributes = SecurityAttributes { length: std::mem::size_of::<SecurityAttributes>() as u32, security_descriptor: std::ptr::null_mut(), inherit_handle: 1 };
+        let name: Vec<u16> = "NUL".encode_utf16().chain([0]).collect();
+        // SAFETY: name is NUL-terminated; the returned handle
+        // is the inheritable closed-stdin device for the worker.
+        let handle = unsafe { CreateFileW(name.as_ptr(), GENERIC_READ, FILE_SHARE_READ_WRITE, &mut attributes, OPEN_EXISTING, 0, std::ptr::null_mut()) };
+        if handle.is_null() || handle as isize == -1 {
+            return Err(os_error("CreateFileW(NUL)"));
+        }
+        Ok(OwnedHandle(handle))
+    }
+
+    pub fn run_broker(request: BrokerRequest) -> i32 {
+        match broker(request) {
+            Ok(code) => code,
+            Err(message) => {
+                eprintln!("dalvikvm: sandbox isolation failed: {}", message);
+                1
+            }
+        }
+    }
+
+    fn broker(request: BrokerRequest) -> Result<i32, String> {
+        let exe = std::env::current_exe().map_err(|e| format!("cannot find own executable for worker: {}", e))?;
+        let work_dir = temp_work_dir()?;
+        let result = broker_in(request, &exe, &work_dir);
+        let _ = std::fs::remove_dir_all(&work_dir);
+        result
+    }
+
+    fn broker_in(request: BrokerRequest, exe: &std::path::Path, work_dir: &std::path::Path) -> Result<i32, String> {
+        let job = create_job(&request.limits)?;
+        let stdin = open_nul_stdin()?;
+        let (stdout_read, stdout_write) = create_pipe()?;
+        let (stderr_read, stderr_write) = create_pipe()?;
+        let (ipc_in_read, ipc_in_write) = create_pipe()?;
+        let (ipc_out_read, ipc_out_write) = create_pipe()?;
+        for broker_end in [&stdout_read, &stderr_read, &ipc_in_write, &ipc_out_read] {
+            clear_inherit(broker_end)?;
+        }
+
+        let mut args: Vec<Vec<u16>> = vec![
+            wide(exe.as_os_str()),
+            wide(OsString::from("--sandbox-worker").as_os_str()),
+            wide(OsString::from(format!("--sandbox-ipc-read={}", ipc_in_read.raw() as usize)).as_os_str()),
+            wide(OsString::from(format!("--sandbox-ipc-write={}", ipc_out_write.raw() as usize)).as_os_str()),
+        ];
+        args.extend(request.worker_args.iter().map(|arg| wide(arg.as_os_str())));
+        let mut command_line = windows_command_line(&args);
+
+        // Scrubbed environment: only allow-env names pass, plus
+        // the parse-thread setting the Unix broker also passes
+        // and SystemRoot, which Windows system DLLs and Winsock
+        // need to locate themselves. The guest env policy still
+        // gates System.getenv by allow-env name inside.
+        let mut env_pairs: Vec<(Vec<u16>, Vec<u16>)> = Vec::new();
+        let mut env_seen: Vec<String> = Vec::new();
+        let mut push_env = |name: &str| {
+            if env_seen.iter().any(|existing| existing.eq_ignore_ascii_case(name)) {
+                return;
+            }
+            env_seen.push(name.to_string());
+            if let Some(value) = std::env::var_os(name) {
+                env_pairs.push((wide(OsString::from(name).as_os_str()), wide(value.as_os_str())));
+            }
+        };
+        for name in &request.allow_env {
+            push_env(name);
+        }
+        push_env("DALVIKVM_THREADS");
+        push_env("SystemRoot");
+        let mut env_block = windows_env_block(env_pairs);
+
+        // Inherit exactly the worker handles, nothing else the
+        // broker happens to hold.
+        let mut child_handles: Vec<Handle> = vec![stdin.raw(), stdout_write.raw(), stderr_write.raw(), ipc_in_read.raw(), ipc_out_write.raw()];
+        let mut attribute_size = 0usize;
+        // SAFETY: the first call sizes the attribute list; a
+        // null list with a live size slot is the documented
+        // sizing form and fails with the required size set.
+        unsafe { InitializeProcThreadAttributeList(std::ptr::null_mut(), 1, 0, &mut attribute_size) };
+        if attribute_size == 0 {
+            return Err(os_error("InitializeProcThreadAttributeList sizing"));
+        }
+        let mut attribute_buffer: Vec<*mut core::ffi::c_void> = vec![std::ptr::null_mut(); attribute_size.div_ceil(std::mem::size_of::<*mut core::ffi::c_void>())];
+        // SAFETY: attribute_buffer is sized from the sizing
+        // call above and stays live until after CreateProcessW.
+        if unsafe { InitializeProcThreadAttributeList(attribute_buffer.as_mut_ptr().cast(), 1, 0, &mut attribute_size) } == 0 {
+            return Err(os_error("InitializeProcThreadAttributeList"));
+        }
+        // SAFETY: child_handles is a live handle array of the
+        // exact byte size passed, copied into the list here.
+        let updated = unsafe {
+            UpdateProcThreadAttribute(
+                attribute_buffer.as_mut_ptr().cast(),
+                0,
+                PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                child_handles.as_mut_ptr().cast(),
+                child_handles.len() * std::mem::size_of::<Handle>(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        if updated == 0 {
+            let message = os_error("UpdateProcThreadAttribute");
+            // SAFETY: the list was initialized above and is
+            // deleted exactly once on this path.
+            unsafe { DeleteProcThreadAttributeList(attribute_buffer.as_mut_ptr().cast()) };
+            return Err(message);
+        }
+
+        let mut startup = StartupInfoEx { startup: StartupInfo::default(), attribute_list: attribute_buffer.as_mut_ptr().cast() };
+        startup.startup.cb = std::mem::size_of::<StartupInfoEx>() as u32;
+        startup.startup.flags = STARTF_USESTDHANDLES;
+        startup.startup.std_input = stdin.raw();
+        startup.startup.std_output = stdout_write.raw();
+        startup.startup.std_error = stderr_write.raw();
+        let exe_wide = wide_null(exe.as_os_str());
+        let cwd_wide = wide_null(work_dir.as_os_str());
+        let mut process_info = ProcessInformation::default();
+        // SAFETY: every pointer is live for the call: exe and
+        // cwd are NUL-terminated, command_line and env_block
+        // are writable buffers in the forms CreateProcessW
+        // requires, startup carries the initialized attribute
+        // list and std handles, and process_info is a live out
+        // struct. The worker starts suspended so the job
+        // assignment below happens before any guest code runs.
+        let created = unsafe {
+            CreateProcessW(
+                exe_wide.as_ptr(),
+                command_line.as_mut_ptr(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                1,
+                CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT,
+                env_block.as_mut_ptr().cast(),
+                cwd_wide.as_ptr(),
+                &mut startup,
+                &mut process_info,
+            )
+        };
+        let create_error = std::io::Error::last_os_error();
+        // SAFETY: the attribute list was initialized above and
+        // CreateProcessW has copied what it needs; deleted once.
+        unsafe { DeleteProcThreadAttributeList(attribute_buffer.as_mut_ptr().cast()) };
+        if created == 0 {
+            return Err(format!("worker spawn failed: {}", create_error));
+        }
+        let process = OwnedHandle(process_info.process);
+        let thread = OwnedHandle(process_info.thread);
+        // Broker copies of the child ends close now so pipe EOF
+        // follows the worker, not the broker.
+        drop(stdin);
+        drop(stdout_write);
+        drop(stderr_write);
+        drop(ipc_in_read);
+        drop(ipc_out_write);
+
+        // SAFETY: job and process are live handles; the worker
+        // is still suspended, so assignment precedes execution.
+        if unsafe { AssignProcessToJobObject(job.raw(), process.raw()) } == 0 {
+            let message = os_error("AssignProcessToJobObject");
+            // SAFETY: process is the suspended worker; terminate
+            // and reap it so a failed assignment leaves nothing.
+            unsafe {
+                TerminateProcess(process.raw(), 1);
+                WaitForSingleObject(process.raw(), INFINITE);
+            }
+            return Err(message);
+        }
+        // SAFETY: thread is the suspended worker main thread.
+        if unsafe { ResumeThread(thread.raw()) } == u32::MAX {
+            let message = os_error("ResumeThread");
+            // SAFETY: job and process are live; terminating the
+            // job kills the worker, then the wait reaps it.
+            unsafe {
+                TerminateJobObject(job.raw(), 1);
+                WaitForSingleObject(process.raw(), INFINITE);
+            }
+            return Err(message);
+        }
+        drop(thread);
+
+        let suffix = "file=unavailable-windows network=unavailable-windows file-size=unavailable-windows open-files=unavailable-windows";
+        broker_loop(
+            &request,
+            stdout_read.into_file(),
+            stderr_read.into_file(),
+            ipc_out_read.into_file(),
+            ipc_in_write.into_file(),
+            move || {
+                // SAFETY: process is the live worker handle
+                // owned by this closure for the broker loop.
+                match unsafe { WaitForSingleObject(process.raw(), 0) } {
+                    WAIT_OBJECT_0 => {
+                        let mut code = 0u32;
+                        // SAFETY: the worker has exited and code
+                        // is a live out slot.
+                        if unsafe { GetExitCodeProcess(process.raw(), &mut code) } == 0 {
+                            return Err(os_error("GetExitCodeProcess"));
+                        }
+                        Ok(Some(BrokerStatus::Exited(code as i32)))
+                    }
+                    WAIT_TIMEOUT => Ok(None),
+                    _ => Err(os_error("WaitForSingleObject")),
+                }
+            },
+            move || {
+                // SAFETY: job is the live job handle owned by
+                // this closure; terminating it kills the worker
+                // and any process it somehow started.
+                unsafe { TerminateJobObject(job.raw(), 1) };
+            },
+            suffix,
+        )
+    }
+
+    /// Worker IPC channel: two inherited anonymous pipes, one
+    /// each way. The broker passes their handle values on the
+    /// reserved worker command line; inheritance preserves the
+    /// values in the child.
+    pub struct WorkerIpc {
+        writer: std::fs::File,
+    }
+
+    impl Write for WorkerIpc {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.writer.write(buf)
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.writer.flush()
+        }
+    }
+
+    /// Worker side of the handshake. Fails by name when the
+    /// named handles are not pipes or the broker never speaks,
+    /// so the reserved flag alone never runs guest code.
+    pub fn worker_handshake(read_handle: usize, write_handle: usize) -> Result<WorkerIpc, String> {
+        if read_handle == 0 || write_handle == 0 || read_handle == write_handle {
+            return Err("worker IPC closed before START: --sandbox-worker needs the isolation broker".to_string());
+        }
+        for handle in [read_handle, write_handle] {
+            let mut flags = 0u32;
+            // SAFETY: handle values come from the reserved
+            // worker flags; both calls only query the handle,
+            // and a bogus value fails by name below instead of
+            // being owned.
+            let queried = unsafe { GetHandleInformation(handle as Handle, &mut flags) };
+            // SAFETY: as above, query only.
+            let kind = unsafe { GetFileType(handle as Handle) };
+            if queried == 0 || kind != FILE_TYPE_PIPE {
+                return Err("worker IPC closed before START: --sandbox-worker needs the isolation broker".to_string());
+            }
+        }
+        // SAFETY: both handles validated as pipes above and
+        // ownership moves to the Files exactly once.
+        let reader = unsafe { std::fs::File::from_raw_handle(read_handle as Handle) };
+        // SAFETY: as above for the write end.
+        let mut writer = unsafe { std::fs::File::from_raw_handle(write_handle as Handle) };
+        let mut buffered = std::io::BufReader::new(reader);
+        match read_frame(&mut buffered)? {
+            Some(line) if line == "START\n" => {}
+            Some(line) => return Err(format!("worker handshake frame '{}' is not START", line.trim())),
+            None => return Err("worker IPC closed before START: --sandbox-worker needs the isolation broker".to_string()),
+        }
+        writer.write_all(b"READY\n").map_err(|e| format!("worker IPC write failed: {}", e))?;
+        Ok(WorkerIpc { writer })
+    }
+
+    /// Verify the broker's job actually holds this worker
+    /// before guest code runs. File and network restriction
+    /// stay in-process on Windows and are named unavailable in
+    /// the report; a worker outside a job, or in a job without
+    /// the required limits, fails by name and no guest runs.
+    pub fn harden_worker(_request: &HardenRequest) -> Result<WorkerHardening, String> {
+        let mut in_job = 0i32;
+        // SAFETY: null process means the current process and
+        // null job means any job; in_job is a live out slot.
+        if unsafe { IsProcessInJob(std::ptr::null_mut(), std::ptr::null_mut(), &mut in_job) } == 0 {
+            return Err(os_error("IsProcessInJob"));
+        }
+        if in_job == 0 {
+            return Err("worker is not in a Windows job object; refusing to run guest code".to_string());
+        }
+        let mut info = JobExtendedLimits::default();
+        // SAFETY: null job queries the job this process belongs
+        // to; info is a live struct of the exact ABI size.
+        if unsafe {
+            QueryInformationJobObject(
+                std::ptr::null_mut(),
+                JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+                (&mut info as *mut JobExtendedLimits).cast(),
+                std::mem::size_of::<JobExtendedLimits>() as u32,
+                std::ptr::null_mut(),
+            )
+        } == 0
+        {
+            return Err(os_error("QueryInformationJobObject"));
+        }
+        if info.basic.limit_flags & REQUIRED_JOB_FLAGS != REQUIRED_JOB_FLAGS || info.basic.active_process_limit != 1 {
+            return Err(format!(
+                "Windows job object limits are incomplete (flags={:#x} active_process_limit={}); refusing to run guest code",
+                info.basic.limit_flags, info.basic.active_process_limit
+            ));
+        }
+        Ok(WorkerHardening {
+            landlock: "unavailable-windows".to_string(),
+            seccomp: "unavailable-windows".to_string(),
+            uid: "host".to_string(),
+            job: "applied-active-process-1".to_string(),
+        })
+    }
+}
+
+#[cfg(windows)]
+pub use windows::{harden_worker, run_broker, worker_handshake, WorkerIpc};
+
+#[cfg(not(any(unix, windows)))]
 pub fn harden_worker(_request: &HardenRequest) -> Result<WorkerHardening, String> {
     Err("worker hardening is not supported on this platform".to_string())
 }
@@ -1381,7 +2141,7 @@ pub fn harden_worker(_request: &HardenRequest) -> Result<WorkerHardening, String
 // The named failure carries the limits and policy quotas that
 // cannot be applied, so a non-Unix run never silently drops
 // them and never runs the guest in-process instead.
-#[cfg(any(not(unix), test))]
+#[cfg(any(not(any(unix, windows)), test))]
 fn broker_unavailable_message(limits: &SandboxLimits, policy: &SandboxPolicy) -> String {
     format!(
         "dalvikvm: sandbox isolation failed: process isolation is not supported on this platform; \
@@ -1391,7 +2151,7 @@ fn broker_unavailable_message(limits: &SandboxLimits, policy: &SandboxPolicy) ->
     )
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub fn run_broker_unavailable(limits: &SandboxLimits, policy: &SandboxPolicy) -> i32 {
     eprintln!("{}", broker_unavailable_message(limits, policy));
     1
@@ -1513,6 +2273,24 @@ mod tests {
             // tgkill is pinned to the worker pid.
             assert!(program.iter().any(|insn| insn.code == 0x15 && insn.k == 4242));
         }
+    }
+
+    #[test]
+    fn windows_command_line_quoting() {
+        let wide = |text: &str| text.encode_utf16().collect::<Vec<u16>>();
+        let line = |args: &[&str]| String::from_utf16(&windows_command_line(&args.iter().map(|arg| wide(arg)).collect::<Vec<_>>())).unwrap();
+        assert_eq!(line(&["plain", "two words", ""]), "plain \"two words\" \"\"\0");
+        assert_eq!(line(&[r#"a"b"#]), "\"a\\\"b\"\0");
+        assert_eq!(line(&[r"C:\dir with space\"]), "\"C:\\dir with space\\\\\"\0");
+        assert_eq!(line(&[r"C:\plain\path"]), "C:\\plain\\path\0");
+    }
+
+    #[test]
+    fn windows_env_block_sorted_and_terminated() {
+        let wide = |text: &str| text.encode_utf16().collect::<Vec<u16>>();
+        let block = windows_env_block(vec![(wide("zeta"), wide("1")), (wide("Alpha"), wide("2"))]);
+        assert_eq!(String::from_utf16(&block).unwrap(), "Alpha=2\0zeta=1\0\0");
+        assert_eq!(windows_env_block(Vec::new()), vec![0]);
     }
 
 }

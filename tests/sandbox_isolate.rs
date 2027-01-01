@@ -1,7 +1,7 @@
 // Process sandbox proof: disposable worker, broker IPC, OS
-// limits, in-process contract inside the worker. CLI-level, Unix
-// only; isolation fails by name elsewhere.
-#![cfg(unix)]
+// limits, in-process contract inside the worker. CLI-level on
+// Unix and Windows; isolation fails by name elsewhere.
+#![cfg(any(unix, windows))]
 
 use std::io::Read;
 use std::path::PathBuf;
@@ -291,7 +291,18 @@ fn isolation_report_names_mechanisms_and_unrestricted_is_clean() {
     assert_eq!(isolated.code, Some(0), "{}", isolated.stderr);
     assert!(isolated.stderr.contains("sandbox isolation landlock="), "{}", isolated.stderr);
     assert!(isolated.stderr.contains("seccomp="), "{}", isolated.stderr);
+    #[cfg(unix)]
     assert!(isolated.stderr.contains("namespaces="), "{}", isolated.stderr);
+    #[cfg(windows)]
+    {
+        assert!(isolated.stderr.contains("landlock=unavailable-windows"), "{}", isolated.stderr);
+        assert!(isolated.stderr.contains("seccomp=unavailable-windows"), "{}", isolated.stderr);
+        assert!(isolated.stderr.contains("job=applied-active-process-1"), "{}", isolated.stderr);
+        assert!(isolated.stderr.contains("file=unavailable-windows"), "{}", isolated.stderr);
+        assert!(isolated.stderr.contains("network=unavailable-windows"), "{}", isolated.stderr);
+        assert!(isolated.stderr.contains("file-size=unavailable-windows"), "{}", isolated.stderr);
+        assert!(isolated.stderr.contains("open-files=unavailable-windows"), "{}", isolated.stderr);
+    }
     #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
     assert!(isolated.stderr.contains("seccomp=allowlist-net-off"), "{}", isolated.stderr);
     #[cfg(target_os = "macos")]
@@ -418,7 +429,30 @@ fn isolated_symlink_escape_and_stdin_closed() {
     std::fs::create_dir_all(&root).unwrap();
     let secret = dir.join("secret.txt");
     std::fs::write(&secret, b"S").unwrap();
+    #[cfg(unix)]
     std::os::unix::fs::symlink(&secret, root.join("link.txt")).unwrap();
+    #[cfg(windows)]
+    if let Err(error) = std::os::windows::fs::symlink_file(&secret, root.join("link.txt")) {
+        eprintln!("symlink escape unproven here: creating a symlink needs privilege on this Windows host: {}", error);
+        // The stdin half below still proves the closed handle;
+        // only the symlink-escape half is privilege-gated.
+        let stdin = r#"
+    sget-object v0, Ljava/lang/System;->in:Ljava/io/InputStream;
+    invoke-virtual {v0}, Ljava/io/InputStream;->read()I
+    move-result v2
+    sget-object v0, Ljava/lang/System;->out:Ljava/io/PrintStream;
+    invoke-virtual {v0, v2}, Ljava/io/PrintStream;->println(I)V
+"#;
+        std::fs::write(
+            dir.join("Stdin.smali"),
+            format!(".class public LStdin;\n.super Ljava/lang/Object;\n.method public static main([Ljava/lang/String;)V\n    .registers 8\n{stdin}\n    return-void\n.end method\n"),
+        )
+        .unwrap();
+        let eof = run(&["--sandbox-isolate", "--sandbox-allow-native=java/io/InputStream.*", "-cp", &cp(&dir, "Stdin"), "Stdin"], &[], None);
+        assert_eq!(eof.code, Some(0), "{}", eof.stderr);
+        assert_eq!(eof.stdout, "-1\n");
+        return;
+    }
     let read = format!(
         r#"
     new-instance v0, Ljava/io/FileInputStream;
@@ -612,6 +646,90 @@ fn isolated_exec_blocked_despite_allow_native() {
     assert_eq!(out.code, Some(0), "{}", out.stderr);
     assert_eq!(out.stdout, "exec-blocked\n", "{}", out.stderr);
     assert!(!target.exists(), "isolated guest executed touch");
+}
+
+
+// Windows network restriction is the in-process policy only,
+// named unavailable-windows in the isolation line: denied
+// traps, the exact allow-host connects. No OS port scope is
+// claimed or asserted here.
+#[cfg(windows)]
+#[test]
+fn isolated_socket_policy_and_allow_host_windows() {
+    let dir = smali_dir("socket-win", &[("Hello", HELLO)]);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let body = format!(
+        r#"
+    new-instance v0, Ljava/net/Socket;
+    const-string v1, "127.0.0.1"
+    const v2, {port}
+    invoke-direct {{v0, v1, v2}}, Ljava/net/Socket;-><init>(Ljava/lang/String;I)V
+    invoke-virtual {{v0}}, Ljava/net/Socket;->close()V
+    sget-object v3, Ljava/lang/System;->out:Ljava/io/PrintStream;
+    const-string v1, "connected"
+    invoke-virtual {{v3, v1}}, Ljava/io/PrintStream;->println(Ljava/lang/String;)V
+"#
+    );
+    std::fs::write(
+        dir.join("Connect.smali"),
+        format!(".class public LConnect;\\n.super Ljava/lang/Object;\\n.method public static main([Ljava/lang/String;)V\\n    .registers 8\\n{body}\\n    return-void\\n.end method\\n"),
+    )
+    .unwrap();
+    let path = cp(&dir, "Connect");
+
+    let denied = run(&["--sandbox-isolate", "-cp", &path, "Connect"], &[], None);
+    assert_eq!(denied.code, Some(1));
+    assert!(denied.stderr.contains("sandbox trap (net)"), "{}", denied.stderr);
+
+    let allowed = run(&["--sandbox-isolate", &format!("--sandbox-allow-host=127.0.0.1:{port}"), "-cp", &path, "Connect"], &[], None);
+    assert_eq!(allowed.code, Some(0), "{}", allowed.stderr);
+    assert_eq!(allowed.stdout, "connected\n", "{}", allowed.stderr);
+    assert!(allowed.stderr.contains("network=unavailable-windows"), "{}", allowed.stderr);
+    drop(listener);
+}
+
+// The job object holds exactly one active process, verified
+// by the worker before guest code runs and named in the
+// isolation line; a guest exec attempt creates nothing.
+#[cfg(windows)]
+#[test]
+fn isolated_child_process_blocked_windows() {
+    let dir = smali_dir("exec-win", &[("Hello", HELLO)]);
+    let target = std::env::temp_dir().join(format!("dalvikvm-sandbox2-exec-{}.txt", std::process::id()));
+    let _ = std::fs::remove_file(&target);
+    let body = format!(
+        r#"
+    .try_start :try_exec
+    invoke-static {{}}, Ljava/lang/Runtime;->getRuntime()Ljava/lang/Runtime;
+    move-result-object v0
+    const-string v1, {}
+    invoke-virtual {{v0, v1}}, Ljava/lang/Runtime;->exec(Ljava/lang/String;)Ljava/lang/Process;
+    sget-object v3, Ljava/lang/System;->out:Ljava/io/PrintStream;
+    const-string v1, "exec-open"
+    invoke-virtual {{v3, v1}}, Ljava/io/PrintStream;->println(Ljava/lang/String;)V
+    .try_end :end_exec
+    goto :done_exec
+    :catch_exec
+    move-exception v2
+    sget-object v3, Ljava/lang/System;->out:Ljava/io/PrintStream;
+    const-string v1, "exec-blocked"
+    invoke-virtual {{v3, v1}}, Ljava/io/PrintStream;->println(Ljava/lang/String;)V
+    :done_exec
+    .catch Ljava/lang/Throwable; {{:try_exec .. :end_exec}} :catch_exec
+"#,
+        smali_string(&format!("cmd /c echo escaped > {}", target.display()))
+    );
+    std::fs::write(
+        dir.join("Exec.smali"),
+        format!(".class public LExec;\\n.super Ljava/lang/Object;\\n.method public static main([Ljava/lang/String;)V\\n    .registers 8\\n{body}\\n    return-void\\n.end method\\n"),
+    )
+    .unwrap();
+    let out = run(&["--sandbox-isolate", "--sandbox-allow-native=java/lang/Runtime.*", "-cp", &cp(&dir, "Exec"), "Exec"], &[], None);
+    assert_eq!(out.code, Some(0), "{}", out.stderr);
+    assert_eq!(out.stdout, "exec-blocked\n", "{}", out.stderr);
+    assert!(out.stderr.contains("job=applied-active-process-1"), "{}", out.stderr);
+    assert!(!target.exists(), "isolated guest executed cmd");
 }
 
 // Guest threads run under the allowlist: clone is threads-only
