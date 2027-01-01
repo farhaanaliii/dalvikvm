@@ -8,6 +8,10 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+mod common;
+
+use common::smali_string;
+
 struct Run {
     code: Option<i32>,
     stdout: String,
@@ -95,12 +99,12 @@ fn isolated_file_escape_traps_and_creates_nothing() {
     let body = format!(
         r#"
     new-instance v0, Ljava/io/PrintStream;
-    const-string v1, "{}"
+    const-string v1, {}
     invoke-direct {{v0, v1}}, Ljava/io/PrintStream;-><init>(Ljava/lang/String;)V
     const-string v1, "escaped"
     invoke-virtual {{v0, v1}}, Ljava/io/PrintStream;->println(Ljava/lang/String;)V
 "#,
-        target.display()
+        smali_string(&target.display().to_string())
     );
     let dir = smali_dir("escape", &[("Escape", &body)]);
     let out = run(&["--sandbox-isolate", "-cp", &cp(&dir, "Escape"), "Escape"], &[], None);
@@ -201,7 +205,7 @@ fn isolated_memory_bomb_dies_named_broker_alive() {
 fn isolated_allow_root_and_relative_classpath() {
     let read = r#"
     new-instance v0, Ljava/io/FileInputStream;
-    const-string v1, "ROOT/data.txt"
+    const-string v1, ROOTPATH
     invoke-direct {v0, v1}, Ljava/io/FileInputStream;-><init>(Ljava/lang/String;)V
     invoke-virtual {v0}, Ljava/io/FileInputStream;->read()I
     move-result v2
@@ -214,7 +218,7 @@ fn isolated_allow_root_and_relative_classpath() {
     std::fs::write(root.join("data.txt"), b"A").unwrap();
     std::fs::write(dir.join("Read.smali"), format!(
         ".class public LRead;\n.super Ljava/lang/Object;\n.method public static main([Ljava/lang/String;)V\n    .registers 8\n{}\n    return-void\n.end method\n",
-        read.replace("ROOT", &root.display().to_string())
+        read.replace("ROOTPATH", &smali_string(&root.join("data.txt").display().to_string()))
     )).unwrap();
 
     let allowed = run(
@@ -328,11 +332,12 @@ fn os_layer_blocks_allow_native_bypass() {
     let _ = std::fs::remove_file(&outside_write);
 
     let read_block = |label: &str, path: &str| {
+        let path = smali_string(path);
         format!(
             r#"
     .try_start :try_{label}
     new-instance v0, Ljava/io/FileInputStream;
-    const-string v1, "{path}"
+    const-string v1, {path}
     invoke-direct {{v0, v1}}, Ljava/io/FileInputStream;-><init>(Ljava/lang/String;)V
     invoke-virtual {{v0}}, Ljava/io/FileInputStream;->read()I
     move-result v2
@@ -352,11 +357,12 @@ fn os_layer_blocks_allow_native_bypass() {
         )
     };
     let write_block = |label: &str, path: &str| {
+        let path = smali_string(path);
         format!(
             r#"
     .try_start :try_{label}
     new-instance v0, Ljava/io/PrintStream;
-    const-string v1, "{path}"
+    const-string v1, {path}
     invoke-direct {{v0, v1}}, Ljava/io/PrintStream;-><init>(Ljava/lang/String;)V
     sget-object v3, Ljava/lang/System;->out:Ljava/io/PrintStream;
     const-string v1, "{label}-open"
@@ -416,14 +422,14 @@ fn isolated_symlink_escape_and_stdin_closed() {
     let read = format!(
         r#"
     new-instance v0, Ljava/io/FileInputStream;
-    const-string v1, "{}"
+    const-string v1, {}
     invoke-direct {{v0, v1}}, Ljava/io/FileInputStream;-><init>(Ljava/lang/String;)V
     invoke-virtual {{v0}}, Ljava/io/FileInputStream;->read()I
     move-result v2
     sget-object v0, Ljava/lang/System;->out:Ljava/io/PrintStream;
     invoke-virtual {{v0, v2}}, Ljava/io/PrintStream;->println(I)V
 "#,
-        root.join("link.txt").display()
+        smali_string(&root.join("link.txt").display().to_string())
     );
     std::fs::write(
         dir.join("Read.smali"),
@@ -576,7 +582,7 @@ fn isolated_exec_blocked_despite_allow_native() {
     .try_start :try_exec
     invoke-static {{}}, Ljava/lang/Runtime;->getRuntime()Ljava/lang/Runtime;
     move-result-object v0
-    const-string v1, "/bin/touch {}"
+    const-string v1, {}
     invoke-virtual {{v0, v1}}, Ljava/lang/Runtime;->exec(Ljava/lang/String;)Ljava/lang/Process;
     sget-object v3, Ljava/lang/System;->out:Ljava/io/PrintStream;
     const-string v1, "exec-open"
@@ -591,7 +597,7 @@ fn isolated_exec_blocked_despite_allow_native() {
     :done_exec
     .catch Ljava/lang/Throwable; {{:try_exec .. :end_exec}} :catch_exec
 "#,
-        target.display()
+        smali_string(&format!("/bin/touch {}", target.display()))
     );
     std::fs::write(
         dir.join("Exec.smali"),

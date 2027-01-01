@@ -3,6 +3,10 @@ use std::time::Duration;
 
 use dalvikvm::vm::{SandboxPolicy, SandboxStats, SandboxTrap, SandboxTrapKind, Vm};
 
+mod common;
+
+use common::smali_string;
+
 enum Outcome {
     Done(String),
     GuestError(String),
@@ -111,30 +115,87 @@ fn file_deny_is_noncatchable() {
 #[test]
 fn file_allowed_root_and_symlink_escape() {
     let root = std::env::temp_dir().join(format!("dalvikvm-sandbox-test-{}", std::process::id()));
+    let secret = std::env::temp_dir().join(format!("dalvikvm-sandbox-secret-{}.txt", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(root.join("data.txt"), b"A").unwrap();
+    std::fs::write(&secret, b"S").unwrap();
+    // Symlink escape is proven where the host lets the test create
+    // the link; Windows without the privilege names the gap
+    // instead of silently passing. Unix creation stays unwrap:
+    // there it must prove.
     #[cfg(unix)]
-    std::os::unix::fs::symlink("/etc/passwd", root.join("escape")).unwrap();
+    let linked = {
+        std::os::unix::fs::symlink(&secret, root.join("escape")).unwrap();
+        true
+    };
+    #[cfg(windows)]
+    let linked = match std::os::windows::fs::symlink_file(&secret, root.join("escape")) {
+        Ok(()) => true,
+        Err(err) => {
+            eprintln!("symlink escape proof unavailable on this Windows host: {err}");
+            false
+        }
+    };
+    #[cfg(not(any(unix, windows)))]
+    let linked = {
+        eprintln!("symlink escape proof unavailable on this platform");
+        false
+    };
 
     let read = |path: &std::path::Path| {
         program(&format!(r#"
     new-instance v0, Ljava/io/FileInputStream;
-    const-string v1, "{}"
+    const-string v1, {}
     invoke-direct {{v0, v1}}, Ljava/io/FileInputStream;-><init>(Ljava/lang/String;)V
     invoke-virtual {{v0}}, Ljava/io/FileInputStream;->read()I
     move-result v2
     sget-object v0, Ljava/lang/System;->out:Ljava/io/PrintStream;
     invoke-virtual {{v0, v2}}, Ljava/io/PrintStream;->println(I)V
-"#, path.display()))
+"#, smali_string(&path.display().to_string())))
     };
 
     let mut policy = SandboxPolicy::deny_host();
     policy.allow_roots.push(root.clone());
     assert_eq!(expect_done(&read(&root.join("data.txt")), Some(policy.clone())), "65\n");
 
-    #[cfg(unix)]
-    expect_trap(&read(&root.join("escape")), policy, SandboxTrapKind::File);
+    if linked {
+        expect_trap(&read(&root.join("escape")), policy, SandboxTrapKind::File);
+    }
+
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_file(&secret);
+}
+
+// A host path is data, not smali source: backslash, quote, and
+// control characters in it (every Windows temp path carries
+// backslashes) must reach the guest byte-exact through the
+// escaped literal, inside an allowed root and denied outside it.
+#[test]
+fn host_path_escapes_into_smali_exactly() {
+    #[cfg(windows)]
+    let weird = format!("dalvikvm-sandbox-weird-{}-a b", std::process::id());
+    #[cfg(not(windows))]
+    let weird = format!("dalvikvm-sandbox-weird-{}-a\\b\"c\td", std::process::id());
+    let root = std::env::temp_dir().join(weird);
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("data.txt"), b"A").unwrap();
+
+    let read = program(&format!(r#"
+    new-instance v0, Ljava/io/FileInputStream;
+    const-string v1, {}
+    invoke-direct {{v0, v1}}, Ljava/io/FileInputStream;-><init>(Ljava/lang/String;)V
+    invoke-virtual {{v0}}, Ljava/io/FileInputStream;->read()I
+    move-result v2
+    sget-object v0, Ljava/lang/System;->out:Ljava/io/PrintStream;
+    invoke-virtual {{v0, v2}}, Ljava/io/PrintStream;->println(I)V
+"#, smali_string(&root.join("data.txt").display().to_string())));
+
+    expect_trap(&read, SandboxPolicy::deny_host(), SandboxTrapKind::File);
+    let mut policy = SandboxPolicy::deny_host();
+    policy.allow_roots.push(root.clone());
+    assert_eq!(expect_done(&read, Some(policy)), "65\n");
 
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -259,14 +320,14 @@ fn print_stream_and_writer_path_forms_are_file_gated() {
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     let target = root.join("escape.txt");
-    let path = target.display().to_string();
+    let path = smali_string(&target.display().to_string());
 
     // Both classes, both path forms: the gate FAIL shape.
     for (class, arg) in [
-        ("Ljava/io/PrintStream;", format!("const-string v1, \"{path}\"")),
-        ("Ljava/io/PrintWriter;", format!("const-string v1, \"{path}\"")),
-        ("Ljava/io/PrintStream;", format!("new-instance v1, Ljava/io/File;\n    const-string v2, \"{path}\"\n    invoke-direct {{v1, v2}}, Ljava/io/File;-><init>(Ljava/lang/String;)V")),
-        ("Ljava/io/PrintWriter;", format!("new-instance v1, Ljava/io/File;\n    const-string v2, \"{path}\"\n    invoke-direct {{v1, v2}}, Ljava/io/File;-><init>(Ljava/lang/String;)V")),
+        ("Ljava/io/PrintStream;", format!("const-string v1, {path}")),
+        ("Ljava/io/PrintWriter;", format!("const-string v1, {path}")),
+        ("Ljava/io/PrintStream;", format!("new-instance v1, Ljava/io/File;\n    const-string v2, {path}\n    invoke-direct {{v1, v2}}, Ljava/io/File;-><init>(Ljava/lang/String;)V")),
+        ("Ljava/io/PrintWriter;", format!("new-instance v1, Ljava/io/File;\n    const-string v2, {path}\n    invoke-direct {{v1, v2}}, Ljava/io/File;-><init>(Ljava/lang/String;)V")),
     ] {
         let source = program(&format!("    new-instance v0, {class}\n    {arg}\n    invoke-direct {{v0, v1}}, {class}-><init>(Ljava/lang/String;)V\n"));
         // File form has a File signature; rebuild that shape exactly.
@@ -276,13 +337,13 @@ fn print_stream_and_writer_path_forms_are_file_gated() {
             source
         };
         expect_trap(&source, SandboxPolicy::deny_host(), SandboxTrapKind::File);
-        assert!(!target.exists(), "sandbox escape created {path}");
+        assert!(!target.exists(), "sandbox escape created {}", target.display());
     }
 
     // Allowed root: writes, and counts as a file open.
     let write = program(&format!(r#"
     new-instance v0, Ljava/io/PrintStream;
-    const-string v1, "{path}"
+    const-string v1, {path}
     invoke-direct {{v0, v1}}, Ljava/io/PrintStream;-><init>(Ljava/lang/String;)V
     const-string v1, "inside"
     invoke-virtual {{v0, v1}}, Ljava/io/PrintStream;->println(Ljava/lang/String;)V

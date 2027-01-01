@@ -11,6 +11,29 @@ use std::sync::Arc;
 use dalvikvm::dex::DexFile;
 use dalvikvm::vm::Vm;
 
+// One smali string literal for a host value (a Windows temp path
+// carries backslashes, and a path may carry quotes or control
+// characters): escape backslash, quote, and controls so the
+// literal the guest receives is the exact host string, never a
+// smali escape sequence read out of the path itself.
+pub fn smali_string(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    for ch in value.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            ch if (ch as u32) < 0x20 || ch as u32 == 0x7f => out.push_str(&format!("\\u{:04x}", ch as u32)),
+            ch => out.push(ch),
+        }
+    }
+    out.push('"');
+    out
+}
+
 #[derive(Clone)]
 pub struct TrySpec {
     pub start: u32,
