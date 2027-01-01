@@ -50,8 +50,7 @@
 //! CLI's reserved `--sandbox-worker` flag; embedders get the
 //! limits type and the frame codec, not a second VM entry point.
 
-use std::io::{BufRead, BufReader, Read, Write};
-use std::time::Duration;
+use std::io::{BufRead, Read};
 
 use crate::vm::{SandboxStats, SandboxTrapKind};
 
@@ -221,6 +220,7 @@ pub fn read_frame(reader: &mut impl BufRead) -> Result<Option<String>, String> {
 mod unix {
     use super::*;
     use std::ffi::OsString;
+    use std::io::{BufReader, Write};
     use std::os::unix::io::FromRawFd;
     use std::os::unix::net::UnixStream;
     use std::os::unix::process::{CommandExt, ExitStatusExt};
@@ -228,7 +228,7 @@ mod unix {
     use std::process::{Child, Command, Stdio};
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::Arc;
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
 
     // rlimit resource ids and prctl options are stable kernel ABI
     // on Linux; macOS shares the rlimit ids used here except
@@ -267,11 +267,11 @@ mod unix {
         #[cfg(target_os = "linux")]
         fn _exit(code: i32) -> !;
         #[cfg(target_os = "linux")]
-        fn mount(source: *const i8, target: *const i8, fstype: *const i8, flags: usize, data: *const i8) -> i32;
+        fn mount(source: *const core::ffi::c_char, target: *const core::ffi::c_char, fstype: *const core::ffi::c_char, flags: usize, data: *const core::ffi::c_char) -> i32;
         #[cfg(target_os = "linux")]
-        fn open(path: *const i8, flags: i32, ...) -> i32;
+        fn open(path: *const core::ffi::c_char, flags: i32, ...) -> i32;
         #[cfg(target_os = "linux")]
-        fn chown(path: *const i8, owner: u32, group: u32) -> i32;
+        fn chown(path: *const core::ffi::c_char, owner: u32, group: u32) -> i32;
         #[cfg(target_os = "linux")]
         fn signal(signum: i32, handler: usize) -> usize;
         #[cfg(target_os = "linux")]
@@ -1156,7 +1156,7 @@ mod unix {
         const EXECUTE: u64 = 1 << 0;
         unsafe extern "C" {
             fn syscall(number: i64, ...) -> i64;
-            fn openat(dirfd: i32, path: *const i8, flags: i32, ...) -> i32;
+            fn openat(dirfd: i32, path: *const core::ffi::c_char, flags: i32, ...) -> i32;
         }
         // SAFETY: the version query passes NULL attr with the
         // VERSION flag (1) and returns the ABI or -1 with errno;
@@ -1382,6 +1382,7 @@ pub fn run_broker_unavailable() -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::BufReader;
 
     #[test]
     fn result_frame_roundtrips() {

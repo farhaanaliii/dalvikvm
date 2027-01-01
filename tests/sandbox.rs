@@ -10,6 +10,14 @@ enum Outcome {
 }
 
 fn run(source: &str, policy: Option<SandboxPolicy>) -> Outcome {
+    // Guest frames recurse on the host stack; the CLI and guest
+    // threads run on 64 MiB stacks, so the harness does the same
+    // instead of overflowing the small test thread in debug.
+    let source = source.to_string();
+    std::thread::Builder::new().stack_size(64 * 1024 * 1024).spawn(move || run_on_worker(&source, policy)).unwrap().join().unwrap()
+}
+
+fn run_on_worker(source: &str, policy: Option<SandboxPolicy>) -> Outcome {
     let dex = Arc::new(dalvikvm::parse_smali(source).unwrap());
     let mut vm = Vm::new();
     vm.stdout_buffer = Some(String::new());
