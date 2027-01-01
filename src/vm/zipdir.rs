@@ -671,15 +671,9 @@ impl Drop for ZipInputState {
 // two-second resolution. Convert through the local timezone the way
 // java.util.zip.ZipEntry.getTime does; an unset or invalid DOS stamp
 // is -1, matching the Java unset value.
-pub(super) fn dos_datetime_to_epoch_ms(dos_date: u16, dos_time: u16) -> i64 {
+pub(crate) fn dos_fields_to_epoch_ms(year: i32, month: u32, day: u32, hour: u32, minute: u32, second: u32) -> i64 {
     use chrono::TimeZone as _;
 
-    let day = (dos_date & 0x1f) as u32;
-    let month = ((dos_date >> 5) & 0x0f) as u32;
-    let year = ((dos_date >> 9) & 0x7f) as i32 + 1980;
-    let second = ((dos_time & 0x1f) as u32) * 2;
-    let minute = ((dos_time >> 5) & 0x3f) as u32;
-    let hour = ((dos_time >> 11) & 0x1f) as u32;
     let Some(naive) = chrono::NaiveDate::from_ymd_opt(year, month, day)
         .and_then(|date| date.and_hms_opt(hour, minute, second))
     else {
@@ -691,6 +685,26 @@ pub(super) fn dos_datetime_to_epoch_ms(dos_date: u16, dos_time: u16) -> i64 {
         .earliest()
         .map(|dt| dt.timestamp_millis())
         .unwrap_or(-1)
+}
+
+pub(crate) fn epoch_ms_to_dos_fields(millis: i64) -> (u16, u8, u8, u8, u8, u8) {
+    use chrono::{Datelike as _, TimeZone as _, Timelike as _};
+
+    let Some(local) = chrono::Local.timestamp_millis_opt(millis).single() else {
+        return (1980, 1, 1, 0, 0, 0);
+    };
+    let year = local.year().clamp(1980, 2107) as u16;
+    (year, local.month() as u8, local.day() as u8, local.hour() as u8, local.minute() as u8, local.second() as u8)
+}
+
+pub(super) fn dos_datetime_to_epoch_ms(dos_date: u16, dos_time: u16) -> i64 {
+    let day = (dos_date & 0x1f) as u32;
+    let month = ((dos_date >> 5) & 0x0f) as u32;
+    let year = ((dos_date >> 9) & 0x7f) as i32 + 1980;
+    let second = ((dos_time & 0x1f) as u32) * 2;
+    let minute = ((dos_time >> 5) & 0x3f) as u32;
+    let hour = ((dos_time >> 11) & 0x1f) as u32;
+    dos_fields_to_epoch_ms(year, month, day, hour, minute, second)
 }
 
 fn rd16(b: &[u8], o: usize) -> u16 {
@@ -855,4 +869,26 @@ pub fn parse_zip_dir_file(file: &mut std::fs::File) -> Option<ZipDir> {
     }
 
     Some(dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dos_fields_convert_in_local_zone_and_round_trip() {
+        use chrono::TimeZone as _;
+
+        // A fixed DOS stamp is local wall time, not UTC: the epoch
+        // must equal chrono Local's reading of the same fields, in
+        // whatever zone the host runs. A UTC conversion is off by
+        // the zone offset (the Windows -5h report).
+        let naive = chrono::NaiveDate::from_ymd_opt(2024, 1, 15).unwrap().and_hms_opt(12, 30, 44).unwrap();
+        let expected = chrono::Local.from_local_datetime(&naive).earliest().unwrap().timestamp_millis();
+        assert_eq!(dos_fields_to_epoch_ms(2024, 1, 15, 12, 30, 44), expected);
+
+        let (year, month, day, hour, minute, second) = epoch_ms_to_dos_fields(expected);
+        assert_eq!((year, month, day, hour, minute, second), (2024, 1, 15, 12, 30, 44));
+        assert_eq!(dos_fields_to_epoch_ms(2024, 2, 30, 0, 0, 0), -1);
+    }
 }

@@ -6,7 +6,6 @@ use crate::vm::{ArrayData, DalvikObject, NativeResource};
 
 use super::super::common::{field_u32, file_not_found, get_file_path, get_file_path_id, set_field, to_i8_vec};
 use super::super::call::NativeCall;
-use super::{civil_from_days, days_from_civil};
 
 const MAX_ZIP_ENTRIES: usize = crate::vm::MAX_ZIP_ENTRIES;
 
@@ -61,16 +60,11 @@ fn set_entry_long(ctx: &mut NativeCall, id: u32, low_key: &str, high_key: &str, 
     }
 }
 
-// DOS date/time fields carry no zone; the JDK reads them in the default
-// zone. Convert as UTC here so the value is at least the stored wall
-// time, never a fabricated zero.
+// DOS date/time fields carry no zone; the JDK reads them in the
+// default zone, so conversion goes through the one local-time
+// helper the central-directory reader uses.
 fn dos_to_epoch_millis(dt: zip::DateTime) -> i64 {
-    // DOS month is 1-based, days_from_civil takes a 0-based month;
-    // normalize so a raw month outside 1..=12 keeps its old meaning.
-    let month0 = dt.month() as i32 - 1;
-    let days = days_from_civil(dt.year() as i32 + month0.div_euclid(12), month0.rem_euclid(12) as u32, dt.day() as u32);
-    let secs = days * 86400 + dt.hour() as i64 * 3600 + dt.minute() as i64 * 60 + dt.second() as i64;
-    secs * 1000
+    crate::vm::dos_fields_to_epoch_ms(dt.year() as i32, dt.month() as u32, dt.day() as u32, dt.hour() as u32, dt.minute() as u32, dt.second() as u32)
 }
 
 enum ChecksumArg {
@@ -137,16 +131,10 @@ fn zip_now_millis() -> i64 {
 }
 
 fn zip_dos_time(millis: i64) -> zip::DateTime {
-    // DOS time has no zone; store UTC wall time, matching the read
-    // side conversion in dos_to_epoch_millis.
-    let secs = millis.div_euclid(1000);
-    let days = secs.div_euclid(86400);
-    let tod = secs.rem_euclid(86400);
-    let (hour, minute, second) = ((tod / 3600) as u8, ((tod % 3600) / 60) as u8, (tod % 60) as u8);
-    // civil_from_days returns a 0-based month, DOS month is 1-based.
-    let (year, month0, day) = civil_from_days(days);
-    zip::DateTime::from_date_and_time(year.clamp(1980, 2107) as u16, month0 as u8 + 1, day as u8, hour, minute, second)
-        .unwrap_or_default()
+    // DOS time has no zone; store local wall time, matching the
+    // read side conversion in dos_to_epoch_millis.
+    let (year, month, day, hour, minute, second) = crate::vm::epoch_ms_to_dos_fields(millis);
+    zip::DateTime::from_date_and_time(year, month, day, hour, minute, second).unwrap_or_default()
 }
 
 fn zip_finish(ctx: &mut NativeCall, stream_id: u32) -> Result<(), String> {
