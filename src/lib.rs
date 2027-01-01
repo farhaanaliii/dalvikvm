@@ -12,11 +12,14 @@
 //! they are `doc(hidden)` or crate-private and may change or break
 //! without notice. Do not construct their types directly.
 //!
-//! Two lifetime rules embedders must keep:
-//! - Guest threads hold a raw pointer to their `Vm`. Join them with
-//!   `threading::join_all_threads` before dropping the `Vm`; dropping
-//!   it while a guest thread runs is a use-after-free. After a guest
-//!   thread panics, do not reuse the `Vm`.
+//! Vm lifecycle: guest threads hold the `Vm` address, so keep the
+//! `Vm` at a stable address (Box it) once guest threads have
+//! started and do not move it while they live. Ending the lifecycle
+//! is safe by default: `Vm::shutdown` stops executor pools, wakes
+//! blocked guest threads, aborts busy ones at the next interpreter
+//! checkpoint, and joins every guest thread, daemon included;
+//! dropping the `Vm` runs shutdown. Shutdown is terminal. After a
+//! guest thread panics, do not reuse the `Vm`.
 //! - One parsed dex may be shared across `Vm` instances: per-dex
 //!   caches that hold Vm-local ids or slots are owner-keyed and
 //!   re-resolve when a different `Vm` reads them.
@@ -30,6 +33,13 @@
 //! invariants (collection state, heap counters, profiler, class
 //! initialization set, exception traces, frame registers) is
 //! crate-private; embedders read it through accessors.
+//!
+//! Three typed host traps can unwind out of guest execution, and
+//! they are distinct payload types: `vm::SandboxTrap` (policy),
+//! `vm::ExecutionBudgetExceeded` (budget), and `vm::VmShutdown`
+//! (host ended the lifecycle). `vm::VmTrap::from_payload` matches
+//! a catch_unwind payload against all three in one place. Guest
+//! exceptions never travel this channel.
 //!
 //! Untrusted dex can loop forever. `Vm::set_execution_budget` caps
 //! guest execution at roughly a step limit (checked every 1024

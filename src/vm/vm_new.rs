@@ -479,6 +479,7 @@ impl Vm {
             pinned_roots: Vec::new(),
             gc_mark_buf: Vec::new(),
             gc_stack_buf: Vec::new(),
+            shutdown_flag: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
 }

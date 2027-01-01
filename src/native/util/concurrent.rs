@@ -428,7 +428,7 @@ fn spawn_worker(vm: &mut crate::vm::Vm, executor_id: u32, pool: &std::sync::Arc<
 
 fn mark_worker_dead(vm_ptr: usize, thread_id: u32) {
     crate::threading::acquire();
-    // SAFETY: the worker holds the GIL here, so only this thread uses the Vm. The Vm outlives the worker: the CLI joins non-daemon workers and exits the process rather than dropping the Vm under daemon workers, and embedders must join_all_threads before dropping it.
+    // SAFETY: the worker holds the GIL here, so only this thread uses the Vm. The Vm must stay at a stable address while the worker lives; Vm::shutdown and drop stop pools and join workers before the Vm storage is freed, and the CLI exits the process rather than dropping the Vm under daemon workers.
     let vm = unsafe { &mut *(vm_ptr as *mut crate::vm::Vm) };
     crate::vm::exec_enter(vm);
     crate::threading::set_current_thread(thread_id);
@@ -487,7 +487,7 @@ fn worker_loop(vm_ptr: usize, executor_id: u32, pool: std::sync::Arc<crate::vm::
         };
 
         crate::threading::acquire();
-        // SAFETY: the worker holds the GIL for the whole task, so only this thread uses the Vm. The Vm outlives the worker: the CLI joins non-daemon workers and exits the process rather than dropping the Vm under daemon workers, and embedders must join_all_threads before dropping it.
+        // SAFETY: the worker holds the GIL here, so only this thread uses the Vm. The Vm must stay at a stable address while the worker lives; Vm::shutdown and drop stop pools and join workers before the Vm storage is freed, and the CLI exits the process rather than dropping the Vm under daemon workers.
         let vm = unsafe { &mut *(vm_ptr as *mut crate::vm::Vm) };
         crate::vm::exec_enter(vm);
         crate::threading::set_current_thread(thread_id);
@@ -495,9 +495,11 @@ fn worker_loop(vm_ptr: usize, executor_id: u32, pool: std::sync::Arc<crate::vm::
         vm.take_interrupted(thread_id);
         vm.caught_exception = None;
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| invoke_instance_method(vm, runnable, "run", &[])));
+        let shutdown = matches!(&result, Err(payload) if payload.downcast_ref::<crate::vm::VmShutdown>().is_some());
         let uncaught = match result {
             Ok(Ok(_)) => None,
             Ok(Err(e)) => Some(e),
+            Err(_) if shutdown => None,
             Err(_) => Some("java.lang.Error: host panic caught, thread terminated".to_string()),
         };
         if let Some(error) = &uncaught {
@@ -544,6 +546,10 @@ fn worker_loop(vm_ptr: usize, executor_id: u32, pool: std::sync::Arc<crate::vm::
         crate::vm::exec_exit();
         crate::threading::release();
         crate::threading::set_current_thread(0);
+        if shutdown {
+            mark_worker_dead(vm_ptr, thread_id);
+            return;
+        }
         if uncaught.is_some() {
             return;
         }

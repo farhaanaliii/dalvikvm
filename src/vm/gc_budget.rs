@@ -107,7 +107,56 @@ impl Vm {
         crate::threading::release_all();
     }
 
+    pub fn is_shutdown(&self) -> bool {
+        self.shutdown_flag.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    // End this Vm lifecycle: stop executor pools, wake blocked guest
+    // threads, abort busy guest threads at the next interpreter
+    // checkpoint with the VmShutdown trap, and join every guest
+    // thread spawned against this Vm, daemon included. Idempotent
+    // and terminal: after shutdown, execute_method traps with
+    // VmShutdown and new guest threads fail by name. Call it from
+    // the owning host thread while it is not executing guest code
+    // (after reset_after_budget_abort if a trap unwound here).
+    // Dropping the Vm runs shutdown, so embedders no longer join by
+    // hand; a guest thread blocked in a host native call (socket or
+    // file I/O) is joined only after that call returns, exactly as
+    // with the budget and sandbox traps. Keep the Vm at a stable
+    // address (Box it) once guest threads have started: they hold
+    // its address, so moving it while they live is still invalid.
+    pub fn shutdown(&self) {
+        self.shutdown_flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        for pool in self.executor_pools.values() {
+            let mut inner = pool.inner.lock().unwrap();
+            inner.shutdown = true;
+            inner.queue.clear();
+            drop(inner);
+            pool.ready.notify_all();
+        }
+        for blocker in self.thread_blockers.values() {
+            blocker.wake_interrupted();
+        }
+        for queue in self.wait_sets.values() {
+            for blocker in queue {
+                blocker.wake_interrupted();
+            }
+        }
+        // A trap that unwound on this thread without
+        // reset_after_budget_abort leaves the GIL held here; guest
+        // threads queued for it could never reach a checkpoint.
+        crate::threading::release_all();
+        crate::threading::join_threads_for_vm(self as *const Vm as usize);
+    }
+
     pub(super) fn budget_checkpoint(&mut self) {
+        if self.is_shutdown() {
+            self.call_stack.clear();
+            self.release_monitors();
+            self.release_reentrant_locks();
+            self.gc_suppress = 0;
+            std::panic::panic_any(VmShutdown);
+        }
         if self.sandbox_checkpoint() {
             return;
         }
@@ -632,5 +681,11 @@ impl Vm {
         }
         self.gc_mark_buf = marked;
         self.gc_stack_buf = stack;
+    }
+}
+
+impl Drop for Vm {
+    fn drop(&mut self) {
+        self.shutdown();
     }
 }

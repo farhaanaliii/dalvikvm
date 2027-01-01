@@ -3151,6 +3151,7 @@ pub struct Vm {
     pub(crate) pinned_roots: Vec<ObjectId>,
     pub(crate) gc_mark_buf: Vec<bool>,
     pub(crate) gc_stack_buf: Vec<ObjectId>,
+    pub(crate) shutdown_flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 
@@ -3220,6 +3221,9 @@ impl Vm {
                     }
 
                     crate::threading::sleep_releasing(std::time::Duration::from_millis(1));
+                    if self.is_shutdown() {
+                        std::panic::panic_any(crate::vm::VmShutdown);
+                    }
                 }
             }
         }
@@ -3354,6 +3358,9 @@ impl Vm {
     // delivered by another thread cannot slip between the caller's
     // interrupted-flag check and the park.
     pub fn block_current_thread(&mut self, thread_id: ObjectId, timeout: Option<std::time::Duration>) -> crate::threading::BlockOutcome {
+        if self.is_shutdown() {
+            return crate::threading::BlockOutcome::Interrupted;
+        }
         let blocker = crate::threading::Blocker::new();
         self.thread_blockers.insert(thread_id, Arc::clone(&blocker));
         let outcome = blocker.block_releasing_gil(timeout);
@@ -3587,6 +3594,10 @@ impl Vm {
             };
 
             crate::threading::sleep_releasing(slice);
+            if self.is_shutdown() {
+                self.dequeue_lock_waiter(id, key);
+                std::panic::panic_any(crate::vm::VmShutdown);
+            }
             if interruptible && self.take_interrupted(thread) {
                 self.dequeue_lock_waiter(id, key);
                 return Err("java.lang.InterruptedException".to_string());

@@ -69,6 +69,62 @@ impl std::fmt::Display for ExecutionBudgetExceeded {
 
 impl std::error::Error for ExecutionBudgetExceeded {}
 
+// Panic payload raised when guest execution is aborted because the
+// Vm is shutting down (Vm::shutdown or drop). Distinct from
+// SandboxTrap and ExecutionBudgetExceeded: shutdown is the host
+// ending the Vm lifecycle, not a policy or budget verdict on the
+// guest. Guest try/catch cannot catch it. On a guest thread it is
+// caught by the thread runner and the thread ends; on the calling
+// thread it unwinds out of execute_method.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VmShutdown;
+
+impl std::fmt::Display for VmShutdown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "vm shutdown: guest execution aborted")
+    }
+}
+
+impl std::error::Error for VmShutdown {}
+
+// The three typed host traps that can unwind out of guest execution.
+// They are distinct payload types on purpose; this enum is only a
+// convenience for embedders matching a catch_unwind payload in one
+// place. Guest exceptions never travel this channel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VmTrap {
+    Sandbox(crate::vm::SandboxTrap),
+    Budget(ExecutionBudgetExceeded),
+    Shutdown(VmShutdown),
+}
+
+impl VmTrap {
+    pub fn from_payload(payload: Box<dyn std::any::Any + Send>) -> Result<Self, Box<dyn std::any::Any + Send>> {
+        match payload.downcast::<crate::vm::SandboxTrap>() {
+            Ok(trap) => Ok(Self::Sandbox(*trap)),
+            Err(payload) => match payload.downcast::<ExecutionBudgetExceeded>() {
+                Ok(exceeded) => Ok(Self::Budget(*exceeded)),
+                Err(payload) => match payload.downcast::<VmShutdown>() {
+                    Ok(shutdown) => Ok(Self::Shutdown(*shutdown)),
+                    Err(payload) => Err(payload),
+                },
+            },
+        }
+    }
+}
+
+impl std::fmt::Display for VmTrap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Sandbox(trap) => write!(f, "{}", trap),
+            Self::Budget(exceeded) => write!(f, "{}", exceeded),
+            Self::Shutdown(shutdown) => write!(f, "{}", shutdown),
+        }
+    }
+}
+
+impl std::error::Error for VmTrap {}
+
 // Steps charged per budget checkpoint. The interpreter reaches a
 // checkpoint every 1024 backward branches or invokes, so a budget
 // aborts a tight guest loop within one checkpoint of the limit.

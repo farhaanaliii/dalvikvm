@@ -319,6 +319,9 @@ pub fn execute_method(
     code: &CodeItem,
     args: &[u32],
 ) -> Result<u64, VmError> {
+    if vm.is_shutdown() {
+        std::panic::panic_any(crate::vm::VmShutdown);
+    }
     let pre = code.predecoded(dex).map_err(VmError::from)?;
     crate::threading::acquire();
     crate::vm::exec_enter(vm);

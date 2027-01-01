@@ -508,10 +508,9 @@ pub fn join_non_daemon() {
     join_matching(|thread| !thread.daemon);
 }
 
-// Join every guest thread, daemon included. Embedders must call this
-// (or join_threads_for_vm) before dropping a Vm that guest threads may
-// still be running against; a daemon thread holds a raw pointer to its
-// Vm, so dropping the Vm first is a use-after-free. The CLI instead
+// Join every guest thread, daemon included. Vm::shutdown and Vm drop
+// join the threads registered for that Vm; this global form remains
+// for the CLI and embedders managing several Vms at once. The CLI
 // exits the process once only daemon threads remain, which preserves
 // Java daemon semantics without dropping the Vm under them.
 pub fn join_all_threads() {
@@ -536,7 +535,8 @@ pub fn run_guest_thread(body: impl FnOnce()) {
     release_all();
     set_current_thread(0);
 
-    if result.is_err() {
+    if let Err(payload) = result
+        && payload.downcast_ref::<crate::vm::VmShutdown>().is_none() {
         eprintln!("Exception in guest thread: host panic caught, thread terminated");
     }
 }

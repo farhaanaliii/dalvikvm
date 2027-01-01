@@ -3064,6 +3064,9 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             if is_started {
                 return Some(Err("java.lang.IllegalThreadStateException: Thread already started".to_string()));
             }
+            if ctx.vm.is_shutdown() {
+                return Some(Err("java.lang.IllegalStateException: vm is shut down".to_string()));
+            }
             if let Err(e) = inherit_thread_locals(ctx.vm, this_id) {
                 return Some(Err(e));
             }
@@ -3078,7 +3081,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                 .spawn(move || {
                     crate::threading::run_guest_thread(move || {
                         crate::threading::set_current_thread(this_id);
-                        // SAFETY: run_guest_thread holds the GIL for the whole body, so only one thread uses the Vm at a time. The Vm must outlive this thread: the CLI exits the process rather than dropping the Vm while daemon threads live, and embedders must join_all_threads before dropping it.
+                        // SAFETY: run_guest_thread holds the GIL for the whole body, so only one thread uses the Vm at a time. The Vm must stay at a stable address while this thread lives; Vm::shutdown and drop abort and join it before the Vm storage is freed, and the CLI exits the process rather than dropping the Vm while daemon threads live.
                         let vm = unsafe { &mut *(vm_ptr as *mut Vm) };
                         // A guest thread is a new execution owner: swap
                         // in its own call stack before running, or its
@@ -3106,7 +3109,10 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                         match run_res {
                             Ok(Ok(())) => {}
                             Ok(Err(e)) => eprintln!("Exception in thread \"{}\" {}", this_id, e),
-                            Err(_) => eprintln!("Exception in thread \"{}\" host panic caught, thread terminated", this_id),
+                            Err(payload) if payload.downcast_ref::<crate::vm::VmShutdown>().is_none() => {
+                                eprintln!("Exception in thread \"{}\" host panic caught, thread terminated", this_id);
+                            }
+                            Err(_) => {}
                         }
                         crate::vm::exec_exit();
                     });
