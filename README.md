@@ -96,6 +96,19 @@ dalvikvm -cp ecj.jar org.eclipse.jdt.internal.compiler.batch.Main -1.8 -cp andro
 
 Why a jar here, when D8 and R8 above are bare dex? A jar is a zip container, and this one carries two things together: `classes.dex`, the code dalvikvm runs, and ECJ's parser tables and message bundles, which ECJ reads as classpath resources at runtime. Resource lookup finds them inside the same jar, so one file is enough. A bare `.dex` is code only, resources are stripped out during dexing, so a bare `ecj.dex` needs its resources directory next to it on the classpath or it fails. D8 and R8 need no such thing: their main path reads no classpath resources, so bare `d8.dex` and `r8.dex` are the normal form. A normal JVM `.jar` of `.class` files will not run; a jar or apk only works when it contains `.dex` or `.smali` entries, because those entries are what run.
 
+### Tested libraries
+
+Real libraries have also been dexed and run against a JVM oracle. Proven means the workload below, not the whole library:
+
+- **ZXing core 3.5.3**: QR, Code128, Code39, EAN13, DataMatrix, PDF417 and Aztec encode and decode, output identical to the JVM. Raw pixels only. No BufferedImage, AWT, camera or Android paths.
+- **Gson 2.11**: nested objects, SerializedName, transient fields, enums, nulls, generics and Unsafe allocation. Values exact. Field order differs: dex sorted order against JVM declaration order.
+- **OkHttp**: HTTP, TLS and async calls, with SAN and hostname verification. Wrong-host and self-signed certificates are rejected.
+- **Guava 33.4.8**: collections, cache and concurrency workloads, output identical to the JVM.
+- **Jsoup 1.24.1**: HTML parsing, selectors and cleaning, output identical to the JVM.
+- **Protobuf, Moshi, Kotlin coroutines**: integrated, with behavior fixtures covering the surface those libraries needed (calendar and date formatting, reflection and generic method types, TreeMap and map dispatch, LockSupport permits and scheduled executors). That is fixture scope, not a promise that every API in those libraries works.
+
+One known gap from the Guava work: the atomic field updater does not check caller access to a private field of another guest class. That is a guest-visible access check gap, not a host escape.
+
 ## Architecture
 
 dalvikvm is a register interpreter with no JIT, no host JVM, and no
@@ -191,21 +204,7 @@ Core `java.util` data structures (`HashMap`, `TreeMap`, `LinkedHashMap`, `HashSe
 
 ## Quickstart
 
-### Download (beta)
-
-One-command install, Windows PowerShell:
-
-```powershell
-irm https://farhaanaliii.github.io/dalvikvm/install.ps1 | iex
-```
-
-One-command install, Linux x86_64 and arm64:
-
-```bash
-curl -LsSf https://farhaanaliii.github.io/dalvikvm/install.sh | sh
-```
-
-The installer verifies the archive SHA256, installs into your user bin folder, and prints the version banner. See [Install](docs/install.md) for pinning a version and manual downloads.
+Install commands are at the top of this README. Manual downloads:
 
 Prebuilt beta archives are attached to the prerelease on the
 [GitHub releases page](https://github.com/farhaanaliii/dalvikvm/releases):
@@ -320,6 +319,13 @@ These use the long `--` form so they can never collide with an original single-d
 | `--threads <n>`, `--threads=<n>` | Worker threads for parsing class definitions in large dex files (512 or more classes; smaller dex always parses sequentially). `n` is 1 to 64 and is honored exactly, including above the core count; 1 is fully sequential. Default is automatic: OS cores capped at 4. `DALVIKVM_THREADS=<n>` sets the same value and `--threads` wins over it. Invalid values fail before execution, never silently. More threads use more CPU and can cut load wall time on large dex; memory stays roughly flat. If the OS refuses a worker spawn under resource pressure, that share parses sequentially instead of failing. Class order and errors are identical at every count. |
 
 `DALVIKVM_THREADS=<n>` (1 to 64) sets the class-definition parse worker count when `--threads` is absent; see the option table above. The `DALVIKVM_PROFILE` and `DALVIKVM_REPORT_UNIMPLEMENTED` environment toggles parse boolean values: unset, `0`, `false`, `no`, and `off` are off; `1`, `true`, or a bare empty value are on. Two debug toggles follow the same rule: `DALVIKVM_PRINT_EX` prints guest exceptions as they propagate, and `DALVIKVM_DEBUG_NPE` prints diagnostics for null-pointer failures.
+
+#### Sandbox warning
+
+> [!WARNING]
+> The sandbox is beta and is NOT guaranteed secure. It has had no security audit, and escapes may exist. Do not rely on it as the only protection for hostile or untrusted code. For hostile code, use an OS container, a VM, or a low-privilege user account, with the sandbox as one extra layer at most.
+>
+> The in-process sandbox (`--sandbox`) is policy inside the VM, not OS isolation: a bug in a native body is an escape. The process sandbox (`--sandbox-isolate`) runs a disposable worker as the same user. On Linux it adds Landlock, a seccomp allowlist and best-effort namespaces, which may be unavailable on the host, so check the `--sandbox-stats` isolation line. macOS gets the Unix-basic worker only. Windows gets Job Object limits only (one process, CPU and memory caps, kill on broker death); file and network deny there is in-process only, not OS-enforced, and per-file-size and open-file OS limits are `unavailable-windows`. See [SECURITY.md](SECURITY.md).
 
 #### Accepted and ignored
 
