@@ -162,8 +162,8 @@ match vm.heap.get(object_id as u32) {
 That fragment is from the example, where `call` wraps
 `execute_method` with the method lookup. Guest failures
 stay guest failures: a thrown Java exception surfaces as
-the `Err` of `execute_method`, naming the throwable, and
-does not unwind through your program. An unimplemented
+`ExecuteError::Guest`, naming the throwable, and does not
+unwind through your program. An unimplemented
 native fails the same way, by name with the full signature,
 so an embedder can tell "guest said no" apart from "VM
 cannot do this yet". Nothing returns a silent fake success.
@@ -220,8 +220,8 @@ Vm lifecycle, plainly:
   the next interpreter checkpoint, and every guest thread,
   daemon included, is joined. Dropping the `Vm` runs
   shutdown, so no manual join is needed. Shutdown is
-  idempotent and terminal: executing afterwards traps with
-  `dalvikvm::vm::VmShutdown`, and starting a new guest
+  idempotent and terminal: executing afterwards returns
+  `ExecuteError::Trap(VmTrap::Shutdown(..))`, and starting a new guest
   thread fails by name. Call shutdown from the owning host
   thread while it is not executing guest code. A guest
   thread blocked in a host native call (socket or file I/O)
@@ -233,33 +233,34 @@ A non-daemon guest thread that never finishes keeps the CLI
 process alive, as in Java. Daemon threads do not. For an
 embedded `Vm`, shutdown and drop join both kinds.
 
-Three typed host traps can unwind out of guest execution.
-They are distinct payload types, never guest exceptions:
-`SandboxTrap` means sandbox policy denied or quota-trapped
-the guest, `ExecutionBudgetExceeded` means the execution
-budget ran out, and `VmShutdown` means the host ended the
-Vm lifecycle. `dalvikvm::vm::VmTrap::from_payload` matches
-a `catch_unwind` payload against all three in one place.
+`execute_method` and `ensure_class_initialized` return
+`dalvikvm::vm::ExecuteError`. `ExecuteError::Guest` is a
+Java-visible failure: a thrown guest exception or an
+unimplemented native, named in the `VmError`.
+`ExecuteError::Trap` is a host trap, one of three distinct
+`dalvikvm::vm::VmTrap` variants, never a guest exception:
+`VmTrap::Sandbox` means sandbox policy denied or
+quota-trapped the guest, `VmTrap::Budget` means the execution
+budget ran out, and `VmTrap::Shutdown` means the host ended
+the Vm lifecycle. Neither channel reaches you as a panic;
+there is no `catch_unwind` in the embedding contract.
 
 ## Resource limits
 
 Untrusted dex can loop forever. `Vm::set_execution_budget`
 caps guest execution at roughly a step limit, checked every
 1024 backward branches or invokes; the default is
-unlimited. Exceeding the budget does not return an `Err`:
-it panics with `dalvikvm::vm::ExecutionBudgetExceeded` out
-of `execute_method`. Catch it with `catch_unwind`, then
-call `Vm::reset_after_budget_abort` on the same thread
-before reusing or dropping the `Vm`, because the unwind
-skipped the interpreter's frame pop and lock release:
+unlimited. Exceeding the budget returns
+`ExecuteError::Trap(VmTrap::Budget(..))` from
+`execute_method`, carrying the limit and the steps used.
+Call `Vm::reset_after_budget_abort` on the same thread
+before reusing or dropping the `Vm`:
 
 ```rust
 vm.set_execution_budget(Some(1_000_000));
-let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-    execute_method(&mut vm, &dex, "LLoop;", "main", &proto, &code, &[args])
-}));
+let result = execute_method(&mut vm, &dex, "LLoop;", "main", &proto, &code, &[args]);
 
-if result.is_err() {
+if matches!(result, Err(dalvikvm::vm::ExecuteError::Trap(_))) {
     vm.reset_after_budget_abort();
 }
 ```
@@ -295,11 +296,11 @@ native identity is allowlisted, and process, unsafe, other
 host, and unclassified natives trap unless allowlisted by
 exact identity. Fuel, deadline, heap, stack,
 output, file-open, socket-open, thread, and native-call
-quotas bound resource use. A trap panics with
-`dalvikvm::vm::SandboxTrap`; guest try/catch cannot catch
-it. Catch it with `catch_unwind`, read `vm.sandbox_stats()`,
-then call `vm.reset_after_budget_abort()` before reusing or
-dropping the Vm. The CLI form is `--sandbox` plus the
+quotas bound resource use. A trap returns as
+`ExecuteError::Trap(VmTrap::Sandbox(..))`; guest try/catch
+cannot catch it. Read `vm.sandbox_stats()`, then call
+`vm.reset_after_budget_abort()` before reusing or dropping
+the Vm. The CLI form is `--sandbox` plus the
 `--sandbox-*` quota and allow flags.
 
 This is the in-process sandbox policy. It is not OS isolation:
