@@ -29,8 +29,15 @@ scrubbed environment, and an empty working directory. On
 Linux the worker is further restricted by Landlock path/TCP
 rules, a seccomp syscall allowlist, and best-effort
 namespaces, each reported by name in the `--sandbox-stats`
-isolation line; macOS gets the Unix-basic worker only and
-Windows fails by name instead of falling back in-process;
+isolation line; macOS gets the Unix-basic worker only;
+Windows gets a Job Object worker (one active process, CPU
+user-time and committed-memory limits, kill on broker death,
+restricted inherited handles, scrubbed environment, empty
+owner-only working directory) with file and network
+restriction in-process only and per-file-size and open-file
+OS limits named unavailable-windows in the isolation line,
+never claimed; other platforms fail by name instead of
+falling back in-process;
 guest code escaping the worker, reaching host state the
 policy denies, or exceeding a broker cap or limit without
 being killed and named is in scope.

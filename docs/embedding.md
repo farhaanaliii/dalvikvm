@@ -314,25 +314,46 @@ worker drops to nobody (a root mapped inside a user
 namespace is reported as mapped-root). Every mechanism is
 best-effort where the host decides, and the applied set is
 named in the isolation line printed with `--sandbox-stats`
-(`landlock=`, `seccomp=`, `uid=`, `namespaces=`); an
+(`landlock=`, `seccomp=`, `uid=`, `job=`, `namespaces=`); an
 unavailable mechanism is reported by name, never silently
 claimed.
-Broker and worker speak a line protocol on inherited fd 3
-(handshake, running, one result frame with exit code, trap
-kind, and counters); a malformed frame or a worker death by
+Broker and worker speak a line protocol on an inherited
+channel (fd 3 on Unix, two anonymous pipes on Windows):
+handshake, running, one result frame with exit code, trap
+kind, and counters; a malformed frame or a worker death by
 signal is a named broker error. The broker forwards output
 under a byte cap (the policy output quota, or 16 MiB) and
-kills the whole process group when the cap or the policy
-deadline is exceeded, including while a blocking native
-call is parked. `--sandbox-limit-memory`,
+kills the whole process group (the job on Windows) when the
+cap or the policy deadline is exceeded, including while a
+blocking native call is parked. `--sandbox-limit-memory`,
 `--sandbox-limit-cpu-seconds`, `--sandbox-limit-file-size`,
 and `--sandbox-limit-open-files` tune the limits and each
 implies `--sandbox-isolate`. Linux is the hardened
 platform. macOS gets the Unix-basic worker (process,
 limits, process group, env scrub, in-process policy) with Landlock,
 seccomp, and namespaces reported unavailable by name.
-Windows and other non-Unix platforms fail by name instead
-of running in-process; there is no silent fallback.
+Windows gets a Job Object worker: the broker creates the
+worker suspended, assigns it to a job, and only then lets it
+run. The job holds one active process, so the worker cannot
+create child processes; CPU user-time and committed-memory
+limits apply per process and per job; kill-on-job-close
+kills the worker when the broker dies. Only the worker
+stdin (the NUL device), stdout, stderr, and IPC pipe handles
+are inherited. The environment is scrubbed to allow-env
+names plus `SystemRoot`, which Windows system code needs and
+the guest env policy still gates by name. The empty working
+directory carries an owner-only DACL. Before guest code the
+worker verifies it is in a job with the required limits and
+fails by name otherwise. File and network restriction on
+Windows is the in-process policy only: there is no Landlock
+or seccomp equivalent claimed, and per-file-size and
+open-file OS limits do not exist there. The isolation line
+names `file=unavailable-windows`,
+`network=unavailable-windows`,
+`file-size=unavailable-windows`, and
+`open-files=unavailable-windows`. The worker runs as the
+operator's user account. Other platforms fail by name
+instead of running in-process; there is no silent fallback.
 Embedders get `dalvikvm::sandbox_process::SandboxLimits`,
 `HardenRequest`/`WorkerHardening` with `harden_worker`,
 and the frame codec; the worker entry point is the CLI's
