@@ -673,7 +673,7 @@ fn isolated_socket_policy_and_allow_host_windows() {
     );
     std::fs::write(
         dir.join("Connect.smali"),
-        format!(".class public LConnect;\\n.super Ljava/lang/Object;\\n.method public static main([Ljava/lang/String;)V\\n    .registers 8\\n{body}\\n    return-void\\n.end method\\n"),
+        format!(".class public LConnect;\n.super Ljava/lang/Object;\n.method public static main([Ljava/lang/String;)V\n    .registers 8\n{body}\n    return-void\n.end method\n"),
     )
     .unwrap();
     let path = cp(&dir, "Connect");
@@ -682,7 +682,7 @@ fn isolated_socket_policy_and_allow_host_windows() {
     assert_eq!(denied.code, Some(1));
     assert!(denied.stderr.contains("sandbox trap (net)"), "{}", denied.stderr);
 
-    let allowed = run(&["--sandbox-isolate", &format!("--sandbox-allow-host=127.0.0.1:{port}"), "-cp", &path, "Connect"], &[], None);
+    let allowed = run(&["--sandbox-isolate", "--sandbox-stats", &format!("--sandbox-allow-host=127.0.0.1:{port}"), "-cp", &path, "Connect"], &[], None);
     assert_eq!(allowed.code, Some(0), "{}", allowed.stderr);
     assert_eq!(allowed.stdout, "connected\n", "{}", allowed.stderr);
     assert!(allowed.stderr.contains("network=unavailable-windows"), "{}", allowed.stderr);
@@ -722,10 +722,10 @@ fn isolated_child_process_blocked_windows() {
     );
     std::fs::write(
         dir.join("Exec.smali"),
-        format!(".class public LExec;\\n.super Ljava/lang/Object;\\n.method public static main([Ljava/lang/String;)V\\n    .registers 8\\n{body}\\n    return-void\\n.end method\\n"),
+        format!(".class public LExec;\n.super Ljava/lang/Object;\n.method public static main([Ljava/lang/String;)V\n    .registers 8\n{body}\n    return-void\n.end method\n"),
     )
     .unwrap();
-    let out = run(&["--sandbox-isolate", "--sandbox-allow-native=java/lang/Runtime.*", "-cp", &cp(&dir, "Exec"), "Exec"], &[], None);
+    let out = run(&["--sandbox-isolate", "--sandbox-stats", "--sandbox-allow-native=java/lang/Runtime.*", "-cp", &cp(&dir, "Exec"), "Exec"], &[], None);
     assert_eq!(out.code, Some(0), "{}", out.stderr);
     assert_eq!(out.stdout, "exec-blocked\n", "{}", out.stderr);
     assert!(out.stderr.contains("job=applied-active-process-1"), "{}", out.stderr);
