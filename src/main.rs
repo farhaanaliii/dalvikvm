@@ -667,6 +667,8 @@ fn run() -> i32 {
     let mut sandbox_ipc_read: Option<usize> = None;
     #[cfg(windows)]
     let mut sandbox_ipc_write: Option<usize> = None;
+    #[cfg(windows)]
+    let mut sandbox_job: Option<usize> = None;
     let mut sandbox_limits = dalvikvm::sandbox_process::SandboxLimits::default();
     // Worker argv as parsed: isolation flags consumed by the
     // broker, paths absolutized, everything else verbatim.
@@ -731,6 +733,17 @@ fn run() -> i32 {
                 sandbox_ipc_write = _value.parse::<usize>().ok().filter(|handle| *handle != 0);
                 if sandbox_ipc_write.is_none() {
                     cli_error(&format!("{}: not a valid worker IPC handle", arg));
+                }
+                worker_recorded = true;
+            }
+            #[cfg(not(windows))]
+            cli_error(&format!("Unknown argument: {}", arg));
+        } else if let Some(_value) = arg.strip_prefix("--sandbox-job=") {
+            #[cfg(windows)]
+            {
+                sandbox_job = _value.parse::<usize>().ok().filter(|handle| *handle != 0);
+                if sandbox_job.is_none() {
+                    cli_error(&format!("{}: not a valid worker job handle", arg));
                 }
                 worker_recorded = true;
             }
@@ -1135,7 +1148,11 @@ fn run() -> i32 {
             if let Ok(cwd) = std::env::current_dir() {
                 write_roots.push(cwd);
             }
-            let request = dalvikvm::sandbox_process::HardenRequest { read_roots, write_roots, net_allowed, net_ports };
+            #[cfg(windows)]
+            let job_handle = sandbox_job;
+            #[cfg(not(windows))]
+            let job_handle = None;
+            let request = dalvikvm::sandbox_process::HardenRequest { read_roots, write_roots, net_allowed, net_ports, job_handle };
             match dalvikvm::sandbox_process::harden_worker(&request) {
                 Ok(hardening) => {
                     if let Some(stream) = WORKER_IPC.lock().unwrap().as_mut() {

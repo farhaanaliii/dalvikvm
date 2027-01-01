@@ -202,6 +202,14 @@ pub struct HardenRequest {
     pub write_roots: Vec<std::path::PathBuf>,
     pub net_allowed: bool,
     pub net_ports: Vec<u16>,
+    /// Windows only: handle value of the broker's job object,
+    /// inherited by the worker so it can prove assignment to
+    /// that exact job before guest code runs. Required on
+    /// Windows; `harden_worker` takes ownership of the handle
+    /// and closes the worker's copy after the proof, so the
+    /// broker's handle stays the one that owns the job (and
+    /// kill-on-job-close). Ignored on Unix.
+    pub job_handle: Option<usize>,
 }
 
 /// Named result of worker hardening, printed by the broker in
@@ -552,8 +560,13 @@ fn broker_loop(
         return Ok(1);
     }
 
-    let BrokerStatus::Exited(code) = status else {
-        return Err("worker exited with an unknown status".to_string());
+    let code = match status {
+        BrokerStatus::Exited(code) => code,
+        // The signal path above returns first; this arm only
+        // keeps the match exhaustive on Unix. On Windows the
+        // status has the single Exited variant.
+        #[cfg(unix)]
+        BrokerStatus::Signaled(_) => return Err("worker exited with an unknown status".to_string()),
     };
     match result {
         Some(result) => {
@@ -1691,6 +1704,7 @@ mod windows {
         fn TerminateProcess(process: Handle, exit_code: u32) -> i32;
         fn WaitForSingleObject(handle: Handle, milliseconds: u32) -> u32;
         fn GetExitCodeProcess(process: Handle, exit_code: *mut u32) -> i32;
+        fn GetCurrentProcess() -> Handle;
     }
 
     #[link(name = "advapi32")]
@@ -1767,9 +1781,15 @@ mod windows {
     }
 
     fn create_job(limits: &SandboxLimits) -> Result<OwnedHandle, String> {
-        // SAFETY: null attributes and name create an anonymous
-        // job owned by the returned handle.
-        let job = unsafe { CreateJobObjectW(std::ptr::null_mut(), std::ptr::null()) };
+        // Inheritable so the worker receives its own copy of
+        // the handle and can prove assignment to this exact
+        // job; the broker's handle list still names exactly
+        // which handles the worker inherits.
+        let mut attributes = SecurityAttributes { length: std::mem::size_of::<SecurityAttributes>() as u32, security_descriptor: std::ptr::null_mut(), inherit_handle: 1 };
+        // SAFETY: attributes is live for the call and a null
+        // name creates an anonymous job owned by the returned
+        // handle.
+        let job = unsafe { CreateJobObjectW(&mut attributes, std::ptr::null()) };
         if job.is_null() {
             return Err(os_error("CreateJobObjectW"));
         }
@@ -1861,6 +1881,7 @@ mod windows {
             wide(OsString::from("--sandbox-worker").as_os_str()),
             wide(OsString::from(format!("--sandbox-ipc-read={}", ipc_in_read.raw() as usize)).as_os_str()),
             wide(OsString::from(format!("--sandbox-ipc-write={}", ipc_out_write.raw() as usize)).as_os_str()),
+            wide(OsString::from(format!("--sandbox-job={}", job.raw() as usize)).as_os_str()),
         ];
         args.extend(request.worker_args.iter().map(|arg| wide(arg.as_os_str())));
         let mut command_line = windows_command_line(&args);
@@ -1890,7 +1911,7 @@ mod windows {
 
         // Inherit exactly the worker handles, nothing else the
         // broker happens to hold.
-        let mut child_handles: Vec<Handle> = vec![stdin.raw(), stdout_write.raw(), stderr_write.raw(), ipc_in_read.raw(), ipc_out_write.raw()];
+        let mut child_handles: Vec<Handle> = vec![stdin.raw(), stdout_write.raw(), stderr_write.raw(), ipc_in_read.raw(), ipc_out_write.raw(), job.raw()];
         let mut attribute_size = 0usize;
         // SAFETY: the first call sizes the attribute list; a
         // null list with a live size slot is the documented
@@ -2090,22 +2111,33 @@ mod windows {
     /// stay in-process on Windows and are named unavailable in
     /// the report; a worker outside a job, or in a job without
     /// the required limits, fails by name and no guest runs.
-    pub fn harden_worker(_request: &HardenRequest) -> Result<WorkerHardening, String> {
+    pub fn harden_worker(request: &HardenRequest) -> Result<WorkerHardening, String> {
+        // The broker passes its job handle by inheritance.
+        // Proving assignment to that exact job is the point:
+        // IsProcessInJob and QueryInformationJobObject both
+        // reject a null handle, and "in some job" would prove
+        // nothing about the broker's limits.
+        let Some(job_value) = request.job_handle.filter(|handle| *handle != 0) else {
+            return Err("worker has no broker job object handle; refusing to run guest code".to_string());
+        };
+        let job = OwnedHandle(job_value as Handle);
         let mut in_job = 0i32;
-        // SAFETY: null process means the current process and
-        // null job means any job; in_job is a live out slot.
-        if unsafe { IsProcessInJob(std::ptr::null_mut(), std::ptr::null_mut(), &mut in_job) } == 0 {
+        // SAFETY: GetCurrentProcess returns the current-process
+        // pseudo handle (never closed), job is the inherited
+        // broker job handle owned by this function, and in_job
+        // is a live out slot.
+        if unsafe { IsProcessInJob(GetCurrentProcess(), job.raw(), &mut in_job) } == 0 {
             return Err(os_error("IsProcessInJob"));
         }
         if in_job == 0 {
-            return Err("worker is not in a Windows job object; refusing to run guest code".to_string());
+            return Err("worker is not in the broker Windows job object; refusing to run guest code".to_string());
         }
         let mut info = JobExtendedLimits::default();
-        // SAFETY: null job queries the job this process belongs
-        // to; info is a live struct of the exact ABI size.
+        // SAFETY: job is the live inherited handle proven
+        // above; info is a live struct of the exact ABI size.
         if unsafe {
             QueryInformationJobObject(
-                std::ptr::null_mut(),
+                job.raw(),
                 JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
                 (&mut info as *mut JobExtendedLimits).cast(),
                 std::mem::size_of::<JobExtendedLimits>() as u32,
@@ -2121,6 +2153,11 @@ mod windows {
                 info.basic.limit_flags, info.basic.active_process_limit
             ));
         }
+        // Proof done: close the worker's copy so the broker's
+        // handle is the sole owner and kill-on-job-close stays
+        // tied to broker death. The job itself keeps holding
+        // this process; closing a handle does not unassign it.
+        drop(job);
         Ok(WorkerHardening {
             landlock: "unavailable-windows".to_string(),
             seccomp: "unavailable-windows".to_string(),
