@@ -210,17 +210,36 @@ speed, measure before you commit to it. If your workload is
 many independent guest runs, one VM per host thread scales
 the normal way, sharing one parsed dex between them.
 
-Two lifetime rules are not optional:
+Vm lifecycle, plainly:
 
-- Guest threads hold a raw pointer to their `Vm`. Join them
-  with `dalvikvm::threading::join_all_threads` before
-  dropping the `Vm`; dropping it while a guest thread runs
-  is a use-after-free.
+- Guest threads hold the `Vm` address. Keep the `Vm` at a
+  stable address (Box it) once guest threads have started;
+  do not move it while they live.
+- `vm.shutdown()` ends the lifecycle: executor pools stop,
+  blocked guest threads wake, busy guest threads abort at
+  the next interpreter checkpoint, and every guest thread,
+  daemon included, is joined. Dropping the `Vm` runs
+  shutdown, so no manual join is needed. Shutdown is
+  idempotent and terminal: executing afterwards traps with
+  `dalvikvm::vm::VmShutdown`, and starting a new guest
+  thread fails by name. Call shutdown from the owning host
+  thread while it is not executing guest code. A guest
+  thread blocked in a host native call (socket or file I/O)
+  is joined only after that call returns.
 - After a guest thread panics, do not reuse the `Vm`. Drop
   it and build a fresh one.
 
-A non-daemon guest thread that never finishes keeps the
-process alive, as in Java. Daemon threads do not.
+A non-daemon guest thread that never finishes keeps the CLI
+process alive, as in Java. Daemon threads do not. For an
+embedded `Vm`, shutdown and drop join both kinds.
+
+Three typed host traps can unwind out of guest execution.
+They are distinct payload types, never guest exceptions:
+`SandboxTrap` means sandbox policy denied or quota-trapped
+the guest, `ExecutionBudgetExceeded` means the execution
+budget ran out, and `VmShutdown` means the host ended the
+Vm lifecycle. `dalvikvm::vm::VmTrap::from_payload` matches
+a `catch_unwind` payload against all three in one place.
 
 ## Resource limits
 
