@@ -41,11 +41,11 @@ cargo test --workspace --release --tests
 
 Three tiers, described in `tests/README.md`:
 
-- `tests/behavior.rs` - real programs, output diffed byte-for-byte
+- `crates/dalvikvm-cli/tests/it/behavior.rs` - real programs, output diffed byte-for-byte
   against a JDK. New behavior coverage belongs here.
-- `tests/native_test.rs` / `tests/native_fixes.rs` - unit tests that
+- `tests/it/native_test.rs` / `tests/it/native_fixes.rs` - unit tests that
   pin one native method at a time.
-- `tests/vm_test.rs` / `tests/unimplemented_native_test.rs` - small
+- `tests/it/vm_test.rs` / `tests/it/unimplemented_native_test.rs` - small
   pins for VM-level decisions.
 
 ### Adding behavior coverage
@@ -55,7 +55,7 @@ Three tiers, described in `tests/README.md`:
 2. Regenerate with `scripts/regenerate_fixtures.py` (needs `JDK_HOME` and
    `ANDROID_BUILD_TOOLS` set in the environment) to produce the `.dex` and
    `.expected` files.
-3. Add the test to `tests/behavior.rs`.
+3. Add the test to `crates/dalvikvm-cli/tests/it/behavior.rs`.
 
 Never hand-edit a `.dex` or `.expected` file. `.expected` is captured
 JDK output. If the VM disagrees with it, fix the VM.

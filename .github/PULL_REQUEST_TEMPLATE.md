@@ -5,7 +5,7 @@ there is one.
 **Tested how?**
 
 - [ ] `cargo test --release --tests` passes
-- [ ] New behavior has a fixture in `tests/behavior.rs`, or say below
+- [ ] New behavior has a fixture in `crates/dalvikvm-cli/tests/it/behavior.rs`, or say below
       why it cannot
 - [ ] Speed change: A/B numbers on the same workload, baseline named
 - [ ] `COMPATIBILITY.md` updated if the implemented surface changed
