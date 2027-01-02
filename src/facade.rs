@@ -127,7 +127,9 @@ fn supported_return(desc: &str) -> bool {
 /// Validate every argument and plan register words without
 /// allocating: `String` slots stay placeholder 0 with their text
 /// listed for allocation after class initialization succeeds.
-fn plan_args<'a>(identity: &str, params: &[&str], args: &'a [Value]) -> Result<(Vec<u32>, Vec<(usize, &'a str)>), CallStaticError> {
+type ArgPlan<'a> = (Vec<u32>, Vec<(usize, &'a str)>);
+
+fn plan_args<'a>(identity: &str, params: &[&str], args: &'a [Value]) -> Result<ArgPlan<'a>, CallStaticError> {
     if params.len() != args.len() {
         return Err(value_error(format!("Value conversion failed for {identity}: expected {} arguments, got {}", params.len(), args.len())));
     }
