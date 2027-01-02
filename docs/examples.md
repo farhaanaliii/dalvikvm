@@ -8,8 +8,12 @@ them from the repository root. The first six need no file
 and no arguments; the last two read a dex file.
 
 > [!IMPORTANT]
-> All examples build against beta.1: smali, builder,
-> structs, raw opcodes and the dex library surface.
+> The examples build against this repository checkout.
+> The facade (`Vm::builder`, `run_main`, `call_static`
+> with `Value`) and the smali, builder, structs, and raw
+> opcode front doors are newer than the downloadable
+> beta.1 binary, so pin a git revision, not the beta.1
+> tag, when copying them into your own crate.
 
 Use `--release`. Interpreter examples in a debug build
 still work, they just run at debug speed, which tells you
@@ -176,15 +180,19 @@ boom() surfaced in Rust as Err: java.lang.RuntimeException: boom from a hand-bui
 ```
 
 Calls individual guest methods from host Rust on the same
-hand-built dex and reads the results back: an `int`, a
-`String` object on the VM heap, and a thrown exception
+hand-built dex and reads the results back: an `int` and a
+`String`, both as `dalvikvm::Value`, and a thrown exception
 surfacing as the `Err` of `call_static`, named, not
 swallowed and not unwinding through your program. Running a
 `main` class is the simple case; this is the direction
 embedders usually want. Arguments and returns travel as
-register words, wide values (`long`, `double`) as pairs,
-and object references as heap ids. The conventions, and
-what an unimplemented native looks like from Rust, are in
+the narrow `Value` type only: primitives, `String`, and
+`Null`, converted exactly with no widening. No other guest
+object or array crosses in either direction, and no heap
+id is exposed to the host or accepted back; a mismatch or
+an unsupported return type fails by name before any guest
+code runs. The conventions, and what an unimplemented
+native looks like from Rust, are in
 [Embedding in Rust](embedding.md).
 [Source](https://github.com/farhaanaliii/dalvikvm/blob/main/examples/invoke_method.rs)
 
@@ -310,8 +318,9 @@ That is the six examples that need no input file.
 `inspect_dex` and `run_dex` above use repository fixture
 dex files with exact output shown there. Running them all
 is a smoke test, not a test suite; use
-`cargo test --profile fast-release --tests` for that, and
-`cargo test --release --tests` as the final gate.
+`cargo test --workspace --profile fast-release --tests`
+for that, and `cargo test --workspace --release --tests`
+as the final gate.
 
 ## When an example does not run
 

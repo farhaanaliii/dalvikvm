@@ -76,7 +76,7 @@ Gaps that must be decided, in order:
 
 None of the three belongs in the instruction stream. Current tree
 state, for reference: `CodeItem` carries `debug_info_off`, `tries`,
-and `handlers` beside `insns` (`src/dex.rs`), handlers store code-unit
+and `handlers` beside `insns` (`crates/dalvikvm-dex`), handlers store code-unit
 addresses and type pool indexes, annotations are parsed into
 `EncodedAnnotation` with string type names and a `HashMap` of values.
 The IR spec moves each to a side table keyed by instruction index or

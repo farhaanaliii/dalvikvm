@@ -133,11 +133,11 @@ text. The IR shape is specified in
 ```mermaid
 flowchart LR
     CP["Classpath<br/>.dex/.smali, jar/apk, directory"] --> Load["Classpath loader<br/>ZIP directory cache"]
-    Load --> Dex["DexFile<br/>parsed tables (src/dex.rs)"]
+    Load --> Dex["DexFile<br/>parsed tables (crates/dalvikvm-dex)"]
     Load --> Reg["Class registry<br/>interned class ids"]
-    Dex --> Pre["Predecode<br/>PredecodedCode (src/opcode.rs)"]
+    Dex --> Pre["Predecode<br/>PredecodedCode (crates/dalvikvm-ir)"]
     Pre --> Cache["Baked caches<br/>callsite, type, alloc, field"]
-    Cache --> Interp["Register interpreter<br/>(src/interp.rs)"]
+    Cache --> Interp["Register interpreter<br/>(src/interp)"]
     Reg --> Interp
     Interp --> DexM["Dex method<br/>register frame"]
     Interp --> Target["Resolved native target<br/>body plus proof"]
@@ -357,7 +357,11 @@ Programs sometimes check who they are running on. `java.vm.name` is `Dalvik` and
 
 ## Use as a Library
 
-The same engine is exposed as a Rust library crate: DEX parsing (`dalvikvm::dex`), the virtual machine (`dalvikvm::vm`), and the interpreter (`dalvikvm::interp`). A program can parse dex bytes, load them into a `Vm`, and execute methods directly - the dex never has to exist as a file. The `embed_dex` and `invoke_method` examples below show that end to end.
+The same engine is exposed as a Rust library. The supported embedding API is the narrow facade at the crate root: `Vm::builder()` (dex, properties, heap/stack limits, execution budget, captured stdout, sandbox limits), `Vm::run_main`, and `Vm::call_static` through the narrow `dalvikvm::Value` type (primitives, `String`, and `Null`; no heap ids cross the boundary), plus `dalvikvm::dex` to parse and inspect dex and `dalvikvm::ir` to build programs directly. Guest exceptions and host traps (sandbox, budget, shutdown) come back as distinct typed errors, never panics. A program can parse dex bytes, load them into a boxed `Vm`, and execute methods directly - the dex never has to exist as a file. The `embed_dex` and `invoke_method` examples below show that end to end, and [Embedding in Rust](docs/embedding.md) is the full guide.
+
+Under the facade the code is four workspace crates versioned in lockstep, none published to crates.io (`publish = false` in every manifest): `dalvikvm-ir` (canonical IR, builder, predecode, no dependencies), `dalvikvm-dex` (parsed dex model and frontend, depends on the IR crate), `dalvikvm-smali` (smali frontend, depends on the IR crate), and `dalvikvm` itself (runtime, native class library, sandbox, CLI; re-exports the others). Depend on the top crate by git revision, pinned to the revision you tested; the split is for build and boundary clarity, not a separate release train, and a packaged `.crate` of the root alone is not a supported route because the path dependencies live beside it in the workspace.
+
+Cargo features: `default = ["cli", "smali"]`. The `cli` feature builds the binary and implies `smali`, because the CLI loads `.smali` classpath entries. An embedder who only runs dex or IR can set `default-features = false` and get the runtime without the binary or the smali crate; add `features = ["smali"]` back if guest code arrives as smali text.
 
 Smali source can be embedded the same way. `dalvikvm::smali!` takes a string literal and expands only to `dalvikvm::parse_smali`, so it uses the same smali frontend, canonical IR, Program validation, and `smali line N:` errors, with no second parser and no writer:
 
@@ -367,11 +371,12 @@ let dex = dalvikvm::smali!(".class public LHello;\n.super Ljava/lang/Object;\n")
 
 Programs can also be built without any frontend. `dalvikvm::ir::ProgramBuilder` builds the same canonical `Program` the dex and smali frontends emit, and the `Program`, `ClassDef`, and `MethodDef` structs can be filled in directly when tables already exist in that shape. `DexFile::from_program` turns either into a runnable dex image in memory. There is still no dex writer: nothing here emits a `.dex` file.
 
-The `examples/` directory shows the API end to end, smallest first. The first five need no file and no arguments; each one is standalone, carries its whole run sequence, and states its expected output at the top. Pick by what you already have: smali text, a program to generate from Rust, tables in IR shape, dex bytes, or a dex file.
+The `examples/` directory shows the API end to end, smallest first. The first six need no file and no arguments; each one is standalone, carries its whole run sequence, and states its expected output at the top. Pick by what you already have: smali text, a program to generate from Rust, tables in IR shape, dex bytes, or a dex file.
 
 - `smali_hello` - tiny first example, embed smali source with `smali!` and run its `main`, prints `hello`: `cargo run --example smali_hello`
 - `hello_builder` - build a Hello program with the fluent IR builder (`dalvikvm::ir::ProgramBuilder`), no dex file and no smali, run it through `DexFile::from_program`, prints `Hello, world!`: `cargo run --example hello_builder`
 - `hello_structs` - advanced, the same Hello from the IR structs directly (`Program`, `ClassDef`, `MethodDef`, hand-interned tables), for embedders who already hold tables in that shape, prints `hello`: `cargo run --example hello_structs`
+- `hello_raw` - advanced, the same Hello emitted by frozen IR opcode number through `method.raw(...)`, prints `hello from raw opcodes`: `cargo run --example hello_raw`
 - `embed_dex` - advanced, build a tiny dex in Rust code and run it, no dex file involved: `cargo run --example embed_dex`
 - `invoke_method` - advanced, call methods on a code-built dex from Rust, read `int` and `String` results back, and see Java exceptions surface as Rust errors: `cargo run --example invoke_method`
 - `inspect_dex` - print a dex file's structure (classes, methods, strings), using the dex this repository ships: `cargo run --example inspect_dex -- tests/fixtures/ir/Hello.dex`
@@ -382,7 +387,7 @@ The `examples/` directory shows the API end to end, smallest first. The first fi
 Behavior fixtures diff dalvikvm output against a real JDK, byte for byte. That is proof for the covered programs, not full JDK parity. The suite has 684 tests, including 126 behavior fixtures, unit and integration tests, and hostile-input security regression suites:
 
 ```bash
-cargo test --release --tests
+cargo test --workspace --release --tests
 ```
 
 Fixture coverage includes:

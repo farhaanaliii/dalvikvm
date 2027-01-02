@@ -19,7 +19,7 @@ entries inside them.
   properties and exit codes, real tools, the full command line.
 - [Classpath](classpath.md): entry forms, order, duplicates and
   shadowing, resources, multi-dex, loading caps, what does not load.
-- [Examples](examples.md): the seven standalone Rust examples,
+- [Examples](examples.md): the eight standalone Rust examples,
   smallest first, with exact output.
 
 ## Embed

@@ -30,13 +30,13 @@ source change recompiles the whole crate on one thread and relinks every
 test binary. That is for shipped binaries and benchmarks, not iteration.
 
 ```sh
-cargo test --profile fast-release --tests
+cargo test --workspace --profile fast-release --tests
 ```
 
 Final gate before merging, and all performance numbers, use release:
 
 ```sh
-cargo test --release --tests
+cargo test --workspace --release --tests
 ```
 
 Three tiers, described in `tests/README.md`:
@@ -66,7 +66,11 @@ Runnable examples live in `examples/`. The README library
 section is the one list of what each shows and how to run it;
 keep that list current in the same commit as any example
 change instead of restating it here. Examples must keep
-compiling: `cargo check --release --examples`.
+compiling: `cargo check --workspace --release --examples`.
+The library feature matrix must also stay clean:
+`cargo check --no-default-features --lib` and
+`cargo check --no-default-features --features smali --lib`.
+CI runs both, plus the six no-input examples.
 
 ## Coding conventions
 

@@ -1,7 +1,7 @@
 # Opcode coverage checklist
 
 Status: spec only, no code. Base checked against the `Opcode` enum in
-`src/opcode.rs` on dev. Direction: dex and smali frontends lower into one
+`crates/dalvikvm-ir/src/opcode.rs` on dev. Direction: dex and smali frontends lower into one
 canonical IR, no writers, IR carries no offsets or pool indexes, branches
 are instruction indexes, references are interned ids, linking is lazy.
 
@@ -299,7 +299,7 @@ and must preserve try-range and handler semantics of both halves.
 Reproduce the count from the enum, do not trust this file:
 
 ```sh
-grep -cE '^\s+[A-Z][A-Za-z0-9]+ = 0x' src/opcode.rs   # 194 collapsed variants
+grep -cE '^\s+[A-Z][A-Za-z0-9]+ = 0x' crates/dalvikvm-ir/src/opcode.rs   # 194 collapsed variants
 python3 scripts/gen-opcode-table.py --check   # 256 rows, all values
 ```
 

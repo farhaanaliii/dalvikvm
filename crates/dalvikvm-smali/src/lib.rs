@@ -2,11 +2,11 @@
 //!
 //! Pipeline: text -> lexer -> parser -> AST -> canonical
 //! `dalvikvm_ir::Program` via [`lower`], the same IR the dex
-//! frontend emits. Minimal slice: class, super, source,
-//! implements, field, method, registers/locals, labels, and
-//! the mnemonic families in `lower`; anything else fails
-//! visibly by name. Annotations, try/catch, param, line, and
-//! local directives are not parsed yet.
+//! frontend emits. Class, super, source, implements, field,
+//! method, registers/locals, labels, annotations, try/catch,
+//! param, line, and local directives, payloads, and the
+//! mnemonic families in `lower` all lower into the same IR
+//! dex produces; anything unsupported fails visibly by name.
 
 pub mod lexer;
 pub mod lower;
