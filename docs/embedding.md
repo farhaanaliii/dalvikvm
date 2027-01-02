@@ -123,9 +123,16 @@ the `Vm` executes, and a workload behaves the same through
 every door.
 
 One parsed dex may be shared across `Vm` instances: wrap it
-in `Arc`, clone the `Arc` into each `Vm` with `add_dex`,
-and per-dex caches that hold VM-local ids re-resolve when a
-different `Vm` reads them. Parse once, run many.
+in `Arc`, clone the `Arc` into each `Vm` with `add_dex`.
+`DexFile` is the parsed model only: header, tables, class
+definitions with annotations and static values, and the common
+IR program. It holds no VM-local ids, so it can be inspected
+without a `Vm` (`class_names`, `find_class`, `get_field`,
+`get_method`, and the public tables). Everything a `Vm`
+resolves at runtime against a dex, interned string ids, class
+object ids, and static field slots, lives in that `Vm`'s own
+runtime state, so sharing a parsed dex never shares ids or
+slots between `Vm` instances. Parse once, run many.
 
 ## Calling guest methods
 
