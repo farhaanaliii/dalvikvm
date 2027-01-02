@@ -371,7 +371,7 @@ let dex = dalvikvm::smali!(".class public LHello;\n.super Ljava/lang/Object;\n")
 
 Programs can also be built without any frontend. `dalvikvm::ir::ProgramBuilder` builds the same canonical `Program` the dex and smali frontends emit, and the `Program`, `ClassDef`, and `MethodDef` structs can be filled in directly when tables already exist in that shape. `DexFile::from_program` turns either into a runnable dex image in memory. There is still no dex writer: nothing here emits a `.dex` file.
 
-The `examples/` directory shows the API end to end, smallest first. The first six need no file and no arguments; each one is standalone, carries its whole run sequence, and states its expected output at the top. Pick by what you already have: smali text, a program to generate from Rust, tables in IR shape, dex bytes, or a dex file.
+The `examples/` directory shows the API end to end, smallest first. The first seven need no file and no arguments; each one is standalone, carries its whole run sequence, and states its expected output at the top. Pick by what you already have: smali text, a program to generate from Rust, tables in IR shape, dex bytes, or a dex file.
 
 - `smali_hello` - tiny first example, embed smali source with `smali!` and run its `main`, prints `hello`: `cargo run --example smali_hello`
 - `hello_builder` - build a Hello program with the fluent IR builder (`dalvikvm::ir::ProgramBuilder`), no dex file and no smali, run it through `DexFile::from_program`, prints `Hello, world!`: `cargo run --example hello_builder`
@@ -379,6 +379,7 @@ The `examples/` directory shows the API end to end, smallest first. The first si
 - `hello_raw` - advanced, the same Hello emitted by frozen IR opcode number through `method.raw(...)`, prints `hello from raw opcodes`: `cargo run --example hello_raw`
 - `embed_dex` - advanced, build a tiny dex in Rust code and run it, no dex file involved: `cargo run --example embed_dex`
 - `invoke_method` - advanced, call methods on a code-built dex from Rust, read `int` and `String` results back, and see Java exceptions surface as Rust errors: `cargo run --example invoke_method`
+- `sandbox_limits` - run untrusted guest code under deny-host sandbox limits (fuel, deadline, output, captured stdout) and see a loop and a host file read stop as distinct typed traps: `cargo run --example sandbox_limits`
 - `inspect_dex` - print a dex file's structure (classes, methods, strings), using the dex this repository ships: `cargo run --example inspect_dex -- tests/fixtures/ir/Hello.dex`
 - `run_dex` - run a dex file's `main` method with command-line arguments, using the same shipped dex, prints `hello`: `cargo run --example run_dex -- tests/fixtures/ir/Hello.dex Hello`
 

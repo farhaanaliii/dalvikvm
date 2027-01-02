@@ -4,7 +4,7 @@ Smallest first. Each example is one standalone file in the
 repository `examples/` folder, carrying its whole run
 sequence, so one file shows the full path from input to a
 running guest. Clone the repository once, then run any of
-them from the repository root. The first six need no file
+them from the repository root. The first seven need no file
 and no arguments; the last two read a dex file.
 
 > [!IMPORTANT]
@@ -196,7 +196,27 @@ native looks like from Rust, are in
 [Embedding in Rust](embedding.md).
 [Source](https://github.com/farhaanaliii/dalvikvm/blob/main/examples/invoke_method.rs)
 
-## 7. Inspect a dex file
+## 7. Sandbox limits
+
+```bash
+$ cargo run --release -q --example sandbox_limits
+captured stdout: "hello from the sandbox\n"
+loop stopped by trap kind: fuel
+host file stopped by trap kind: file
+```
+
+Runs untrusted guest code under deny-host sandbox limits
+installed on the builder: fuel, deadline, output cap, and
+captured stdout. Any `sandbox_*` builder call installs the
+deny-host policy first, then applies that limit. A guest
+loop stops on fuel and a host file read stops on file
+policy, both as distinct typed traps the guest cannot
+catch, never panics and never silent success. This is
+in-process policy, not OS isolation; the process sandbox
+form and its limits are in [Embedding in Rust](embedding.md).
+[Source](https://github.com/farhaanaliii/dalvikvm/blob/main/examples/sandbox_limits.rs)
+
+## 8. Inspect a dex file
 
 ```bash
 $ cargo run --release -q --example inspect_dex -- tests/fixtures/ir/Hello.dex
@@ -222,7 +242,7 @@ the quick check that a dex is what you think it is before
 you run it: right version, right classes, plausible size.
 [Source](https://github.com/farhaanaliii/dalvikvm/blob/main/examples/inspect_dex.rs)
 
-## 8. Run a dex file
+## 9. Run a dex file
 
 ```bash
 $ cargo run --release -q --example run_dex -- tests/fixtures/ir/Hello.dex Hello
@@ -291,6 +311,7 @@ the program shape itself.
 | Emit one instruction by IR opcode number | `hello_raw` |
 | Execute dex you received as bytes | `embed_dex` |
 | Call guest methods and handle errors | `invoke_method` |
+| Run untrusted guest code with limits | `sandbox_limits` |
 | Check a dex file's structure | `inspect_dex` |
 | Run a dex file from Rust | `run_dex` |
 
@@ -312,9 +333,13 @@ $ cargo run --release -q --example invoke_method
 add(19, 23) = 42
 greet() = "Hello from a hand-built dex!"
 boom() surfaced in Rust as Err: java.lang.RuntimeException: boom from a hand-built dex
+$ cargo run --release -q --example sandbox_limits
+captured stdout: "hello from the sandbox\n"
+loop stopped by trap kind: fuel
+host file stopped by trap kind: file
 ```
 
-That is the six examples that need no input file.
+That is the seven examples that need no input file.
 `inspect_dex` and `run_dex` above use repository fixture
 dex files with exact output shown there. Running them all
 is a smoke test, not a test suite; use

@@ -112,7 +112,7 @@ jobs:
         shell: bash
         run: |
           cargo check --locked --workspace --release --examples
-          for example in smali_hello hello_builder hello_structs hello_raw embed_dex invoke_method; do
+          for example in smali_hello hello_builder hello_structs hello_raw embed_dex invoke_method sandbox_limits; do
             cargo run --locked --release -q --example "$example"
           done
           cargo run --locked --release -q --example inspect_dex -- tests/fixtures/ir/Hello.dex

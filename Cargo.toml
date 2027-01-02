@@ -72,3 +72,7 @@ strip = false
 [[example]]
 name = "smali_hello"
 required-features = ["smali"]
+
+[[example]]
+name = "sandbox_limits"
+required-features = ["smali"]

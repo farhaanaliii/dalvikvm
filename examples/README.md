@@ -4,7 +4,7 @@ Run these from the repository root. Start at the top and stop when
 one matches what you already have: smali text, a program to generate
 from Rust, tables in IR shape, dex bytes, or a dex file.
 
-The first six need no file and no arguments. Each one is standalone
+The first seven need no file and no arguments. Each one is standalone
 and carries its whole run sequence, so one file shows the full path
 from input to a running `main`. The facade examples use
 `Vm::builder()`, `vm.run_main(...)`, and `vm.call_static(...)`.
@@ -113,7 +113,26 @@ greet() = "Hello from a hand-built dex!"
 boom() surfaced in Rust as Err: java.lang.RuntimeException: boom from a hand-built dex
 ```
 
-## 7. Inspect a dex file: [inspect_dex.rs](inspect_dex.rs)
+## 7. Sandbox limits: [sandbox_limits.rs](sandbox_limits.rs)
+
+Run untrusted guest code under deny-host sandbox limits:
+fuel, deadline, output cap, and captured stdout. A guest
+loop and a host file read stop as distinct typed traps,
+never panics. In-process policy, not OS isolation.
+
+```sh
+cargo run --example sandbox_limits
+```
+
+Expected output:
+
+```text
+captured stdout: "hello from the sandbox\n"
+loop stopped by trap kind: fuel
+host file stopped by trap kind: file
+```
+
+## 8. Inspect a dex file: [inspect_dex.rs](inspect_dex.rs)
 
 Print a dex file's structure: version, table counts, and the classes
 it defines. Reads only, runs nothing.
@@ -138,7 +157,7 @@ defined classes:
   LHello;
 ```
 
-## 8. Run a dex file: [run_dex.rs](run_dex.rs)
+## 9. Run a dex file: [run_dex.rs](run_dex.rs)
 
 Run a dex file's `main` method with command-line arguments. The class
 name may be dotted (`com.example.Main`) or a descriptor
