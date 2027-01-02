@@ -155,26 +155,42 @@ boom() surfaced in Rust as Err: java.lang.RuntimeException: boom from a hand-bui
 ```
 
 `vm.call_static(class, method, signature, args)` calls one
-static method by exact descriptor signature, for example
-`vm.call_static("LExample;", "add", "(II)I", &[19, 23])`,
-initializing the class first. Arguments travel as register
-words in a `&[u32]` slice, in declaration order. Wide values
-(`long`, `double`) occupy two words, low word first. Object
-references are heap ids, with 0 as null. The return is a
-`u64`: narrow values in the low word, wide values packed
-whole, object references as their heap id. Reading a
-returned `String` back is one facade call:
+static method by exact descriptor signature, initializing
+the class first. Arguments and the return cross through the
+narrow `dalvikvm::Value` type, never as register words or
+heap ids:
 
 ```rust
-let object_id = vm.call_static("LExample;", "greet", "()Ljava/lang/String;", &[]).unwrap();
-println!("greet() = \"{}\"", vm.string_value(object_id as u32).unwrap());
-``` Guest failures
-stay guest failures: a thrown Java exception surfaces as
-`ExecuteError::Guest`, naming the throwable, and does not
-unwind through your program. An unimplemented
-native fails the same way, by name with the full signature,
-so an embedder can tell "guest said no" apart from "VM
-cannot do this yet". Nothing returns a silent fake success.
+use dalvikvm::Value;
+
+let sum = vm.call_static("LExample;", "add", "(II)I", &[Value::Int(19), Value::Int(23)]).unwrap();
+assert_eq!(sum, Value::Int(42));
+let greeting = vm.call_static("LExample;", "greet", "()Ljava/lang/String;", &[]).unwrap();
+assert_eq!(greeting, Value::String("hi".to_string()));
+```
+
+`Value` covers `Void`, `Boolean`, `Byte`, `Char`, `Short`,
+`Int`, `Long`, `Float`, `Double`, `String`, and `Null`.
+Conversion is exact, with no widening: `Value::Int` does not
+fit a `long` parameter, and `Value::String` fits only a
+`String` parameter. `Value::Null` fits any reference or
+array parameter, and a guest `String` method returning null
+comes back as `Value::Null`. No other guest object or array
+crosses this door, in either direction, so no heap id can
+leak to the host or be forged back in. A method returning
+another object or array type, a wrong argument count, or a
+type mismatch fails by name as
+`CallStaticError::Value(ValueError)` before class
+initialization, argument allocation, or guest execution:
+the guest method does not run and no heap object is
+allocated for the failed call. Guest failures stay guest
+failures inside `CallStaticError::Execute`: a thrown Java
+exception surfaces as `ExecuteError::Guest`, naming the
+throwable, and does not unwind through your program. An
+unimplemented native fails the same way, by name with the
+full signature, so an embedder can tell "guest said no"
+apart from "VM cannot do this yet" and from "host passed
+the wrong `Value`". Nothing returns a silent fake success.
 
 ## Errors stay honest
 
@@ -241,7 +257,11 @@ A non-daemon guest thread that never finishes keeps the CLI
 process alive, as in Java. Daemon threads do not. For an
 embedded `Vm`, shutdown and drop join both kinds.
 
-`run_main` and `call_static` return `dalvikvm::ExecuteError`. `ExecuteError::Guest` is a
+`run_main` returns `dalvikvm::ExecuteError`, and
+`call_static` returns `dalvikvm::CallStaticError`, whose
+`Execute` variant carries that same `ExecuteError` and
+whose `Value` variant is the host conversion failure
+above. `ExecuteError::Guest` is a
 Java-visible failure: a thrown guest exception or an
 unimplemented native, named in the `VmError`.
 `ExecuteError::Trap` is a host trap, one of three distinct
@@ -249,7 +269,7 @@ unimplemented native, named in the `VmError`.
 `VmTrap::Sandbox` means sandbox policy denied or
 quota-trapped the guest, `VmTrap::Budget` means the execution
 budget ran out, and `VmTrap::Shutdown` means the host ended
-the Vm lifecycle. Neither channel reaches you as a panic;
+the Vm lifecycle. No channel reaches you as a panic;
 there is no `catch_unwind` in the embedding contract.
 
 ## Resource limits

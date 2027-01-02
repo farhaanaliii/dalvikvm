@@ -98,7 +98,7 @@ Hello from a hand-built dex!
 
 Advanced. Call individual methods on the same hand-built dex from
 Rust and read the results back: an `int`, a `String` read back with
-`vm.string_value(...)`, and a thrown exception surfacing
+the narrow `Value` conversion, and a thrown exception surfacing
 as the `Err` of `call_static`.
 
 ```sh
