@@ -14,14 +14,23 @@ you tested. It is not a crates.io release:
 dalvikvm = { git = "https://github.com/farhaanaliii/dalvikvm", rev = "eb4c3dd03d317cd76d70ae9945d67c66dc1b8769" }
 ```
 
-The supported embedding API is four modules: `dex` (parse
-and inspect dex, convert IR), `vm` (the virtual machine and
-heap), `interp` (execute methods, initialize classes) and,
-`ir` (build programs directly). Every other module
-is an implementation detail whose types carry invariants
-safe code must not forge; they are hidden or crate-private
-and may change without notice. This release exposes `dex`, `vm`, `interp` and `ir`,
-including the builder and the `smali!` macro.
+The supported embedding API is the narrow facade at the
+crate root: `Vm::builder()` with sandbox limits,
+`Vm::run_main`, and `Vm::call_static`, plus `dex` (parse
+and inspect dex, convert IR) and `ir` (build programs
+directly). The wide `vm` and `interp` modules stay
+reachable for advanced use, but they are doc-hidden
+implementation detail whose types carry invariants safe
+code must not forge, and they may change without notice.
+
+Cargo features: `default = ["cli", "smali"]`. The `cli`
+feature builds the binary and implies `smali`, because the
+CLI loads `.smali` classpath entries. The `smali` feature
+is the smali text front door (`parse_smali`, `smali!`).
+An embedder who only runs dex or IR can set
+`default-features = false` and get the runtime without
+the binary or the smali crate; add `features = ["smali"]`
+back if guest code arrives as smali text.
 
 Under those paths the code is four workspace crates, all
 versioned in lockstep at the release version and none
@@ -44,29 +53,7 @@ only; beta.1 has no smali macro). It executes the guest
 ```rust
 use std::sync::Arc;
 
-use dalvikvm::dex::DexFile;
-use dalvikvm::interp::{ensure_class_initialized, execute_method};
-use dalvikvm::vm::{ArrayData, DalvikObject, Vm, intern_class_name};
-
-fn run_main(dex: &Arc<DexFile>, class_desc: &str) {
-    let mut vm = Vm::new();
-    vm.add_dex(Arc::clone(dex));
-
-    let def = dex.find_class(class_desc).unwrap();
-    let main = def.direct_methods.iter()
-        .find(|m| dex.get_method(m.method_idx).unwrap().1 == "main")
-        .unwrap();
-    let proto = dex.get_method(main.method_idx).unwrap().2.clone();
-    let code = Arc::clone(main.code.as_ref().unwrap());
-
-    let args = vm.heap.alloc(DalvikObject::Array {
-        element_type: intern_class_name("Ljava/lang/String;"),
-        data: ArrayData::Object(Vec::new()),
-    });
-
-    ensure_class_initialized(&mut vm, class_desc).unwrap();
-    execute_method(&mut vm, dex, class_desc, "main", &proto, &code, &[args]).unwrap();
-}
+use dalvikvm::Vm;
 
 fn main() {
     let dex = Arc::new(dalvikvm::smali!(r#"
@@ -81,18 +68,23 @@ fn main() {
 .end method
 "#).unwrap());
 
-    run_main(&dex, "LHello;");
+    let mut vm = Vm::builder().dex(dex).build();
+    vm.run_main("LHello;", &[]).unwrap();
 }
 ```
 
-Read the run sequence once and every example is familiar:
-build a `Vm`, give it the dex with `add_dex`, find the
-class and method, allocate the `String[]` argument array on
-the VM heap, initialize the class so static initializers
-run exactly once in superclass-first order, then execute.
-Class initialization is explicit here because you are the
-launcher; `ensure_class_initialized` is the same entry the
-CLI uses before calling `main`.
+That is the whole run sequence. The builder hands back a
+boxed `Vm`, because guest threads hold the `Vm` address and
+a boxed value keeps a stable address without the embedder
+remembering the rule. `run_main` takes a dotted name or a
+descriptor plus the guest `String[]` arguments, finds
+`public static void main(String[])`, initializes the class
+so static initializers run exactly once in superclass-first
+order, and executes. A missing class or main is a named
+guest error, never a panic. Builder options cover system
+properties, heap and stack limits, an execution budget,
+captured stdout (`capture_stdout(true)`, read back with
+`vm.take_captured_stdout()`), and the sandbox limits below.
 
 ## Five front doors, one interpreter
 
@@ -116,11 +108,12 @@ name, before any guest code runs:
 ```rust
 let bytes = std::fs::read("classes.dex").unwrap();
 let dex = Arc::new(DexFile::parse(&bytes).unwrap());
-run_main(&dex, "Lcom/example/Main;");
+let mut vm = Vm::builder().dex(dex).build();
+vm.run_main("Lcom/example/Main;", &[]).unwrap();
 ```
 
-That fragment reuses `run_main` from the complete program
-above. `DexFile::parse_with_threads` takes an explicit
+That fragment reuses the builder and `vm.run_main` from
+the complete program above. `DexFile::parse_with_threads` takes an explicit
 worker count for parsing class definitions in large dex
 files, the library form of the CLI `--threads` option.
 
@@ -161,25 +154,21 @@ greet() = "Hello from a hand-built dex!"
 boom() surfaced in Rust as Err: java.lang.RuntimeException: boom from a hand-built dex
 ```
 
-Arguments travel as register words in a `&[u32]` slice, in
-declaration order, with the receiver first for instance
-methods. Wide values (`long`, `double`) occupy two words,
-low word first. Object references are heap ids, with 0 as
-null. The return is a `u64`: narrow values in the low word,
-wide values packed whole, object references as their heap
-id. Reading a returned `String` back is a heap lookup:
+`vm.call_static(class, method, signature, args)` calls one
+static method by exact descriptor signature, for example
+`vm.call_static("LExample;", "add", "(II)I", &[19, 23])`,
+initializing the class first. Arguments travel as register
+words in a `&[u32]` slice, in declaration order. Wide values
+(`long`, `double`) occupy two words, low word first. Object
+references are heap ids, with 0 as null. The return is a
+`u64`: narrow values in the low word, wide values packed
+whole, object references as their heap id. Reading a
+returned `String` back is one facade call:
 
 ```rust
-let object_id = call(&mut vm, &dex, "greet", &[]);
-
-match vm.heap.get(object_id as u32) {
-    Some(DalvikObject::String(value)) => println!("greet() = \"{value}\""),
-    other => panic!("greet returned an unexpected heap object: {other:?}"),
-}
-```
-
-That fragment is from the example, where `call` wraps
-`execute_method` with the method lookup. Guest failures
+let object_id = vm.call_static("LExample;", "greet", "()Ljava/lang/String;", &[]).unwrap();
+println!("greet() = \"{}\"", vm.string_value(object_id as u32).unwrap());
+``` Guest failures
 stay guest failures: a thrown Java exception surfaces as
 `ExecuteError::Guest`, naming the throwable, and does not
 unwind through your program. An unimplemented
@@ -252,12 +241,11 @@ A non-daemon guest thread that never finishes keeps the CLI
 process alive, as in Java. Daemon threads do not. For an
 embedded `Vm`, shutdown and drop join both kinds.
 
-`execute_method` and `ensure_class_initialized` return
-`dalvikvm::vm::ExecuteError`. `ExecuteError::Guest` is a
+`run_main` and `call_static` return `dalvikvm::ExecuteError`. `ExecuteError::Guest` is a
 Java-visible failure: a thrown guest exception or an
 unimplemented native, named in the `VmError`.
 `ExecuteError::Trap` is a host trap, one of three distinct
-`dalvikvm::vm::VmTrap` variants, never a guest exception:
+`dalvikvm::VmTrap` variants, never a guest exception:
 `VmTrap::Sandbox` means sandbox policy denied or
 quota-trapped the guest, `VmTrap::Budget` means the execution
 budget ran out, and `VmTrap::Shutdown` means the host ended
@@ -266,26 +254,26 @@ there is no `catch_unwind` in the embedding contract.
 
 ## Resource limits
 
-Untrusted dex can loop forever. `Vm::set_execution_budget`
+Untrusted dex can loop forever. The builder `execution_budget`
 caps guest execution at roughly a step limit, checked every
 1024 backward branches or invokes; the default is
 unlimited. Exceeding the budget returns
 `ExecuteError::Trap(VmTrap::Budget(..))` from
-`execute_method`, carrying the limit and the steps used.
+`run_main`/`call_static`, carrying the limit and the steps used.
 Call `Vm::reset_after_budget_abort` on the same thread
 before reusing or dropping the `Vm`:
 
 ```rust
-vm.set_execution_budget(Some(1_000_000));
-let result = execute_method(&mut vm, &dex, "LLoop;", "main", &proto, &code, &[args]);
+let mut vm = Vm::builder().dex(dex).execution_budget(1_000_000).build();
+let result = vm.run_main("LLoop;", &[]);
 
-if matches!(result, Err(dalvikvm::vm::ExecuteError::Trap(_))) {
+if matches!(result, Err(dalvikvm::ExecuteError::Trap(_))) {
     vm.reset_after_budget_abort();
 }
 ```
 
-That fragment assumes `vm`, `dex`, `proto`, `code` and
-`args` are already built, as in the complete program above.
+That fragment assumes `dex` is already parsed, as in the
+complete program above.
 A native operation interrupted mid-update by the abort may
 leave the object it was mutating inconsistent, so dropping
 the `Vm` after an abort is the safest option. The CLI
@@ -299,13 +287,19 @@ A budget alone is not a security sandbox. For host denial,
 install a sandbox policy before running guest code:
 
 ```rust
-let mut policy = dalvikvm::vm::SandboxPolicy::deny_host();
-policy.fuel = Some(1_000_000);
-policy.deadline = Some(std::time::Duration::from_secs(2));
-policy.output_bytes = Some(64 * 1024);
-policy.allow_roots.push("/srv/guest-data".into());
-vm.set_sandbox(Some(policy));
+let mut vm = Vm::builder()
+    .dex(dex)
+    .sandbox_fuel(1_000_000)
+    .sandbox_deadline(std::time::Duration::from_secs(2))
+    .sandbox_output_bytes(64 * 1024)
+    .allow_root("/srv/guest-data")
+    .build();
 ```
+
+Any `sandbox_*` or `allow_*` builder call installs the
+deny-host policy first. The full `SandboxPolicy` struct is
+still available through `VmBuilder::sandbox(policy)` and
+`vm.set_sandbox(...)` for advanced use.
 
 With a policy, every native is classified centrally: pure
 families run, file, network, and environment natives trap
@@ -396,7 +390,7 @@ names `file=unavailable-windows`,
 `open-files=unavailable-windows`. The worker runs as the
 operator's user account. Other platforms fail by name
 instead of running in-process; there is no silent fallback.
-Embedders get `dalvikvm::sandbox_process::SandboxLimits`,
+Advanced embedders get the doc-hidden `dalvikvm::sandbox_process::SandboxLimits`,
 `HardenRequest`/`WorkerHardening` with `harden_worker`,
 and the frame codec; the worker entry point is the CLI's
 reserved `--sandbox-worker` flag, which never runs guest

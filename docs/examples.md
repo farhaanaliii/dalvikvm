@@ -43,7 +43,8 @@ let dex = Arc::new(dalvikvm::smali!(r#"
 .end method
 "#).expect("smali_hello: smali source did not assemble"));
 
-run_main(&dex, "LHello;");
+let mut vm = dalvikvm::Vm::builder().dex(dex).build();
+vm.run_main("LHello;", &[]).unwrap();
 ```
 
 The macro expands only to `dalvikvm::parse_smali`, so it
@@ -154,7 +155,8 @@ let bytes = dexbuild::build_example_dex();
 println!("embed_dex: built a {} byte dex in memory", bytes.len());
 
 let dex = Arc::new(DexFile::parse(&bytes).expect("embed_dex: hand-built dex did not parse"));
-run_main(&dex, dexbuild::CLASS_DESC);
+let mut vm = dalvikvm::Vm::builder().dex(dex).build();
+vm.run_main(dexbuild::CLASS_DESC, &[]).unwrap();
 ```
 
 This is the shape you want when dex arrives over a socket
@@ -176,7 +178,7 @@ boom() surfaced in Rust as Err: java.lang.RuntimeException: boom from a hand-bui
 Calls individual guest methods from host Rust on the same
 hand-built dex and reads the results back: an `int`, a
 `String` object on the VM heap, and a thrown exception
-surfacing as the `Err` of `execute_method`, named, not
+surfacing as the `Err` of `call_static`, named, not
 swallowed and not unwinding through your program. Running a
 `main` class is the simple case; this is the direction
 embedders usually want. Arguments and returns travel as
@@ -253,26 +255,23 @@ and the output is your program's.
 
 ## The run sequence every example shares
 
-Each standalone example carries the same visible sequence,
-so there is no hidden harness to reverse-engineer:
+The facade examples share one short sequence, so there is
+no hidden harness to reverse-engineer:
 
 1. Get a `DexFile`: parse dex bytes, assemble smali, or
    build IR and convert it with `DexFile::from_program`.
-2. Build a `Vm` and give it the dex with `vm.add_dex(...)`.
-3. Find the class and method, and keep the proto and code.
-4. Allocate the `String[]` argument array on the VM heap.
-5. Initialize the class with `ensure_class_initialized`,
-   so static initializers run exactly once, superclass
-   first.
-6. Execute with `execute_method`, and handle the `Err` if
-   the guest throws.
+2. Build a boxed `Vm` with `Vm::builder().dex(dex).build()`,
+   adding sandbox limits on the builder when guest code is
+   untrusted.
+3. Run it with `vm.run_main(class, args)` or call one
+   static method with `vm.call_static(class, method,
+   signature, args)`, and handle the `Err` if the guest
+   throws. Class initialization, method lookup, and the
+   `String[]` argument array are inside those calls.
 
-Copy the example closest to your shape, replace the guest
-program, keep the host code. The builder example that
-prints hello is the same builder that can generate a whole
-guest program at runtime. The embed example that runs a
-hand-built dex from bytes is the same entry point a server
-would use for dex arriving over a socket.
+The IR builder, structs, and raw opcode examples still
+show the wider run sequence on purpose, because they teach
+the program shape itself.
 
 ## Which example should you read first
 

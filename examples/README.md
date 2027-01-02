@@ -6,8 +6,10 @@ from Rust, tables in IR shape, dex bytes, or a dex file.
 
 The first six need no file and no arguments. Each one is standalone
 and carries its whole run sequence, so one file shows the full path
-from input to a running `main`. The last two read a dex file; the
-repository ships one at `tests/fixtures/ir/Hello.dex`.
+from input to a running `main`. The facade examples use
+`Vm::builder()`, `vm.run_main(...)`, and `vm.call_static(...)`.
+The last two read a dex file; the repository ships one at
+`tests/fixtures/ir/Hello.dex`.
 
 ## 1. Smali text: [smali_hello.rs](smali_hello.rs)
 
@@ -95,9 +97,9 @@ Hello from a hand-built dex!
 ## 6. Call methods from Rust: [invoke_method.rs](invoke_method.rs)
 
 Advanced. Call individual methods on the same hand-built dex from
-Rust and read the results back: an `int`, a `String` object on the VM
-heap, and a thrown exception surfacing as the `Err` of
-`execute_method`.
+Rust and read the results back: an `int`, a `String` read back with
+`vm.string_value(...)`, and a thrown exception surfacing
+as the `Err` of `call_static`.
 
 ```sh
 cargo run --example invoke_method
