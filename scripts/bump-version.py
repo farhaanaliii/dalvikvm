@@ -16,6 +16,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 KNOWN = [ROOT / "README.md", *sorted((ROOT / "docs").glob("*.md"))]
+# Workspace crates version in lockstep: every manifest carries
+# the package version and path-dependency version pins.
+MANIFESTS = [ROOT / "Cargo.toml",
+             *[ROOT / "crates" / crate / "Cargo.toml"
+               for crate in ["dalvikvm-ir", "dalvikvm-dex", "dalvikvm-smali"]]]
 
 
 def forms(version, rev):
@@ -59,6 +64,10 @@ def main():
                 counts.append(f"{old}->{new} x{count}")
         if counts:
             changed[path] = (text, counts)
+    for path in MANIFESTS:
+        count = path.read_text().count(f'"{old_version}"')
+        if count:
+            print(f"  {path.relative_to(ROOT)}: {old_version}->{version} x{count}")
     print(f"{'dry run: ' if dry else ''}{old_version} -> {version}, rev {(rev or old_rev)[:7]}")
     for path, (_, counts) in changed.items():
         print(f"  {path.relative_to(ROOT)}: " + ", ".join(counts))
@@ -68,14 +77,16 @@ def main():
         return
     if shutil.which("cargo") is None:
         sys.exit("bump-version: cargo not on PATH, nothing written")
-    text = re.sub(r'(?m)^version = "[^"]+"', f'version = "{version}"', cargo, count=1)
+    for path in MANIFESTS:
+        path.write_text(path.read_text().replace(f'"{old_version}"', f'"{version}"'))
     if rev:
+        text = (ROOT / "Cargo.toml").read_text()
         text = re.sub(r'(?m)^pinned_rev = "[0-9a-f]{40}"', f'pinned_rev = "{rev}"', text, count=1)
-    (ROOT / "Cargo.toml").write_text(text)
+        (ROOT / "Cargo.toml").write_text(text)
     (ROOT / "CHANGELOG.md").write_text(changelog.replace("## [Unreleased]", f"## [Unreleased]\n\n## [{version}] - {date.today().isoformat()}", 1))
     for path, (text, _) in changed.items():
         path.write_text(text)
-    subprocess.run(["cargo", "update", "-p", "dalvikvm"], cwd=ROOT, check=True)
+    subprocess.run(["cargo", "update", "-p", "dalvikvm", "-p", "dalvikvm-ir", "-p", "dalvikvm-dex", "-p", "dalvikvm-smali"], cwd=ROOT, check=True)
     print(f"next: review diff, commit, tag v{version}, push tag")
 
 

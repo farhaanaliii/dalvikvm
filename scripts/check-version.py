@@ -27,6 +27,19 @@ def main():
     bad = [f"{name} {found} != Cargo.toml {version}"
            for name, found in [("Cargo.lock", lock), ("CHANGELOG.md", changelog)]
            if found != version]
+    # Workspace crates version in lockstep and publish nothing.
+    lock_text = read(ROOT / "Cargo.lock")
+    for crate in ["dalvikvm", "dalvikvm-ir", "dalvikvm-dex", "dalvikvm-smali"]:
+        manifest = ROOT / "Cargo.toml" if crate == "dalvikvm" else ROOT / "crates" / crate / "Cargo.toml"
+        text = read(manifest)
+        found = re.search(r'(?m)^version = "([^"]+)"', text).group(1)
+        if found != version:
+            bad.append(f"{manifest.relative_to(ROOT)} {found} != Cargo.toml {version}")
+        if not re.search(r"(?m)^publish = false$", text):
+            bad.append(f"{manifest.relative_to(ROOT)} publish is not false")
+        locked = re.search(rf'(?ms)^name = "{crate}"\nversion = "([^"]+)"', lock_text)
+        if locked is None or locked.group(1) != version:
+            bad.append(f"Cargo.lock {crate} != Cargo.toml {version}")
     badge = version.replace("-", "--")
     if f"badge/version-{badge}-" not in read(ROOT / "README.md"):
         bad.append(f"README.md badge != {badge}")

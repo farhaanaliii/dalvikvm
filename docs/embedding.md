@@ -23,6 +23,18 @@ safe code must not forge; they are hidden or crate-private
 and may change without notice. This release exposes `dex`, `vm`, `interp` and `ir`,
 including the builder and the `smali!` macro.
 
+Under those paths the code is four workspace crates, all
+versioned in lockstep at the release version and none
+published to crates.io: `dalvikvm-ir` (canonical IR, builder,
+predecode), `dalvikvm-dex` (parsed dex model and dex
+frontend, depends on the IR crate), `dalvikvm-smali` (smali
+frontend, depends on the IR crate), and `dalvikvm` itself
+(runtime, native class library, sandbox, and CLI, depends on
+all three and re-exports them as `dalvikvm::ir`,
+`dalvikvm::dex`, and the smali front doors). Depend on the
+top crate as above; the split is for build and boundary
+clarity, not a separate release train.
+
 ## The smallest embed
 
 Complete program, using the smali macro front door (dev
