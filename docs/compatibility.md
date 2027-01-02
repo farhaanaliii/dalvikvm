@@ -290,8 +290,8 @@ Missing surface fails exactly, never as silent success:
 
 Behavior fixtures are small Java programs run both on
 dalvikvm and on a real JDK, with output diffed byte for
-byte. There are 126 of them, 684 tests in total in this release across behavior, unit, integration and
-hostile-input security suites; beta.3 shipped with 508.
+byte. There are 126 of them, 759 tests in total on dev across behavior, unit, integration and
+hostile-input security suites; beta.1 shipped with 684 and beta.3 with 508.
 Fixture coverage includes arbitrary-precision mathematics,
 crypto, concurrency, reflection, streams, NIO, regex and
 text formatting with daylight saving calculations.

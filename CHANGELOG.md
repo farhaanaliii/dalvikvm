@@ -2,6 +2,43 @@
 
 ## [Unreleased]
 
+Since 0.2.0-beta.1, on dev only; no version, tag, or release
+yet. The library surface was rebuilt into a supported narrow
+facade and the workspace split into five lockstep crates,
+none published to crates.io. 759 tests pass on dev.
+
+- Public API safety: `Vm::shutdown` and `Drop` join guest
+  threads, daemon included; shutdown is idempotent and
+  terminal. `execute_method` returns a typed `ExecuteError`:
+  guest exceptions and host traps (sandbox, budget, shutdown)
+  are distinct values, never panics for embedders.
+- DexFile boundary: parsed dex is immutable and inspectable
+  without a `Vm` (`class_names`, `find_class`, `get_field`,
+  `get_method`); interned ids, class objects, and static
+  slots live in each Vm's own runtime state, so one parsed
+  dex shared across Vms shares no runtime state.
+- Workspace crates: `dalvikvm-ir`, `dalvikvm-dex`, and
+  `dalvikvm-smali` split out under the `dalvikvm` runtime,
+  and the command line binary is its own `dalvikvm-cli`
+  package. All five version in lockstep at the beta.1
+  version with `publish = false`; parsers pull no TLS,
+  regex, or timezone dependencies.
+- Facade: `Vm::builder()` (dex, properties, heap/stack
+  limits, execution budget, captured stdout, sandbox
+  limits) returns a boxed `Vm`; `run_main` and `call_static`
+  through the narrow `Value` type (primitives, `String`,
+  `Null`; no heap ids cross, mismatch fails by name before
+  guest code runs). Cargo features: `default = ["smali"]`,
+  `default-features = false` drops the smali crate.
+- Sandbox: process isolation worker with OS limits and a
+  scrubbed environment, Linux Landlock/seccomp/namespaces,
+  Windows Job Object limits with honest unavailable-windows
+  naming for file and network restriction. Beta, not
+  guaranteed secure, same user account.
+- Examples and docs: nine standalone examples including
+  `sandbox_limits`; CI gates docs changes and runs the
+  feature matrix and every example.
+
 ## [0.2.0-beta.1] - 2026-12-28
 
 First beta of the 0.2 line, still a prerelease, not stable.

@@ -127,7 +127,7 @@ are not bundled with dalvikvm. The rules are in
 
 | Fact | Measured |
 | --- | --- |
-| Tests | 684 passing; 508 in beta.3 |
+| Tests | 759 passing on dev; 684 in beta.1, 508 in beta.3 |
 | Release-profile binary | about 10.0 MB, Linux x86_64 |
 | Proven tools | ECJ 3.27.0, D8 8.2.47, R8 8.2.47, apksigner 0.9, manifest-merger 32.5.3 |
 | Tested libraries | ZXing core 3.5.3, Gson 2.11, OkHttp, Guava 33.4.8, Jsoup 1.24.1, plus Protobuf, Moshi and Kotlin coroutines at fixture scope |
