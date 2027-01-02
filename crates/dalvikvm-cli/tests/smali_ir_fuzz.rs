@@ -12,7 +12,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 
 fn seed_corpus() -> Vec<(String, String)> {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ir");
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/ir");
     let mut paths = Vec::new();
     for dir in [root.clone(), root.join("hostile"), root.join("corpus")] {
         for entry in std::fs::read_dir(&dir).expect("fixture dir") {
@@ -86,7 +86,7 @@ impl XorShift64 {
 
 #[test]
 fn hostile_seeds_fail_named() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ir/hostile");
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/ir/hostile");
     let mut names: Vec<_> = std::fs::read_dir(&root)
         .expect("hostile dir")
         .filter_map(|entry| entry.ok().map(|entry| entry.path()))
@@ -371,7 +371,7 @@ fn dex_smali_ir_differential_pairs() {
     // on the same canonical shape. Hello and Exceptions dex are
     // hand-made with named emit gaps pinned in ir_fixtures, so
     // they stay out of the equal-shape claim, stated plainly.
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ir");
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/ir");
     for stem in ["Arithmetic", "Control", "Fields", "Invoke"] {
         let dex_bytes = std::fs::read(root.join(format!("{stem}.dex"))).expect("dex fixture");
         let from_dex = dalvikvm::dex::DexFile::parse(&dex_bytes).expect("dex parses");

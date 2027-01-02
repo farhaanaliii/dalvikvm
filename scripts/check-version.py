@@ -29,7 +29,7 @@ def main():
            if found != version]
     # Workspace crates version in lockstep and publish nothing.
     lock_text = read(ROOT / "Cargo.lock")
-    for crate in ["dalvikvm", "dalvikvm-ir", "dalvikvm-dex", "dalvikvm-smali"]:
+    for crate in ["dalvikvm", "dalvikvm-ir", "dalvikvm-dex", "dalvikvm-smali", "dalvikvm-cli"]:
         manifest = ROOT / "Cargo.toml" if crate == "dalvikvm" else ROOT / "crates" / crate / "Cargo.toml"
         text = read(manifest)
         found = re.search(r'(?m)^version = "([^"]+)"', text).group(1)

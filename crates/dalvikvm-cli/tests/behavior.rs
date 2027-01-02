@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 fn check(name: &str) {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests").join("fixtures");
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests").join("fixtures");
     let expected = std::fs::read_to_string(dir.join(format!("{name}.expected"))).unwrap();
 
     // Fixtures that write relative files must not write into the repo

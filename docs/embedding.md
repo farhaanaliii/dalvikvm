@@ -23,24 +23,27 @@ reachable for advanced use, but they are doc-hidden
 implementation detail whose types carry invariants safe
 code must not forge, and they may change without notice.
 
-Cargo features: `default = ["cli", "smali"]`. The `cli`
-feature builds the binary and implies `smali`, because the
-CLI loads `.smali` classpath entries. The `smali` feature
-is the smali text front door (`parse_smali`, `smali!`).
-An embedder who only runs dex or IR can set
-`default-features = false` and get the runtime without
-the binary or the smali crate; add `features = ["smali"]`
-back if guest code arrives as smali text.
+Cargo features: `default = ["smali"]`. The binary is the
+separate `dalvikvm-cli` package; it enables `smali`
+because the CLI loads `.smali` classpath entries. The
+`smali` feature is the smali text front door
+(`parse_smali`, `smali!`). An embedder who only runs dex
+or IR can set `default-features = false` and get the
+runtime without the smali crate; add
+`features = ["smali"]` back if guest code arrives as
+smali text.
 
-Under those paths the code is four workspace crates, all
+Under those paths the code is five workspace crates, all
 versioned in lockstep at the release version and none
 published to crates.io: `dalvikvm-ir` (canonical IR, builder,
 predecode), `dalvikvm-dex` (parsed dex model and dex
 frontend, depends on the IR crate), `dalvikvm-smali` (smali
 frontend, depends on the IR crate), and `dalvikvm` itself
-(runtime, native class library, sandbox, and CLI, depends on
-all three and re-exports them as `dalvikvm::ir`,
-`dalvikvm::dex`, and the smali front doors). Depend on the
+(runtime, native class library, and sandbox, depends on
+the three frontend crates and re-exports them as
+`dalvikvm::ir`, `dalvikvm::dex`, and the smali front
+doors), and `dalvikvm-cli` (the command line binary,
+depends on `dalvikvm`). Depend on the
 top crate as above; the split is for build and boundary
 clarity, not a separate release train.
 

@@ -1,0 +1,21 @@
+[package]
+name = "dalvikvm-cli"
+version = "0.2.0-beta.1"
+edition = "2024"
+rust-version = "1.89"
+description = "Command line binary for dalvikvm: run dex, jar, apk, and smali inputs"
+license = "GPL-3.0-only"
+authors = ["Farhan Ali"]
+repository = "https://github.com/farhaanaliii/dalvikvm"
+readme = "../../README.md"
+keywords = ["dalvik", "dex", "bytecode", "virtual-machine", "android"]
+categories = ["command-line-utilities", "emulators"]
+publish = false
+
+[[bin]]
+name = "dalvikvm"
+path = "src/main.rs"
+
+[dependencies]
+dalvikvm = { path = "../..", version = "0.2.0-beta.1", default-features = false, features = ["smali"] }
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }

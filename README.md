@@ -229,7 +229,7 @@ it is not marked as the latest stable release, and the known gaps below apply.
 Ensure a modern Rust toolchain (1.89+) is installed:
 
 ```bash
-cargo build --release
+cargo build --release -p dalvikvm-cli
 ```
 
 The compiled standalone executable will be located at `target/release/dalvikvm` (`dalvikvm.exe` on Windows).
@@ -359,9 +359,9 @@ Programs sometimes check who they are running on. `java.vm.name` is `Dalvik` and
 
 The same engine is exposed as a Rust library. The supported embedding API is the narrow facade at the crate root: `Vm::builder()` (dex, properties, heap/stack limits, execution budget, captured stdout, sandbox limits), `Vm::run_main`, and `Vm::call_static` through the narrow `dalvikvm::Value` type (primitives, `String`, and `Null`; no heap ids cross the boundary), plus `dalvikvm::dex` to parse and inspect dex and `dalvikvm::ir` to build programs directly. Guest exceptions and host traps (sandbox, budget, shutdown) come back as distinct typed errors, never panics. A program can parse dex bytes, load them into a boxed `Vm`, and execute methods directly - the dex never has to exist as a file. The `embed_dex` and `invoke_method` examples below show that end to end, and [Embedding in Rust](docs/embedding.md) is the full guide.
 
-Under the facade the code is four workspace crates versioned in lockstep, none published to crates.io (`publish = false` in every manifest): `dalvikvm-ir` (canonical IR, builder, predecode, no dependencies), `dalvikvm-dex` (parsed dex model and frontend, depends on the IR crate), `dalvikvm-smali` (smali frontend, depends on the IR crate), and `dalvikvm` itself (runtime, native class library, sandbox, CLI; re-exports the others). Depend on the top crate by git revision, pinned to the revision you tested; the split is for build and boundary clarity, not a separate release train, and a packaged `.crate` of the root alone is not a supported route because the path dependencies live beside it in the workspace.
+Under the facade the code is five workspace crates versioned in lockstep, none published to crates.io (`publish = false` in every manifest): `dalvikvm-ir` (canonical IR, builder, predecode, no dependencies), `dalvikvm-dex` (parsed dex model and frontend, depends on the IR crate), `dalvikvm-smali` (smali frontend, depends on the IR crate), `dalvikvm` itself (runtime, native class library, sandbox; re-exports the frontends), and `dalvikvm-cli` (the command line binary, depends on `dalvikvm`). Depend on the top crate by git revision, pinned to the revision you tested; the split is for build and boundary clarity, not a separate release train, and a packaged `.crate` of the root alone is not a supported route because the path dependencies live beside it in the workspace.
 
-Cargo features: `default = ["cli", "smali"]`. The `cli` feature builds the binary and implies `smali`, because the CLI loads `.smali` classpath entries. An embedder who only runs dex or IR can set `default-features = false` and get the runtime without the binary or the smali crate; add `features = ["smali"]` back if guest code arrives as smali text.
+Cargo features: `default = ["smali"]`. The binary is the separate `dalvikvm-cli` package (`cargo build --release -p dalvikvm-cli`); it enables `smali` because the CLI loads `.smali` classpath entries. An embedder who only runs dex or IR can set `default-features = false` and get the runtime without the smali crate; add `features = ["smali"]` back if guest code arrives as smali text.
 
 Smali source can be embedded the same way. `dalvikvm::smali!` takes a string literal and expands only to `dalvikvm::parse_smali`, so it uses the same smali frontend, canonical IR, Program validation, and `smali line N:` errors, with no second parser and no writer:
 

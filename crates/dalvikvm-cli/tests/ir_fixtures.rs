@@ -44,7 +44,7 @@ const OPERANDS: &[&str] = &[
 ];
 
 fn ir_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ir")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/ir")
 }
 
 fn stems(dir: &Path, ext: &str) -> BTreeSet<String> {
@@ -381,7 +381,7 @@ fn hello_end_to_end_exact() {
 
 #[test]
 fn dex_smali_equal_diff_seed_pair() {
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
     let dex_bytes = fs::read(fixtures.join("IntegerMinMaxBehavior.dex")).unwrap();
     let from_dex = dalvikvm::dex::DexFile::parse(&dex_bytes).unwrap();
     let smali_source = read(&ir_dir().join("corpus"), "IntegerMinMax.smali");

@@ -52,7 +52,7 @@ jobs:
       - name: Test
         run: cargo test --release --locked --workspace --tests
       - name: Build
-        run: cargo build --release --locked --target ${{ matrix.target }}
+        run: cargo build --release --locked -p dalvikvm-cli --target ${{ matrix.target }}
       - name: Smoke test version banner
         shell: bash
         run: |

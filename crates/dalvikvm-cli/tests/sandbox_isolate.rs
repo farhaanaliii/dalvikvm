@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+#[path = "../../../tests/common/mod.rs"]
 mod common;
 
 use common::smali_string;
@@ -737,7 +738,7 @@ fn isolated_child_process_blocked_windows() {
 // fixture output is the JDK-captured expected file.
 #[test]
 fn isolated_guest_threads_match_jdk_fixture() {
-    let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests").join("fixtures");
+    let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests").join("fixtures");
     let expected = std::fs::read_to_string(fixtures.join("ThreadCoordinationBehavior.expected")).unwrap();
     let dex = fixtures.join("ThreadCoordinationBehavior.dex").display().to_string();
     let out = run(&["--sandbox-isolate", "-cp", &dex, "ThreadCoordinationBehavior"], &[], None);

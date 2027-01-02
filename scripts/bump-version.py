@@ -20,7 +20,7 @@ KNOWN = [ROOT / "README.md", *sorted((ROOT / "docs").glob("*.md"))]
 # the package version and path-dependency version pins.
 MANIFESTS = [ROOT / "Cargo.toml",
              *[ROOT / "crates" / crate / "Cargo.toml"
-               for crate in ["dalvikvm-ir", "dalvikvm-dex", "dalvikvm-smali"]]]
+               for crate in ["dalvikvm-ir", "dalvikvm-dex", "dalvikvm-smali", "dalvikvm-cli"]]]
 
 
 def forms(version, rev):
@@ -86,7 +86,7 @@ def main():
     (ROOT / "CHANGELOG.md").write_text(changelog.replace("## [Unreleased]", f"## [Unreleased]\n\n## [{version}] - {date.today().isoformat()}", 1))
     for path, (text, _) in changed.items():
         path.write_text(text)
-    subprocess.run(["cargo", "update", "-p", "dalvikvm", "-p", "dalvikvm-ir", "-p", "dalvikvm-dex", "-p", "dalvikvm-smali"], cwd=ROOT, check=True)
+    subprocess.run(["cargo", "update", "-p", "dalvikvm", "-p", "dalvikvm-ir", "-p", "dalvikvm-dex", "-p", "dalvikvm-smali", "-p", "dalvikvm-cli"], cwd=ROOT, check=True)
     print(f"next: review diff, commit, tag v{version}, push tag")
 
 

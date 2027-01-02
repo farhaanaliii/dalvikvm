@@ -13,7 +13,7 @@ the Java library it supports is native Rust code. No host JVM.
 ## Build
 
 ```sh
-cargo build --release
+cargo build --release -p dalvikvm-cli
 ```
 
 The binary lands in `target/release/dalvikvm` and runs a dex file like this:

@@ -33,7 +33,7 @@ with a Rust toolchain, 1.89 or newer:
 ```bash
 $ git clone https://github.com/farhaanaliii/dalvikvm
 $ cd dalvikvm
-$ cargo build --release
+$ cargo build --release -p dalvikvm-cli
 ```
 
 The binary lands at `target/release/dalvikvm`

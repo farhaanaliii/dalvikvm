@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/dalvikvm-ir", "crates/dalvikvm-dex", "crates/dalvikvm-smali"]
+members = ["crates/dalvikvm-ir", "crates/dalvikvm-dex", "crates/dalvikvm-smali", "crates/dalvikvm-cli"]
 resolver = "2"
 
 [package]
@@ -23,16 +23,11 @@ pinned_rev = "eb4c3dd03d317cd76d70ae9945d67c66dc1b8769"
 name = "dalvikvm"
 path = "src/lib.rs"
 
-[[bin]]
-name = "dalvikvm"
-path = "src/main.rs"
-required-features = ["cli"]
-
 [features]
-default = ["cli", "smali"]
-# The command line binary. It loads .smali classpath entries, so
-# it implies the smali frontend.
-cli = ["smali"]
+default = ["smali"]
+# The command line binary is the separate dalvikvm-cli package;
+# it enables this smali frontend because it loads .smali
+# classpath entries.
 # Smali text front door: parse_smali, parse_smali_charged, smali!.
 # Without it an embedder gets dex + IR + runtime only and the
 # dalvikvm-smali crate is not built.

@@ -3,8 +3,9 @@
 //! Workspace crates `dalvikvm-ir`, `dalvikvm-dex`, and
 //! `dalvikvm-smali` hold the IR, parsed dex model with its
 //! frontend, and smali frontend; this crate is the runtime and
-//! CLI and re-exports them, so the paths below are unchanged.
-//! All four crates version in lockstep and none is published
+//! re-exports them, so the paths below are unchanged. The
+//! command line binary is the separate `dalvikvm-cli` package.
+//! All five crates version in lockstep and none is published
 //! to crates.io. The supported embedding API is the narrow
 //! facade re-exported at the crate root (`Vm::builder`,
 //! `Vm::run_main`, `Vm::call_static` through the narrow

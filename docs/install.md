@@ -111,7 +111,7 @@ test suite is self-contained:
 ```bash
 $ git clone https://github.com/farhaanaliii/dalvikvm
 $ cd dalvikvm
-$ cargo build --release
+$ cargo build --release -p dalvikvm-cli
 ```
 
 Cargo prints one `Compiling` line per dependency and a
@@ -170,7 +170,7 @@ in Termux:
 $ pkg update && pkg install -y git rust
 $ git clone https://github.com/farhaanaliii/dalvikvm
 $ cd dalvikvm
-$ cargo build --release
+$ cargo build --release -p dalvikvm-cli
 $ ./target/release/dalvikvm -version
 ```
 
