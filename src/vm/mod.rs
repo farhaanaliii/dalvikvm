@@ -1,7 +1,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use crate::hash::{InternalMap, InternalSet};
-use crate::dex::{CodeItem, DexFile, ProtoId};
+use crate::dex::{CodeItem, DexFile, DexRuntime, ProtoId};
 use crate::opcode::describe_insn;
 use crate::native::common::clean_class_name;
 mod types;
@@ -3075,6 +3075,15 @@ pub struct Vm {
     pub(crate) cache_tag: u64,
     pub(crate) field_epoch: u32,
     pub dex_files: Vec<Arc<DexFile>>,
+    // Runtime state resolved against each dex_files entry, same
+    // index. The parsed DexFile holds no Vm-local ids; this vec is
+    // where they live. Kept parallel by add_dex and by the lookup
+    // helpers for direct dex_files pushes.
+    pub(crate) dex_runtimes: Vec<DexRuntime>,
+    // Last dex pointer and dex_runtimes index the interpreter
+    // resolved, so const-string and const-class hits stay one
+    // pointer compare plus one atomic load.
+    pub(crate) last_dex_runtime: (usize, usize),
     pub heap: Heap,
     pub static_fields: InternalMap<String, InternalMap<String, u64>>,
     pub(crate) static_slots: Vec<u64>,

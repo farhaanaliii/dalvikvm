@@ -596,13 +596,13 @@ fn execute_method_internal<const PROFILING: bool>(vm: &mut Vm, call: DexCall<'_>
 
                 Opcode::ConstString => {
                     let idx = insn.index as usize;
-                    let obj_id = dex.interned_string_ids.get(idx).map(|cell| cell.load(std::sync::atomic::Ordering::Relaxed)).unwrap_or(0);
+                    let obj_id = vm.cached_interned_string(dex, idx);
                     frame.set_reg(insn.va, if obj_id != 0 { obj_id } else { const_string_cold(vm, dex, idx, insn.index)? });
                 }
 
                 Opcode::ConstClass => {
                     let idx = insn.index as usize;
-                    let obj_id = dex.class_object_ids.get(idx).map(|cell| cell.load(std::sync::atomic::Ordering::Relaxed)).unwrap_or(0);
+                    let obj_id = vm.cached_class_object(dex, idx);
                     frame.set_reg(insn.va, if obj_id != 0 { obj_id } else { const_class_cold(vm, dex, idx, insn.index)? });
                 }
 
@@ -1828,7 +1828,7 @@ fn run_tiny_plan(vm: &mut Vm, call: TinyCall<'_>, call_args: CallArgs) -> Option
 
             15 => {
                 let idx = first.index as usize;
-                let obj_id = dex.interned_string_ids.get(idx).map(|cell| cell.load(std::sync::atomic::Ordering::Relaxed)).unwrap_or(0);
+                let obj_id = vm.cached_interned_string(dex, idx);
                 let id = if obj_id != 0 { obj_id } else { match const_string_cold(vm, dex, idx, first.index) { Ok(id) => id, Err(e) => return Some(Err(e)) } };
                 Ok(if pre.insns[1].va == first.va { id } else { arg(pre.insns[1].va) } as u64)
             }
@@ -2294,12 +2294,12 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, call: TinyCall<'_>, call_args
 
             Opcode::ConstString => {
                 let idx = insn.index as usize;
-                let obj_id = dex.interned_string_ids.get(idx).map(|cell| cell.load(std::sync::atomic::Ordering::Relaxed)).unwrap_or(0);
+                let obj_id = vm.cached_interned_string(dex, idx);
                 regs[(insn.va as usize) & (N - 1)] = if obj_id != 0 { obj_id } else { match const_string_cold(vm, dex, idx, insn.index) { Ok(id) => id, Err(e) => return Some(Err(e)) } };
             }
             Opcode::ConstClass => {
                 let idx = insn.index as usize;
-                let obj_id = dex.class_object_ids.get(idx).map(|cell| cell.load(std::sync::atomic::Ordering::Relaxed)).unwrap_or(0);
+                let obj_id = vm.cached_class_object(dex, idx);
                 regs[(insn.va as usize) & (N - 1)] = if obj_id != 0 { obj_id } else { match const_class_cold(vm, dex, idx, insn.index) { Ok(id) => id, Err(e) => return Some(Err(e)) } };
             }
 

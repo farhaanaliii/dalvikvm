@@ -4,9 +4,7 @@ use super::*;
 pub(super) fn const_string_cold(vm: &mut Vm, dex: &DexFile, idx: usize, index: u32) -> Result<u32, VmError> {
     let text = dex.get_string(index).ok_or_else(|| format!("Invalid string index {}", index))?;
     let obj_id = vm.get_or_create_interned_string(text);
-    if let Some(cell) = dex.interned_string_ids.get(idx) {
-        cell.store(obj_id, std::sync::atomic::Ordering::Relaxed);
-    }
+    vm.store_interned_string(dex, idx, obj_id);
     Ok(obj_id)
 }
 #[cold]
@@ -14,9 +12,7 @@ pub(super) fn const_string_cold(vm: &mut Vm, dex: &DexFile, idx: usize, index: u
 pub(super) fn const_class_cold(vm: &mut Vm, dex: &DexFile, idx: usize, index: u32) -> Result<u32, VmError> {
     let class_str = dex.get_type_name(index).ok_or_else(|| format!("Invalid type index {}", index))?;
     let obj_id = vm.get_or_create_class_object(class_str);
-    if let Some(cell) = dex.class_object_ids.get(idx) {
-        cell.store(obj_id, std::sync::atomic::Ordering::Relaxed);
-    }
+    vm.store_class_object(dex, idx, obj_id);
     Ok(obj_id)
 }
 #[cold]

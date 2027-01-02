@@ -1,28 +1,48 @@
 use super::*;
+// Cold path only: the declaring-class cache lives in the Vm-owned
+// DexRuntime, so the resolved name comes back owned instead of
+// borrowed out of the parsed dex.
 #[inline(always)]
 pub(super) fn resolve_static_field<'a>(
     vm: &mut Vm,
     dex: &'a DexFile,
     field_idx: u32,
-) -> Result<(&'a str, &'a str, bool), VmError> {
+) -> Result<(String, &'a str, bool), VmError> {
     let idx = field_idx as usize;
     let (cls, _, field_name) = dex.get_field(field_idx)
         .ok_or_else(|| format!("Invalid field index {}", field_idx))?;
-    if let Some(cell) = dex.static_field_declaring_classes.get(idx) {
-        if let Some((generation, decl, found)) = cell.get()
-            && *generation == vm.cache_tag {
-            return Ok((decl.as_str(), field_name, *found));
-        }
-        let (decl, found) = match vm.find_static_field_declaring_class(cls, field_name) {
-            Some(decl) => (decl, true),
-            None => (cls.to_string(), false),
-        };
-        let stored = cell.store((vm.cache_tag, decl, found));
-        Ok((stored.1.as_str(), field_name, stored.2))
-    } else {
-        Ok((cls, field_name, false))
+    let runtime = vm.dex_runtime_index(dex);
+    if let Some(runtime) = runtime
+        && let Some(cell) = vm.dex_runtimes[runtime].static_field_declaring_classes.get(idx)
+        && let Some((generation, decl, found)) = cell.get()
+        && *generation == vm.cache_tag {
+        return Ok((decl.clone(), field_name, *found));
+    }
+    let (decl, found) = match vm.find_static_field_declaring_class(cls, field_name) {
+        Some(decl) => (decl, true),
+        None => (cls.to_string(), false),
+    };
+    if let Some(runtime) = runtime
+        && let Some(cell) = vm.dex_runtimes[runtime].static_field_declaring_classes.get(idx) {
+        cell.store((vm.cache_tag, decl.clone(), found));
+    }
+    Ok((decl, field_name, found))
+}
+
+fn cached_static_slot(vm: &mut Vm, dex: &DexFile, field_idx: u32) -> u32 {
+    match vm.dex_runtime_index(dex) {
+        Some(runtime) => vm.dex_runtimes[runtime].static_field_slots.get(field_idx as usize).map(|cell| cell.load(std::sync::atomic::Ordering::Relaxed)).unwrap_or(u32::MAX),
+        None => u32::MAX,
     }
 }
+
+fn store_static_slot(vm: &mut Vm, dex: &DexFile, field_idx: u32, slot: u32) {
+    if let Some(runtime) = vm.dex_runtime_index(dex)
+        && let Some(cell) = vm.dex_runtimes[runtime].static_field_slots.get(field_idx as usize) {
+        cell.store(slot, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 #[inline(always)]
 pub(super) fn field_slot(vm: &mut Vm, dex: &DexFile, field_idx: u32) -> Result<u32, VmError> {
     let (cls, _, name) = dex.get_field(field_idx)
@@ -92,17 +112,15 @@ pub(super) fn sget_value(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::Predec
 #[cold]
 #[inline(never)]
 pub(super) fn sget_value_cold(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::PredecodedCode, insn_idx: usize, field_idx: u32) -> Result<u64, VmError> {
-    if let Some(cell) = dex.static_field_slots.get(field_idx as usize) {
-        let slot = cell.load(std::sync::atomic::Ordering::Relaxed);
-        if slot != u32::MAX {
-            // SAFETY: Predecode builds every per-instruction cache block with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
-            unsafe { pre.caches.field_slot_unchecked(insn_idx) }.store(vm.field_epoch, slot);
-            return Ok(vm.static_slots.get(slot as usize).copied().unwrap_or(0));
-        }
+    let slot = cached_static_slot(vm, dex, field_idx);
+    if slot != u32::MAX {
+        // SAFETY: Predecode builds every per-instruction cache block with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
+        unsafe { pre.caches.field_slot_unchecked(insn_idx) }.store(vm.field_epoch, slot);
+        return Ok(vm.static_slots.get(slot as usize).copied().unwrap_or(0));
     }
 
     let (decl_cls, field_name, found) = resolve_static_field(vm, dex, field_idx)?;
-    ensure_class_initialized_vm_error(vm, decl_cls)?;
+    ensure_class_initialized_vm_error(vm, &decl_cls)?;
     if !found {
         return Err(format!(
             "java.lang.NoSuchFieldError: dalvikvm: unimplemented static field {}.{}",
@@ -110,13 +128,11 @@ pub(super) fn sget_value_cold(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::P
             field_name
         ).into());
     }
-    let val = vm.get_static_field_resolved(decl_cls, field_name);
+    let val = vm.get_static_field_resolved(&decl_cls, field_name);
     {
-        let slot = vm.static_slot_id(decl_cls, field_name);
+        let slot = vm.static_slot_id(&decl_cls, field_name);
 
-        if let Some(cell) = dex.static_field_slots.get(field_idx as usize) {
-            cell.store(slot, std::sync::atomic::Ordering::Relaxed);
-        }
+        store_static_slot(vm, dex, field_idx, slot);
 
         // SAFETY: Predecode builds every per-instruction cache block with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
         unsafe { pre.caches.field_slot_unchecked(insn_idx) }.store(vm.field_epoch, slot);
@@ -141,20 +157,18 @@ pub(super) fn sput_value(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::Predec
 #[cold]
 #[inline(never)]
 pub(super) fn sput_value_cold(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::PredecodedCode, insn_idx: usize, field_idx: u32, val: u64) -> Result<(), VmError> {
-    if let Some(cell) = dex.static_field_slots.get(field_idx as usize) {
-        let slot = cell.load(std::sync::atomic::Ordering::Relaxed);
-        if slot != u32::MAX {
-            // SAFETY: Predecode builds every per-instruction cache block with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
-            unsafe { pre.caches.field_slot_unchecked(insn_idx) }.store(vm.field_epoch, slot);
-            if let Some(entry) = vm.static_slots.get_mut(slot as usize) {
-                *entry = val;
-            }
-            return Ok(());
+    let slot = cached_static_slot(vm, dex, field_idx);
+    if slot != u32::MAX {
+        // SAFETY: Predecode builds every per-instruction cache block with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
+        unsafe { pre.caches.field_slot_unchecked(insn_idx) }.store(vm.field_epoch, slot);
+        if let Some(entry) = vm.static_slots.get_mut(slot as usize) {
+            *entry = val;
         }
+        return Ok(());
     }
 
     let (decl_cls, field_name, found) = resolve_static_field(vm, dex, field_idx)?;
-    ensure_class_initialized_vm_error(vm, decl_cls)?;
+    ensure_class_initialized_vm_error(vm, &decl_cls)?;
     if !found {
         return Err(format!(
             "java.lang.NoSuchFieldError: dalvikvm: unimplemented static field {}.{}",
@@ -162,16 +176,14 @@ pub(super) fn sput_value_cold(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::P
             field_name
         ).into());
     }
-    vm.set_static_field_resolved(decl_cls, field_name, val);
+    vm.set_static_field_resolved(&decl_cls, field_name, val);
 
-    let slot = vm.static_slot_id(decl_cls, field_name);
+    let slot = vm.static_slot_id(&decl_cls, field_name);
     if let Some(entry) = vm.static_slots.get_mut(slot as usize) {
         *entry = val;
     }
 
-    if let Some(cell) = dex.static_field_slots.get(field_idx as usize) {
-        cell.store(slot, std::sync::atomic::Ordering::Relaxed);
-    }
+    store_static_slot(vm, dex, field_idx, slot);
 
     // SAFETY: Predecode builds every per-instruction cache block with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
     unsafe { pre.caches.field_slot_unchecked(insn_idx) }.store(vm.field_epoch, slot);

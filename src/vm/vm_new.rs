@@ -407,6 +407,8 @@ impl Vm {
             },
             field_epoch: next_field_epoch(),
             dex_files: Vec::new(),
+            dex_runtimes: Vec::new(),
+            last_dex_runtime: (0, 0),
             heap,
             static_fields,
             static_slots: Vec::new(),

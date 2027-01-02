@@ -300,8 +300,9 @@ impl Vm {
         // literals of loaded classes in a real VM: the interpreter
         // reads those ids directly, so collecting one would hand a
         // later const-string a reused id for a different object.
-        for dex in &self.dex_files {
-            for cell in dex.interned_string_ids.iter().chain(dex.class_object_ids.iter()) {
+        self.sync_dex_runtimes();
+        for runtime in &self.dex_runtimes {
+            for cell in runtime.interned_string_ids.iter().chain(runtime.class_object_ids.iter()) {
                 push!(cell.load(std::sync::atomic::Ordering::Relaxed), &mut stack, &mut marked);
             }
         }

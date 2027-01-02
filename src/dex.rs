@@ -512,42 +512,15 @@ pub struct ClassDef {
 }
 
 
-// Per-dex cache cell whose value is only valid in the Vm that stored
-// it: heap ids and static-slot indices are Vm-local, so a DexFile
-// shared between Vms must never hand one Vm another Vm's id or slot
-// (the slot path feeds unchecked indexing in the interpreter). The
-// owner key and value are packed into one atomic so a concurrent
-// store from another Vm cannot tear the pair. A load from a
-// different Vm, or outside any execution, returns the empty sentinel
-// and the caller re-resolves against its own Vm.
-pub struct VmKeyedCell {
-    packed: std::sync::atomic::AtomicU64,
-    empty: u32,
-}
-
-impl VmKeyedCell {
-    pub fn new(empty: u32) -> Self {
-        Self { packed: std::sync::atomic::AtomicU64::new(empty as u64), empty }
-    }
-
-    #[inline(always)]
-    pub fn load(&self, _ordering: std::sync::atomic::Ordering) -> u32 {
-        let packed = self.packed.load(std::sync::atomic::Ordering::Relaxed);
-        let owner = (packed >> 32) as u32;
-        if owner != 0 && owner == crate::vm::current_vm_key() {
-            packed as u32
-        } else {
-            self.empty
-        }
-    }
-
-    #[inline(always)]
-    pub fn store(&self, value: u32, _ordering: std::sync::atomic::Ordering) {
-        let owner = crate::vm::current_vm_key() as u64;
-        self.packed.store((owner << 32) | value as u64, std::sync::atomic::Ordering::Relaxed);
-    }
-}
-
+// Field map: DexFile is the parsed model only. Immutable parsed
+// data (header, string/type/proto/field/method tables, class defs
+// with annotations and static values, class map, type names, raw
+// bytes) and the common IR program plus the derived debug index
+// live here and hold no Vm-local ids, so one parsed dex can be
+// inspected without a Vm and shared across Vms. Everything a Vm
+// resolves at runtime (interned string ids, class object ids,
+// static field slots and declaring classes) lives in DexRuntime,
+// owned by the Vm in a vec parallel to its dex_files.
 pub struct DexFile {
     pub header: DexHeader,
 
@@ -562,12 +535,40 @@ pub struct DexFile {
     pub type_names: Vec<String>,
 
     pub raw_bytes: Arc<Vec<u8>>,
-    pub(crate) interned_string_ids: Box<[VmKeyedCell]>,
-    pub(crate) class_object_ids: Box<[VmKeyedCell]>,
-    pub(crate) static_field_declaring_classes: Box<[crate::opcode::BakedCell<(u64, String, bool)>]>,
-    pub(crate) static_field_slots: Box<[VmKeyedCell]>,
     program: OnceLock<Result<crate::ir::SharedProgram, String>>,
     debug_index: OnceLock<HashMap<u32, (usize, usize, bool)>>,
+}
+
+/// Runtime state one Vm resolved against one parsed dex. Heap ids
+/// and static-slot indices are Vm-local, so this never lives in
+/// DexFile: two Vms sharing a parsed dex each own their runtime
+/// and can never hand each other an id or slot. Cells are atomic
+/// because guest threads of the owning Vm read them concurrently.
+pub struct DexRuntime {
+    pub(crate) interned_string_ids: Box<[std::sync::atomic::AtomicU32]>,
+    pub(crate) class_object_ids: Box<[std::sync::atomic::AtomicU32]>,
+    pub(crate) static_field_declaring_classes: Box<[crate::opcode::BakedCell<(u64, String, bool)>]>,
+    pub(crate) static_field_slots: Box<[std::sync::atomic::AtomicU32]>,
+}
+
+impl DexRuntime {
+    pub fn new(dex: &DexFile) -> Self {
+        Self {
+            interned_string_ids: (0..dex.strings.len()).map(|_| std::sync::atomic::AtomicU32::new(0)).collect(),
+            class_object_ids: (0..dex.types.len()).map(|_| std::sync::atomic::AtomicU32::new(0)).collect(),
+            static_field_declaring_classes: (0..dex.fields.len()).map(|_| crate::opcode::BakedCell::new()).collect(),
+            static_field_slots: (0..dex.fields.len()).map(|_| std::sync::atomic::AtomicU32::new(u32::MAX)).collect(),
+        }
+    }
+
+    pub(crate) fn reset(&self) {
+        for cell in &self.static_field_slots {
+            cell.store(u32::MAX, std::sync::atomic::Ordering::Relaxed);
+        }
+        for cell in self.interned_string_ids.iter().chain(self.class_object_ids.iter()) {
+            cell.store(0, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
 }
 
 // Class defs parse independently from immutable dex bytes and the
@@ -988,16 +989,6 @@ impl DexFile {
             type_names.push(name);
         }
 
-        let interned_string_ids: Box<[VmKeyedCell]> =
-            (0..strings.len()).map(|_| VmKeyedCell::new(0)).collect();
-        let class_object_ids: Box<[VmKeyedCell]> =
-            (0..types.len()).map(|_| VmKeyedCell::new(0)).collect();
-        let static_field_declaring_classes: Box<[crate::opcode::BakedCell<(u64, String, bool)>]> =
-            (0..fields.len()).map(|_| crate::opcode::BakedCell::new()).collect();
-
-        let static_field_slots: Box<[VmKeyedCell]> =
-            (0..fields.len()).map(|_| VmKeyedCell::new(u32::MAX)).collect();
-
         Ok(Self {
             header,
             strings,
@@ -1009,10 +1000,6 @@ impl DexFile {
             class_map,
             type_names,
             raw_bytes: Arc::new(bytes.to_vec()),
-            interned_string_ids,
-            class_object_ids,
-            static_field_declaring_classes,
-            static_field_slots,
             program: OnceLock::new(),
             debug_index: OnceLock::new(),
         })
@@ -1362,14 +1349,6 @@ impl DexFile {
         let seeded = OnceLock::new();
         let _ = seeded.set(Ok(Arc::new(program.clone())));
         Ok(Self {
-            interned_string_ids: (0..strings.len()).map(|_| VmKeyedCell::new(0)).collect(),
-            class_object_ids: (0..types.len()).map(|_| VmKeyedCell::new(0)).collect(),
-            static_field_declaring_classes: (0..fields.len())
-                .map(|_| crate::opcode::BakedCell::new())
-                .collect(),
-            static_field_slots: (0..fields.len())
-                .map(|_| VmKeyedCell::new(u32::MAX))
-                .collect(),
             header,
             strings,
             types,
@@ -1389,6 +1368,14 @@ impl DexFile {
     /// Dex-parsed files emit lazily through `program` instead.
     pub(crate) fn seeded_program(&self) -> Option<&crate::ir::SharedProgram> {
         self.program.get().and_then(|result| result.as_ref().ok())
+    }
+
+    /// Inspection without a Vm: DexFile is the parsed model, so
+    /// class, field, method, annotation, and static-value metadata
+    /// reads straight off it. Runtime state a Vm resolved against
+    /// this dex lives in that Vm's DexRuntime, never here.
+    pub fn class_names(&self) -> impl Iterator<Item = &str> {
+        self.class_defs.iter().filter_map(|def| self.type_names.get(def.class_idx as usize).map(|name| name.as_str()))
     }
 
     pub fn get_string(&self, idx: u32) -> Option<&str> {

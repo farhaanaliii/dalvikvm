@@ -20,9 +20,10 @@
 //! checkpoint, and joins every guest thread, daemon included;
 //! dropping the `Vm` runs shutdown. Shutdown is terminal. After a
 //! guest thread panics, do not reuse the `Vm`.
-//! - One parsed dex may be shared across `Vm` instances: per-dex
-//!   caches that hold Vm-local ids or slots are owner-keyed and
-//!   re-resolve when a different `Vm` reads them.
+//! - One parsed dex may be shared across `Vm` instances and
+//!   inspected without one: `dex::DexFile` is the parsed model
+//!   only, and runtime state holding Vm-local ids or slots lives
+//!   in each `Vm`'s own `dex::DexRuntime`, never in the dex.
 //!
 //! Forged method references to tabled native methods (file and
 //! stream I/O, thread and process control, reflection, zip and

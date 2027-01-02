@@ -14,23 +14,12 @@ pub struct ExecState {
 }
 thread_local! {
     static CURRENT_VM: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    static CURRENT_VM_KEY: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     static EXEC_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-// Stable per-Vm identity for owner-keyed dex caches. cache_tag packs a
-// globally unique Vm number in its high half; add_dex only advances
-// the low half, so the key never changes for a live Vm and is never
-// reused by a later Vm at the same address.
-#[inline(always)]
-pub(crate) fn current_vm_key() -> u32 {
-    CURRENT_VM_KEY.with(|c| c.get())
 }
 
 pub(crate) fn exec_enter(vm: &mut Vm) {
     crate::threading::set_reacquire_hook(exec_reacquire);
     CURRENT_VM.with(|c| c.set(vm as *mut Vm as usize));
-    CURRENT_VM_KEY.with(|c| c.set((vm.cache_tag >> 32) as u32));
     let depth = EXEC_DEPTH.with(|c| { let d = c.get() + 1; c.set(d); d });
     if depth == 1 {
         vm.swap_exec_to_current();

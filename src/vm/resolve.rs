@@ -1,5 +1,60 @@
 use super::*;
 impl Vm {
+    // dex_runtimes stays parallel to dex_files. add_dex is the
+    // contract, but dex_files is public and tests push directly,
+    // so lookups sync the vec instead of trusting the caller.
+    pub(crate) fn sync_dex_runtimes(&mut self) {
+        if self.dex_runtimes.len() > self.dex_files.len() {
+            self.dex_runtimes.truncate(self.dex_files.len());
+            self.last_dex_runtime = (0, 0);
+        }
+        while self.dex_runtimes.len() < self.dex_files.len() {
+            let dex = &self.dex_files[self.dex_runtimes.len()];
+            self.dex_runtimes.push(DexRuntime::new(dex));
+        }
+    }
+
+    pub(crate) fn dex_runtime_index(&mut self, dex: &DexFile) -> Option<usize> {
+        let ptr = dex as *const DexFile as usize;
+        let (last_ptr, last_index) = self.last_dex_runtime;
+        if last_ptr == ptr && self.dex_files.get(last_index).is_some_and(|d| Arc::as_ptr(d) as usize == ptr) {
+            return Some(last_index);
+        }
+        self.sync_dex_runtimes();
+        let index = self.dex_files.iter().position(|d| Arc::as_ptr(d) as usize == ptr)?;
+        self.last_dex_runtime = (ptr, index);
+        Some(index)
+    }
+
+    #[inline(always)]
+    pub(crate) fn cached_interned_string(&mut self, dex: &DexFile, idx: usize) -> u32 {
+        match self.dex_runtime_index(dex) {
+            Some(index) => self.dex_runtimes[index].interned_string_ids.get(idx).map(|cell| cell.load(std::sync::atomic::Ordering::Relaxed)).unwrap_or(0),
+            None => 0,
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn cached_class_object(&mut self, dex: &DexFile, idx: usize) -> u32 {
+        match self.dex_runtime_index(dex) {
+            Some(index) => self.dex_runtimes[index].class_object_ids.get(idx).map(|cell| cell.load(std::sync::atomic::Ordering::Relaxed)).unwrap_or(0),
+            None => 0,
+        }
+    }
+
+    pub(crate) fn store_interned_string(&mut self, dex: &DexFile, idx: usize, obj_id: u32) {
+        if let Some(index) = self.dex_runtime_index(dex)
+            && let Some(cell) = self.dex_runtimes[index].interned_string_ids.get(idx) {
+            cell.store(obj_id, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    pub(crate) fn store_class_object(&mut self, dex: &DexFile, idx: usize, obj_id: u32) {
+        if let Some(index) = self.dex_runtime_index(dex)
+            && let Some(cell) = self.dex_runtimes[index].class_object_ids.get(idx) {
+            cell.store(obj_id, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
     pub fn add_dex(&mut self, dex: Arc<DexFile>) {
         if self.verbose.class {
             eprintln!("[Loaded DEX: {} classes]", dex.class_defs.len());
@@ -28,17 +83,9 @@ impl Vm {
         if let Ok(mut cache) = self.receiver_belongs_cache.try_borrow_mut() {
             cache.clear();
         }
-        for d in &self.dex_files {
-            for cell in &d.static_field_slots {
-                cell.store(u32::MAX, std::sync::atomic::Ordering::Relaxed);
-            }
-            for cell in &d.interned_string_ids {
-                cell.store(0, std::sync::atomic::Ordering::Relaxed);
-            }
-
-            for cell in &d.class_object_ids {
-                cell.store(0, std::sync::atomic::Ordering::Relaxed);
-            }
+        self.sync_dex_runtimes();
+        for runtime in &self.dex_runtimes {
+            runtime.reset();
         }
 
         for entry in self.sync_method_cache.iter_mut() {
@@ -49,8 +96,8 @@ impl Vm {
         // frameless tiny path bypasses. Exclude them from tiny plans
         // for this cache generation so every activation takes the
         // frame path. Recomputed on every add_dex because the cache
-        // tag moves; a dex shared across Vm instances is already
-        // outside the supported embedding contract.
+        // tag moves, which also re-keys the tiny plan when a parsed
+        // dex is shared with another Vm.
         self.has_synchronized_methods = false;
         for d in &self.dex_files {
             for def in &d.class_defs {
