@@ -5,8 +5,10 @@
 //! frontend, and smali frontend; this crate is the runtime and
 //! CLI and re-exports them, so the paths below are unchanged.
 //! All four crates version in lockstep and none is published
-//! to crates.io. The supported embedding API is `dex`, `vm`,
-//! `interp`, and `ir`:
+//! to crates.io. The supported embedding API is the narrow
+//! facade re-exported at the crate root (`Vm::builder`,
+//! `Vm::run_main`, `Vm::call_static`, sandbox limits on the
+//! builder), plus `dex` and `ir`:
 //! parse a dex, build a `Vm`, execute methods, or construct an
 //! `ir::Program` directly from its public structs (`ClassDef`,
 //! `MethodDef`, `Insn`, `Op`, `Access`) and hand it to
@@ -93,8 +95,14 @@ pub mod opcode {
     pub use dalvikvm_ir::opcode::*;
 }
 
+mod facade;
+pub use facade::VmBuilder;
+pub use vm::{ExecuteError, ExecutionBudgetExceeded, SandboxPolicy, SandboxStats, SandboxTrap, SandboxTrapKind, Vm, VmError, VmShutdown, VmTrap};
+#[doc(hidden)]
 pub mod sandbox_process;
+#[doc(hidden)]
 pub mod vm;
+#[doc(hidden)]
 pub mod interp;
 #[doc(hidden)]
 pub mod native;
@@ -104,11 +112,13 @@ pub mod ir {
     pub use dalvikvm_dex::frontend as dex;
     pub use dalvikvm_ir::*;
 }
+#[cfg(feature = "smali")]
 pub(crate) use dalvikvm_smali as smali;
 
 /// Parse one smali class into the runtime tables, through the
 /// canonical IR. Minimal frontend slice; unsupported directives
 /// and mnemonics fail visibly by name.
+#[cfg(feature = "smali")]
 pub fn parse_smali(source: &str) -> Result<dex::DexFile, String> {
     dex::DexFile::from_program(&smali::parse_to_ir(source)?)
 }
@@ -121,16 +131,19 @@ pub fn parse_smali(source: &str) -> Result<dex::DexFile, String> {
 /// let dex = dalvikvm::smali!(".class public LHello;\n.super Ljava/lang/Object;\n").unwrap();
 /// assert!(dex.find_class("LHello;").is_some());
 /// ```
+#[cfg(feature = "smali")]
 #[macro_export]
 macro_rules! smali { ($source:literal) => { $crate::parse_smali($source) }; }
 
 /// Amplification budget for smali classes, same shape as dex:
 /// 32x loaded bytes plus 16 MiB.
+#[cfg(feature = "smali")]
 pub fn smali_amplification_budget(loaded_bytes: u64) -> u64 { smali::parser::amplification_budget(loaded_bytes) }
 
 /// Like [`parse_smali`], but class charges accumulate in
 /// `charged` across every unit the caller loads, so splitting
 /// classes across files cannot dodge the budget.
+#[cfg(feature = "smali")]
 pub fn parse_smali_charged(source: &str, charged: &mut u64, budget: u64) -> Result<dex::DexFile, String> {
     dex::DexFile::from_program(&smali::parse_to_ir_charged(source, charged, budget)?)
 }

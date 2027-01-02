@@ -22,8 +22,7 @@ use std::process;
 use std::sync::Arc;
 
 use dalvikvm::dex::DexFile;
-use dalvikvm::interp::{ensure_class_initialized, execute_method};
-use dalvikvm::vm::{ArrayData, DalvikObject, Vm, intern_class_name};
+use dalvikvm::Vm;
 
 fn main() {
     let args: Vec<String> = env::args().collect();
@@ -37,33 +36,9 @@ fn main() {
     let dex = Arc::new(DexFile::parse(&bytes)
         .unwrap_or_else(|err| panic!("run_dex: {} did not parse: {err}", args[1])));
 
-    let class_name = &args[2];
-    let target_desc = if class_name.starts_with('L') && class_name.ends_with(';') {
-        class_name.clone()
-    } else {
-        format!("L{};", class_name.replace('.', "/"))
-    };
-
-    let def = dex.find_class(&target_desc)
-        .unwrap_or_else(|| panic!("run_dex: class '{class_name}' not found in {}", args[1]));
-    let main = def.direct_methods.iter().find(|method| {
-        dex.get_method(method.method_idx).is_some_and(|(_, name, _)| name == "main")
-    }).unwrap_or_else(|| panic!("run_dex: class '{class_name}' does not contain public static void main(String[] args)"));
-    let (_, _, proto) = dex.get_method(main.method_idx).expect("run_dex: main not found");
-    let proto = proto.clone();
-    let code = Arc::clone(main.code.as_ref().expect("run_dex: main has no code"));
-
-    let mut vm = Vm::new();
-    vm.add_dex(Arc::clone(&dex));
-
-    let arg_ids: Vec<u32> = args[3..].iter().map(|value| vm.heap.alloc_string(value)).collect();
-    let args_array_id = vm.heap.alloc(DalvikObject::Array {
-        element_type: intern_class_name("Ljava/lang/String;"),
-        data: ArrayData::Object(arg_ids),
-    });
-
-    let _ = ensure_class_initialized(&mut vm, &target_desc);
-    if let Err(err) = execute_method(&mut vm, &dex, &target_desc, "main", &proto, &code, &[args_array_id]) {
+    let guest_args: Vec<&str> = args[3..].iter().map(String::as_str).collect();
+    let mut vm = Vm::builder().dex(dex).build();
+    if let Err(err) = vm.run_main(&args[2], &guest_args) {
         eprintln!("Exception in thread \"main\" {}", err);
         process::exit(1);
     }

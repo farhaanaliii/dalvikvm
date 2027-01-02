@@ -26,47 +26,25 @@ mod dexbuild;
 
 use std::sync::Arc;
 
-use dalvikvm::dex::{CodeItem, DexFile, ProtoId};
-use dalvikvm::interp::{ensure_class_initialized, execute_method};
-use dalvikvm::vm::{DalvikObject, Vm};
-
-fn find_method(dex: &DexFile, class_desc: &str, name: &str) -> (ProtoId, Arc<CodeItem>) {
-    let def = dex.find_class(class_desc).expect("invoke_method: class not found");
-    let method = def.direct_methods.iter().find(|method| {
-        dex.get_method(method.method_idx).is_some_and(|(_, method_name, _)| method_name == name)
-    }).expect("invoke_method: method not found");
-    let (_, _, proto) = dex.get_method(method.method_idx).expect("invoke_method: method not found");
-
-    (proto.clone(), Arc::clone(method.code.as_ref().expect("invoke_method: method has no code")))
-}
-
-fn call(vm: &mut Vm, dex: &Arc<DexFile>, name: &str, args: &[u32]) -> u64 {
-    let (proto, code) = find_method(dex, dexbuild::CLASS_DESC, name);
-
-    execute_method(vm, dex, dexbuild::CLASS_DESC, name, &proto, &code, args)
-        .unwrap_or_else(|err| panic!("invoke_method: {name} threw: {err}"))
-}
+use dalvikvm::dex::DexFile;
+use dalvikvm::Vm;
 
 fn main() {
     let bytes = dexbuild::build_example_dex();
     let dex = Arc::new(DexFile::parse(&bytes).expect("invoke_method: hand-built dex did not parse"));
 
-    let mut vm = Vm::new();
-    vm.add_dex(Arc::clone(&dex));
-    ensure_class_initialized(&mut vm, dexbuild::CLASS_DESC)
-        .expect("invoke_method: class init failed");
+    let mut vm = Vm::builder().dex(dex).build();
 
-    let value = call(&mut vm, &dex, "add", &[19, 23]);
+    let value = vm.call_static(dexbuild::CLASS_DESC, "add", "(II)I", &[19, 23])
+        .expect("invoke_method: add threw");
     println!("add(19, 23) = {}", value as i32);
 
-    let object_id = call(&mut vm, &dex, "greet", &[]);
-    match vm.heap.get(object_id as u32) {
-        Some(DalvikObject::String(value)) => println!("greet() = \"{value}\""),
-        other => panic!("invoke_method: greet returned an unexpected heap object: {other:?}"),
-    }
+    let object_id = vm.call_static(dexbuild::CLASS_DESC, "greet", "()Ljava/lang/String;", &[])
+        .expect("invoke_method: greet threw");
+    let greeting = vm.string_value(object_id as u32).expect("invoke_method: greet did not return a String");
+    println!("greet() = \"{greeting}\"");
 
-    let (proto, code) = find_method(&dex, dexbuild::CLASS_DESC, "boom");
-    match execute_method(&mut vm, &dex, dexbuild::CLASS_DESC, "boom", &proto, &code, &[]) {
+    match vm.call_static(dexbuild::CLASS_DESC, "boom", "()V", &[]) {
         Ok(_) => panic!("invoke_method: boom returned normally, expected a throw"),
         Err(err) => {
             let guest = err.guest().expect("invoke_method: boom must fail as a guest error, not a host trap");

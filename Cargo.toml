@@ -26,11 +26,22 @@ path = "src/lib.rs"
 [[bin]]
 name = "dalvikvm"
 path = "src/main.rs"
+required-features = ["cli"]
+
+[features]
+default = ["cli", "smali"]
+# The command line binary. It loads .smali classpath entries, so
+# it implies the smali frontend.
+cli = ["smali"]
+# Smali text front door: parse_smali, parse_smali_charged, smali!.
+# Without it an embedder gets dex + IR + runtime only and the
+# dalvikvm-smali crate is not built.
+smali = ["dep:dalvikvm-smali"]
 
 [dependencies]
 dalvikvm-ir = { path = "crates/dalvikvm-ir", version = "0.2.0-beta.1" }
 dalvikvm-dex = { path = "crates/dalvikvm-dex", version = "0.2.0-beta.1" }
-dalvikvm-smali = { path = "crates/dalvikvm-smali", version = "0.2.0-beta.1" }
+dalvikvm-smali = { path = "crates/dalvikvm-smali", version = "0.2.0-beta.1", optional = true }
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 sha2 = { version = "0.10", features = ["compress"] }
 sha1 = { version = "0.10", features = ["oid", "compress"] }
@@ -62,3 +73,7 @@ codegen-units = 16
 incremental = true
 strip = false
 
+
+[[example]]
+name = "smali_hello"
+required-features = ["smali"]
