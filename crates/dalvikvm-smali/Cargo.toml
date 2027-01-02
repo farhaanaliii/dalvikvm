@@ -7,6 +7,9 @@ description = "Smali frontend emitting canonical dalvikvm IR"
 license = "GPL-3.0-only"
 authors = ["Farhan Ali"]
 repository = "https://github.com/farhaanaliii/dalvikvm"
+readme = "../../README.md"
+keywords = ["dalvik", "smali", "dex", "bytecode", "android"]
+categories = ["compilers", "emulators"]
 publish = false
 
 [dependencies]

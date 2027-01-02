@@ -7,4 +7,7 @@ description = "Canonical Program IR, builder, and predecode for dalvikvm"
 license = "GPL-3.0-only"
 authors = ["Farhan Ali"]
 repository = "https://github.com/farhaanaliii/dalvikvm"
+readme = "../../README.md"
+keywords = ["dalvik", "dex", "bytecode", "intermediate-representation"]
+categories = ["compilers", "emulators"]
 publish = false
