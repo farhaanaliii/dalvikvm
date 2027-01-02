@@ -1,6 +1,12 @@
 //! dalvikvm library surface.
 //!
-//! The supported embedding API is `dex`, `vm`, `interp`, and `ir`:
+//! Workspace crates `dalvikvm-ir`, `dalvikvm-dex`, and
+//! `dalvikvm-smali` hold the IR, parsed dex model with its
+//! frontend, and smali frontend; this crate is the runtime and
+//! CLI and re-exports them, so the paths below are unchanged.
+//! All four crates version in lockstep and none is published
+//! to crates.io. The supported embedding API is `dex`, `vm`,
+//! `interp`, and `ir`:
 //! parse a dex, build a `Vm`, execute methods, or construct an
 //! `ir::Program` directly from its public structs (`ClassDef`,
 //! `MethodDef`, `Insn`, `Op`, `Access`) and hand it to
@@ -80,9 +86,12 @@
 
 #![warn(clippy::undocumented_unsafe_blocks)]
 
-pub mod dex;
+pub use dalvikvm_dex as dex;
 #[doc(hidden)]
-pub mod opcode;
+pub mod opcode {
+    pub use dalvikvm_dex::describe_insn;
+    pub use dalvikvm_ir::opcode::*;
+}
 
 pub mod sandbox_process;
 pub mod vm;
@@ -91,9 +100,11 @@ pub mod interp;
 pub mod native;
 
 pub(crate) mod crypto;
-pub mod ir;
-#[path = "frontend/smali/mod.rs"]
-pub(crate) mod smali;
+pub mod ir {
+    pub use dalvikvm_dex::frontend as dex;
+    pub use dalvikvm_ir::*;
+}
+pub(crate) use dalvikvm_smali as smali;
 
 /// Parse one smali class into the runtime tables, through the
 /// canonical IR. Minimal frontend slice; unsupported directives
@@ -124,6 +135,6 @@ pub fn parse_smali_charged(source: &str, charged: &mut u64, budget: u64) -> Resu
     dex::DexFile::from_program(&smali::parse_to_ir_charged(source, charged, budget)?)
 }
 #[doc(hidden)]
-pub mod hash;
+pub use dalvikvm_ir::hash;
 #[doc(hidden)]
 pub mod threading;

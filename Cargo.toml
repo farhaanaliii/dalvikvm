@@ -1,3 +1,7 @@
+[workspace]
+members = ["crates/dalvikvm-ir", "crates/dalvikvm-dex", "crates/dalvikvm-smali"]
+resolver = "2"
+
 [package]
 name = "dalvikvm"
 version = "0.2.0-beta.1"
@@ -10,6 +14,7 @@ repository = "https://github.com/farhaanaliii/dalvikvm"
 readme = "README.md"
 keywords = ["dalvik", "dex", "bytecode", "virtual-machine", "android"]
 categories = ["command-line-utilities", "emulators"]
+publish = false
 
 [package.metadata.dalvikvm]
 pinned_rev = "eb4c3dd03d317cd76d70ae9945d67c66dc1b8769"
@@ -23,6 +28,9 @@ name = "dalvikvm"
 path = "src/main.rs"
 
 [dependencies]
+dalvikvm-ir = { path = "crates/dalvikvm-ir", version = "0.2.0-beta.1" }
+dalvikvm-dex = { path = "crates/dalvikvm-dex", version = "0.2.0-beta.1" }
+dalvikvm-smali = { path = "crates/dalvikvm-smali", version = "0.2.0-beta.1" }
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 sha2 = { version = "0.10", features = ["compress"] }
 sha1 = { version = "0.10", features = ["oid", "compress"] }

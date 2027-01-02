@@ -1,0 +1,13 @@
+[package]
+name = "dalvikvm-smali"
+version = "0.2.0-beta.1"
+edition = "2024"
+rust-version = "1.89"
+description = "Smali frontend emitting canonical dalvikvm IR"
+license = "GPL-3.0-only"
+authors = ["Farhan Ali"]
+repository = "https://github.com/farhaanaliii/dalvikvm"
+publish = false
+
+[dependencies]
+dalvikvm-ir = { path = "../dalvikvm-ir", version = "0.2.0-beta.1" }

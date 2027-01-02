@@ -6,6 +6,8 @@ use crate::opcode::describe_insn;
 use crate::native::common::clean_class_name;
 mod types;
 pub use types::*;
+pub use dalvikvm_ir::layout::{FieldLayout, java_string_hash};
+pub(crate) use dalvikvm_ir::layout::coll_index;
 mod interning;
 pub use interning::*;
 mod frames;
@@ -722,25 +724,6 @@ pub struct InstanceFields {
     pub(crate) extra: ExtraFields,
     pub(crate) layout: Option<&'static FieldLayout>,
     pub(crate) coll: Option<Box<CollState>>,
-}
-
-#[inline(always)]
-fn coll_index(name: &str) -> Option<(u8, usize)> {
-    if !matches!(name.as_bytes().first(), Some(b'e' | b'k' | b'v')) {
-        return None;
-    }
-
-    for (kind, prefix) in [(0u8, "elem_"), (1, "key_"), (2, "val_")] {
-        if let Some(rest) = name.strip_prefix(prefix) {
-            if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) {
-                return rest.parse().ok().map(|i| (kind, i));
-            }
-
-            return None;
-        }
-    }
-
-    None
 }
 
 impl InstanceFields {

@@ -33,13 +33,27 @@ use std::hash::Hash;
 use std::sync::Arc;
 
 pub mod builder;
-pub mod dex;
+#[doc(hidden)]
+pub mod hash;
+#[doc(hidden)]
+pub mod layout;
+#[doc(hidden)]
+pub mod opcode;
 
 pub use builder::{ClassBuilder, Initial, MethodBuilder, ProgramBuilder, RawRef};
 
+/// Descriptor to internal class name: strip the `L` prefix and
+/// `;` suffix when present. The one definition every crate uses.
+#[doc(hidden)]
+pub fn clean_class_name(s: &str) -> &str {
+    let s = s.strip_prefix('L').unwrap_or(s);
+    s.strip_suffix(';').unwrap_or(s)
+}
+
 /// Central descriptor grammar: the one definition every
 /// frontend and the builder parse type and signature text with.
-pub(crate) fn descriptor_end(text: &str, allow_void: bool) -> Option<usize> {
+#[doc(hidden)]
+pub fn descriptor_end(text: &str, allow_void: bool) -> Option<usize> {
     let bytes = text.as_bytes();
     let mut at = 0;
     while bytes.get(at) == Some(&b'[') { at += 1; }
@@ -57,7 +71,8 @@ pub(crate) fn descriptor_end(text: &str, allow_void: bool) -> Option<usize> {
     }
 }
 
-pub(crate) fn split_signature(signature: &str) -> Result<(Vec<&str>, &str), String> {
+#[doc(hidden)]
+pub fn split_signature(signature: &str) -> Result<(Vec<&str>, &str), String> {
     let close = signature
         .find(')')
         .ok_or_else(|| format!("bad signature '{signature}'"))?;
@@ -76,12 +91,14 @@ pub(crate) fn split_signature(signature: &str) -> Result<(Vec<&str>, &str), Stri
     Ok((params, ret))
 }
 
-pub(crate) fn take_type(text: &str) -> Result<(&str, &str), String> {
+#[doc(hidden)]
+pub fn take_type(text: &str) -> Result<(&str, &str), String> {
     let end = descriptor_end(text, true).ok_or_else(|| format!("bad type '{text}'"))?;
     Ok((&text[..end], &text[end..]))
 }
 
-pub(crate) fn shorty_of(descriptor: &str) -> char {
+#[doc(hidden)]
+pub fn shorty_of(descriptor: &str) -> char {
     match descriptor.chars().next().unwrap() {
         'L' | '[' => 'L',
         other => other,
@@ -115,8 +132,9 @@ id_type!(MethodHandleId);
 /// One intern pool: items in first-seen order, key lookup returns
 /// the existing id. Both frontends build program tables through
 /// this, so pool order and duplicate handling match by construction.
-pub(crate) struct Pool<T> {
-    pub(crate) items: Vec<T>,
+#[doc(hidden)]
+pub struct Pool<T> {
+    pub items: Vec<T>,
     ids: HashMap<String, u32>,
 }
 
@@ -125,41 +143,44 @@ impl<T> Default for Pool<T> {
 }
 
 impl<T> Pool<T> {
-    pub(crate) fn get(&self, key: &str) -> Option<u32> { self.ids.get(key).copied() }
+    pub fn get(&self, key: &str) -> Option<u32> { self.ids.get(key).copied() }
 
-    pub(crate) fn push(&mut self, key: &str, item: T) -> u32 {
+    pub fn push(&mut self, key: &str, item: T) -> u32 {
         let id = self.items.len() as u32;
         self.items.push(item);
         self.ids.insert(key.into(), id);
         id
     }
 
-    pub(crate) fn with_capacity(capacity: usize) -> Self {
+    pub fn with_capacity(capacity: usize) -> Self {
         Self { items: Vec::with_capacity(capacity), ids: HashMap::with_capacity(capacity) }
     }
 
     /// Positional pool entry: item keeps its pool index even when
     /// a forged pool repeats a key; lookup keeps the first id.
-    pub(crate) fn push_first(&mut self, key: &str, item: T) -> u32 {
+    pub fn push_first(&mut self, key: &str, item: T) -> u32 {
         let id = self.items.len() as u32;
         self.items.push(item);
         self.ids.entry(key.into()).or_insert(id);
         id
     }
 
-    pub(crate) fn intern(&mut self, key: &str, make: impl FnOnce() -> T) -> u32 {
+    pub fn intern(&mut self, key: &str, make: impl FnOnce() -> T) -> u32 {
         self.get(key).unwrap_or_else(|| self.push(key, make()))
     }
 }
 
+#[macro_export]
+#[doc(hidden)]
 macro_rules! builder_pools {
     ($($field:ident: $item:ty),* $(,)?) => {
         #[derive(Default)]
         struct Builder { $($field: Pool<$item>,)* }
     };
 }
-pub(crate) use builder_pools;
 
+#[macro_export]
+#[doc(hidden)]
 macro_rules! builder_intern {
     () => {
         impl Builder {
@@ -177,7 +198,6 @@ macro_rules! builder_intern {
         }
     };
 }
-pub(crate) use builder_intern;
 
 /// Canonical operation. One variant per semantic operation family;
 /// the exact sub-operation rides in [`Insn::aux`] under the frozen

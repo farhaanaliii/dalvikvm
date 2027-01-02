@@ -6,9 +6,12 @@
 //! invoke-custom, const-method-handle, const-method-type) decode
 //! here from the raw stream and the map list.
 
-use super::*;
-use crate::dex::{AnnotationValue as DexValue, BinaryReader, CodeItem, DexFile, EncodedAnnotation, RawEncoded, parse_raw_encoded};
 use std::collections::HashMap;
+use std::sync::Arc;
+
+use dalvikvm_ir::*;
+
+use crate::{AnnotationValue as DexValue, BinaryReader, CodeItem, DexFile, EncodedAnnotation, RawEncoded, parse_raw_encoded};
 
 builder_pools!(strings: Arc<str>, types: StringId);
 
@@ -29,10 +32,10 @@ pub fn emit_lazy(dex: &DexFile) -> Result<Program, String> {
 pub(crate) fn emit_and_predecode(
     dex: &DexFile,
     code: &CodeItem,
-) -> Result<(Arc<Code>, crate::opcode::PredecodedCode), String> {
+) -> Result<(Arc<Code>, dalvikvm_ir::opcode::PredecodedCode), String> {
     let (code, decoded) = emit_code_inner(Some(dex), code, false, true, None)?;
     let code = Arc::new(code);
-    let pre = crate::opcode::finish_predecode_for(decoded.expect("predecode requested"), &code);
+    let pre = dalvikvm_ir::opcode::finish_predecode_for(decoded.expect("predecode requested"), &code);
     Ok((code, pre))
 }
 
@@ -300,8 +303,8 @@ fn value_of(value: &DexValue, dex: &DexFile, builder: &mut Builder) -> Annotatio
 
 fn annotation_default(
     dex: &DexFile,
-    def: &crate::dex::ClassDef,
-    method: &crate::dex::EncodedMethod,
+    def: &crate::ClassDef,
+    method: &crate::EncodedMethod,
     builder: &mut Builder,
 ) -> Option<AnnotationValue> {
     let name = &dex.strings[dex.methods[method.method_idx as usize].name_idx as usize];
@@ -317,9 +320,10 @@ fn annotation_default(
 }
 
 #[inline(never)]
-pub(crate) fn static_initials_for(
+#[doc(hidden)]
+pub fn static_initials_for(
     dex: &DexFile,
-    def: &crate::dex::ClassDef,
+    def: &crate::ClassDef,
 ) -> Result<Vec<(u32, AnnotationValue)>, String> {
     if let Some(program) = dex.seeded_program() {
         let class = program
@@ -344,7 +348,7 @@ pub(crate) fn static_initials_for(
 /// order, shared by class emit and class initialization.
 fn static_initial_values(
     dex: &DexFile,
-    def: &crate::dex::ClassDef,
+    def: &crate::ClassDef,
 ) -> Result<Vec<Option<AnnotationValue>>, String> {
     if def.static_values_off == 0 {
         return Ok(Vec::new());
@@ -370,12 +374,12 @@ fn static_initial_values(
 
 fn emit_class(
     dex: &DexFile,
-    def: &crate::dex::ClassDef,
+    def: &crate::ClassDef,
     builder: &mut Builder,
     with_code: bool,
 ) -> Result<ClassDef, String> {
     let initials = if with_code { static_initial_values(dex, def)? } else { Vec::new() };
-    let fields = |list: &[crate::dex::EncodedField],
+    let fields = |list: &[crate::EncodedField],
                   initials: &[Option<AnnotationValue>],
                   builder: &mut Builder|
      -> Vec<Field> {
@@ -400,7 +404,7 @@ fn emit_class(
             })
             .collect()
     };
-    let methods = |list: &[crate::dex::EncodedMethod],
+    let methods = |list: &[crate::EncodedMethod],
                    builder: &mut Builder|
      -> Result<Vec<MethodDef>, String> {
         list.iter()
@@ -597,7 +601,7 @@ fn emit_code_inner(
     with_debug: bool,
     with_predecode: bool,
     program_builder: Option<&mut Builder>,
-) -> Result<(Code, Option<Vec<crate::opcode::DecodedInsn>>), String> {
+) -> Result<(Code, Option<Vec<dalvikvm_ir::opcode::DecodedInsn>>), String> {
     let stream = &code.insns;
     thread_local! {
         static PCS_SCRATCH: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -772,8 +776,8 @@ fn insn_len(stream: &[u16], pc: usize) -> Result<usize, String> {
     })
 }
 
-fn emit_insn(builder: &mut CodeBuilder, pc: usize, insn_idx: usize, want_decoded: bool) -> Result<(Insn, crate::opcode::DecodedInsn, usize), String> {
-    let dummy = crate::opcode::DecodedInsn::new(crate::opcode::Opcode::Nop, 0, 0, 0);
+fn emit_insn(builder: &mut CodeBuilder, pc: usize, insn_idx: usize, want_decoded: bool) -> Result<(Insn, dalvikvm_ir::opcode::DecodedInsn, usize), String> {
+    let dummy = dalvikvm_ir::opcode::DecodedInsn::new(dalvikvm_ir::opcode::Opcode::Nop, 0, 0, 0);
     let stream = &builder.code.insns;
     let unit = stream[pc];
     let op_byte = (unit & 0xff) as u8;
@@ -798,7 +802,7 @@ fn emit_insn(builder: &mut CodeBuilder, pc: usize, insn_idx: usize, want_decoded
             let registers = RegisterListId(builder.registers_slice(&regs)?);
             let proto = ProtoId(stream[pc + 3] as u32);
             let aux = builder.payload(Payload::InvokePolymorphic { proto, registers });
-            let decoded = if want_decoded { crate::opcode::decode_dex_insn(op_byte, aa, 0, 0, 0, method, builder.register_lists[registers.0 as usize]) } else { dummy };
+            let decoded = if want_decoded { dalvikvm_ir::opcode::decode_dex_insn(op_byte, aa, 0, 0, 0, method, builder.register_lists[registers.0 as usize]) } else { dummy };
             return Ok((insn(Op::InvokePolymorphic, range as u16, method, aux.0), decoded, 4));
         }
         0xfc | 0xfd => {
@@ -818,12 +822,12 @@ fn emit_insn(builder: &mut CodeBuilder, pc: usize, insn_idx: usize, want_decoded
                     .to_vec()
             };
             let aux = builder.registers_slice(&regs)?;
-            let decoded = if want_decoded { crate::opcode::decode_dex_insn(op_byte, aa, 0, 0, 0, site, builder.register_lists[aux as usize]) } else { dummy };
+            let decoded = if want_decoded { dalvikvm_ir::opcode::decode_dex_insn(op_byte, aa, 0, 0, 0, site, builder.register_lists[aux as usize]) } else { dummy };
             return Ok((insn(Op::InvokeCustom, range as u16, site, aux), decoded, 3));
         }
         0xfe | 0xff => {
             let op = if op_byte == 0xfe { Op::ConstMethodHandle } else { Op::ConstMethodType };
-            let decoded = if want_decoded { crate::opcode::decode_dex_insn(op_byte, aa, 0, 0, 0, stream[pc + 1] as u32, RegisterList::range(0, 0)) } else { dummy };
+            let decoded = if want_decoded { dalvikvm_ir::opcode::decode_dex_insn(op_byte, aa, 0, 0, 0, stream[pc + 1] as u32, RegisterList::range(0, 0)) } else { dummy };
             return Ok((insn(op, aa, stream[pc + 1] as u32, 0), decoded, 2));
         }
         _ => {}
@@ -1036,7 +1040,7 @@ fn emit_insn(builder: &mut CodeBuilder, pc: usize, insn_idx: usize, want_decoded
             0x24 | 0x25 | 0x6e..=0x72 | 0x74..=0x78 => builder.register_lists[insn.aux as usize],
             _ => RegisterList::range(0, 0),
         };
-        crate::opcode::decode_dex_insn(op_byte, va, vb, vc, lit, insn.src, regs)
+        dalvikvm_ir::opcode::decode_dex_insn(op_byte, va, vb, vc, lit, insn.src, regs)
     } else {
         dummy
     };
@@ -1331,8 +1335,8 @@ mod tests {
         assert_eq!(decoded.len(), code.insns.len());
         assert!(decoded.len() > 60);
         for (direct, insn) in decoded.iter().zip(code.insns.iter()) {
-            let via_ir = crate::opcode::decode_ir_insn(insn, &code.payloads, &code.register_lists);
-            let fields = |d: &crate::opcode::DecodedInsn| (d.opcode, d.arg_count, d.result_kind, d.va, d.vb, d.vc, d.result_reg, d.index, d.literal);
+            let via_ir = dalvikvm_ir::opcode::decode_ir_insn(insn, &code.payloads, &code.register_lists);
+            let fields = |d: &dalvikvm_ir::opcode::DecodedInsn| (d.opcode, d.arg_count, d.result_kind, d.va, d.vb, d.vc, d.result_reg, d.index, d.literal);
             assert_eq!(fields(direct), fields(&via_ir), "insn {insn:?}");
         }
     }
@@ -1492,7 +1496,7 @@ mod tests {
         u32_at(&mut bytes, 96, 1);
         u32_at(&mut bytes, 100, class_def as u32);
         bytes.truncate(cursor);
-        let checksum = crate::dex::adler32(&bytes[12..]);
+        let checksum = crate::adler32(&bytes[12..]);
         u32_at(&mut bytes, 8, checksum);
         bytes
     }
@@ -1531,7 +1535,7 @@ mod tests {
 
     #[test]
     fn every_fixture_dex_emits_valid_ir() {
-        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures");
         let mut files: Vec<_> = std::fs::read_dir(dir)
             .unwrap()
             .filter_map(|entry| entry.ok().map(|entry| entry.path()))
@@ -1567,7 +1571,7 @@ mod tests {
 
     #[test]
     fn debug_local_ids_are_interned_not_pool_indexes() {
-        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures");
         let mut files: Vec<_> = std::fs::read_dir(dir)
             .unwrap()
             .filter_map(|entry| entry.ok().map(|entry| entry.path()))
@@ -1664,7 +1668,7 @@ mod tests {
     }
     #[test]
     fn dex_parameter_annotations_emit_aligned() {
-        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures");
         let mut files: Vec<_> = std::fs::read_dir(dir).unwrap().filter_map(|entry| entry.ok().map(|entry| entry.path())).filter(|path| path.extension().is_some_and(|ext| ext == "dex")).collect();
         files.sort();
         let mut found = None;
@@ -1699,7 +1703,7 @@ mod tests {
         // pre-interned in pool order, and the hand-built proto,
         // field, and method tables use raw pool indexes as ids.
         // The central builder seed step must not reorder silently.
-        let bytes = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/IntegerMinMaxBehavior.dex")).unwrap();
+        let bytes = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/IntegerMinMaxBehavior.dex")).unwrap();
         let dex = DexFile::parse(&bytes).unwrap();
         let program = emit(&dex).unwrap();
         assert_eq!(program.strings.len(), 19);

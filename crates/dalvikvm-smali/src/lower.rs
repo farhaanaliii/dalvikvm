@@ -11,7 +11,7 @@ use super::parser::{
     Local as AstLocal, Method as AstMethod, Param as AstParam, Payload as AstPayload,
     PayloadKind as AstPayloadKind,
 };
-use crate::ir::*;
+use dalvikvm_ir::*;
 
 builder_pools!(strings: Arc<str>, types: StringId, protos: Proto, fields: FieldRef,
     methods: MethodRef, method_handles: MethodHandle, call_sites: CallSite);

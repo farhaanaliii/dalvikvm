@@ -1,7 +1,20 @@
+//! Parsed dex model and dex frontend.
+//!
+//! `DexFile` is immutable parsed data plus the common IR
+//! program, inspectable without a Vm and shareable across Vms.
+//! Vm-local runtime state lives in `DexRuntime`, owned by each
+//! Vm. The `frontend` module emits canonical
+//! `dalvikvm_ir::Program` from parsed dex; there is no dex
+//! writer.
+
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use crate::native::common::clean_class_name;
+use dalvikvm_ir::clean_class_name;
+
+mod describe;
+pub mod frontend;
+pub use describe::describe_insn;
 
 pub fn adler32_update(a: u32, b: u32, data: &[u8]) -> (u32, u32) {
     // Deferred modulo: 5552 is the largest chunk for which the b
@@ -401,9 +414,10 @@ pub struct CodeItem {
     pub tries: Vec<TryItem>,
     pub handlers: Vec<CatchHandler>,
 
-    pub(crate) predecoded: OnceLock<crate::opcode::PredecodedCode>,
-    pub(crate) ir: OnceLock<Result<Arc<crate::ir::Code>, String>>,
-    pub(crate) debug_lines: OnceLock<Vec<(crate::ir::InsnId, u32)>>,
+    #[doc(hidden)]
+    pub predecoded: OnceLock<dalvikvm_ir::opcode::PredecodedCode>,
+    pub(crate) ir: OnceLock<Result<Arc<dalvikvm_ir::Code>, String>>,
+    pub(crate) debug_lines: OnceLock<Vec<(dalvikvm_ir::InsnId, u32)>>,
 }
 
 impl CodeItem {
@@ -422,19 +436,20 @@ impl CodeItem {
             ir: OnceLock::new(),
             debug_lines: OnceLock::new(),
         };
-        let _ = item.ir.set(crate::ir::dex::emit_synthetic(&item).map(Arc::new));
+        let _ = item.ir.set(crate::frontend::emit_synthetic(&item).map(Arc::new));
         item
     }
 
-    pub(crate) fn predecoded(&self, dex: &DexFile) -> Result<&crate::opcode::PredecodedCode, String> {
+    #[doc(hidden)]
+    pub fn predecoded(&self, dex: &DexFile) -> Result<&dalvikvm_ir::opcode::PredecodedCode, String> {
         if let Some(pre) = self.predecoded.get() {
             return Ok(pre);
         }
         if let Some(ir) = self.ir.get() {
             let ir = ir.clone()?;
-            return Ok(self.predecoded.get_or_init(|| crate::opcode::predecode_ir(&ir)));
+            return Ok(self.predecoded.get_or_init(|| dalvikvm_ir::opcode::predecode_ir(&ir)));
         }
-        let (ir, pre) = crate::ir::dex::emit_and_predecode(dex, self)?;
+        let (ir, pre) = crate::frontend::emit_and_predecode(dex, self)?;
         let _ = self.ir.set(Ok(ir));
         Ok(self.predecoded.get_or_init(|| pre))
     }
@@ -535,7 +550,7 @@ pub struct DexFile {
     pub type_names: Vec<String>,
 
     pub raw_bytes: Arc<Vec<u8>>,
-    program: OnceLock<Result<crate::ir::SharedProgram, String>>,
+    program: OnceLock<Result<dalvikvm_ir::SharedProgram, String>>,
     debug_index: OnceLock<HashMap<u32, (usize, usize, bool)>>,
 }
 
@@ -545,10 +560,14 @@ pub struct DexFile {
 /// and can never hand each other an id or slot. Cells are atomic
 /// because guest threads of the owning Vm read them concurrently.
 pub struct DexRuntime {
-    pub(crate) interned_string_ids: Box<[std::sync::atomic::AtomicU32]>,
-    pub(crate) class_object_ids: Box<[std::sync::atomic::AtomicU32]>,
-    pub(crate) static_field_declaring_classes: Box<[crate::opcode::BakedCell<(u64, String, bool)>]>,
-    pub(crate) static_field_slots: Box<[std::sync::atomic::AtomicU32]>,
+    #[doc(hidden)]
+    pub interned_string_ids: Box<[std::sync::atomic::AtomicU32]>,
+    #[doc(hidden)]
+    pub class_object_ids: Box<[std::sync::atomic::AtomicU32]>,
+    #[doc(hidden)]
+    pub static_field_declaring_classes: Box<[dalvikvm_ir::opcode::BakedCell<(u64, String, bool)>]>,
+    #[doc(hidden)]
+    pub static_field_slots: Box<[std::sync::atomic::AtomicU32]>,
 }
 
 impl DexRuntime {
@@ -556,12 +575,13 @@ impl DexRuntime {
         Self {
             interned_string_ids: (0..dex.strings.len()).map(|_| std::sync::atomic::AtomicU32::new(0)).collect(),
             class_object_ids: (0..dex.types.len()).map(|_| std::sync::atomic::AtomicU32::new(0)).collect(),
-            static_field_declaring_classes: (0..dex.fields.len()).map(|_| crate::opcode::BakedCell::new()).collect(),
+            static_field_declaring_classes: (0..dex.fields.len()).map(|_| dalvikvm_ir::opcode::BakedCell::new()).collect(),
             static_field_slots: (0..dex.fields.len()).map(|_| std::sync::atomic::AtomicU32::new(u32::MAX)).collect(),
         }
     }
 
-    pub(crate) fn reset(&self) {
+    #[doc(hidden)]
+    pub fn reset(&self) {
         for cell in &self.static_field_slots {
             cell.store(u32::MAX, std::sync::atomic::Ordering::Relaxed);
         }
@@ -1091,9 +1111,9 @@ impl DexFile {
     /// The canonical IR for this dex, emitted once by the dex
     /// frontend. Predecode and the interpreter read only this;
     /// the parsed tables above are frontend input and caches.
-    pub fn program(&self) -> Result<&crate::ir::SharedProgram, String> {
+    pub fn program(&self) -> Result<&dalvikvm_ir::SharedProgram, String> {
         self.program
-            .get_or_init(|| crate::ir::dex::emit_lazy(self).map(|program| program.share()))
+            .get_or_init(|| crate::frontend::emit_lazy(self).map(|program| program.share()))
             .as_ref()
             .map_err(|err| err.clone())
     }
@@ -1104,7 +1124,7 @@ impl DexFile {
     /// stream is encoded anywhere. Tables stay positional over
     /// the program ids, exactly as the dex frontend emits them.
     #[cold]
-    pub fn from_program(program: &crate::ir::Program) -> Result<Self, String> {
+    pub fn from_program(program: &dalvikvm_ir::Program) -> Result<Self, String> {
         program.validate_definitions()?;
         fn index16(what: &str, value: u32) -> Result<u16, String> {
             u16::try_from(value).map_err(|_| format!("{what} index {value} over u16"))
@@ -1149,12 +1169,12 @@ impl DexFile {
             .collect::<Result<Vec<_>, String>>()?;
 
         fn annotation_value(
-            value: &crate::ir::AnnotationValue,
-            program: &crate::ir::Program,
+            value: &dalvikvm_ir::AnnotationValue,
+            program: &dalvikvm_ir::Program,
             strings: &[String],
             type_names: &[String],
         ) -> AnnotationValue {
-            use crate::ir::AnnotationValue as Ir;
+            use dalvikvm_ir::AnnotationValue as Ir;
             match value {
                 Ir::Byte(v) => AnnotationValue::Byte(*v),
                 Ir::Short(v) => AnnotationValue::Short(*v),
@@ -1194,8 +1214,8 @@ impl DexFile {
         }
 
         fn annotation(
-            ann: &crate::ir::Annotation,
-            program: &crate::ir::Program,
+            ann: &dalvikvm_ir::Annotation,
+            program: &dalvikvm_ir::Program,
             strings: &[String],
             type_names: &[String],
         ) -> EncodedAnnotation {
@@ -1215,7 +1235,7 @@ impl DexFile {
             }
         }
 
-        let annotations = |list: &[crate::ir::Annotation]| -> Vec<EncodedAnnotation> {
+        let annotations = |list: &[dalvikvm_ir::Annotation]| -> Vec<EncodedAnnotation> {
             list.iter()
                 .map(|ann| annotation(ann, program, &strings, &type_names))
                 .collect()
@@ -1230,7 +1250,7 @@ impl DexFile {
                     type_names[class.ty.index()]
                 ));
             }
-            let convert_fields = |fields: &[crate::ir::Field]| {
+            let convert_fields = |fields: &[dalvikvm_ir::Field]| {
                 fields
                     .iter()
                     .map(|f| EncodedField {
@@ -1251,7 +1271,7 @@ impl DexFile {
                 .collect();
             let mut method_annotations = HashMap::new();
             let mut parameter_annotations = HashMap::new();
-            let mut convert_methods = |methods: &[crate::ir::MethodDef]| -> Vec<EncodedMethod> {
+            let mut convert_methods = |methods: &[dalvikvm_ir::MethodDef]| -> Vec<EncodedMethod> {
                 methods
                     .iter()
                     .map(|method| {
@@ -1366,7 +1386,7 @@ impl DexFile {
 
     /// The seeded program for a non-dex frontend, when present.
     /// Dex-parsed files emit lazily through `program` instead.
-    pub(crate) fn seeded_program(&self) -> Option<&crate::ir::SharedProgram> {
+    pub(crate) fn seeded_program(&self) -> Option<&dalvikvm_ir::SharedProgram> {
         self.program.get().and_then(|result| result.as_ref().ok())
     }
 
@@ -1459,7 +1479,7 @@ impl DexFile {
         let code = method.code.as_ref()?;
         let lines = code.debug_lines.get_or_init(|| match code.ir.get() {
             Some(Ok(ir)) if !ir.debug.lines.is_empty() => ir.debug.lines.to_vec(),
-            _ => crate::ir::dex::debug_lines(self, code),
+            _ => crate::frontend::debug_lines(self, code),
         });
         lines.iter().rev().find(|(id, _)| id.index() <= insn_idx).map(|(_, line)| *line)
     }
@@ -1919,7 +1939,7 @@ mod tests {
     #[test]
     fn parameter_annotations_bridge_parity() {
         let source = ".class public Lx;\n.super Ljava/lang/Object;\n.method public static f(IJ)V\n.registers 4\n.param p0\n.annotation runtime LMeta;\n.end annotation\n.end param\n.param p1\n.annotation build LMeta;\n    value = 0x7\n.end annotation\n.end param\nreturn-void\n.end method\n.method public static g(I)V\n.registers 2\nreturn-void\n.end method\n";
-        let program = crate::smali::parse_to_ir(source).unwrap();
+        let program = dalvikvm_smali::parse_to_ir(source).unwrap();
         let ir_shape: Vec<Vec<u8>> = program.classes[0].direct_methods[0].parameter_annotations.iter().map(|list| list.iter().map(|ann| ann.visibility).collect()).collect();
         assert_eq!(ir_shape, [vec![1], vec![0]]);
         let dex = DexFile::from_program(&program).unwrap();
@@ -1929,7 +1949,7 @@ mod tests {
         assert_eq!(lists.iter().map(|list| list.iter().map(|ann| ann.visibility).collect::<Vec<_>>()).collect::<Vec<_>>(), ir_shape);
         assert_eq!(lists[0][0].type_name, "LMeta;");
         assert!(matches!(lists[1][0].elements.get("value"), Some(AnnotationValue::Int(7))));
-        let roundtrip = crate::ir::dex::emit(&dex).unwrap();
+        let roundtrip = crate::frontend::emit(&dex).unwrap();
         let rt_shape: Vec<Vec<u8>> = roundtrip.classes[0].direct_methods[0].parameter_annotations.iter().map(|list| list.iter().map(|ann| ann.visibility).collect()).collect();
         assert_eq!(rt_shape, ir_shape);
         assert_eq!(roundtrip.classes[0].direct_methods[1].parameter_annotations.len(), 1);
@@ -1941,7 +1961,7 @@ mod tests {
 
 #[test]
     fn bridge_table_index_errors() {
-        use crate::ir::*;
+        use dalvikvm_ir::*;
         let ret = Insn { op: Op::Return, operand: Operand::None, dst: 0, src: 0, aux: 3 };
         let mut wide = Program {
             strings: ["LMain;", "Ljava/lang/Object;", "V", "main"].iter().map(|s| Arc::from(*s)).collect(),

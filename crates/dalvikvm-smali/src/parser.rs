@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use crate::ir::descriptor_end;
+use dalvikvm_ir::descriptor_end;
 
 use super::lexer::{Token, TokenKind, annotation_int, char_literal, classify, lex, parse_double, parse_float, unescape};
 

@@ -205,6 +205,9 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "crc32fast",
+ "dalvikvm-dex",
+ "dalvikvm-ir",
+ "dalvikvm-smali",
  "flate2",
  "num-bigint",
  "num-traits",
@@ -216,6 +219,25 @@ dependencies = [
  "sha2",
  "webpki-roots",
  "zip",
+]
+
+[[package]]
+name = "dalvikvm-dex"
+version = "0.2.0-beta.1"
+dependencies = [
+ "dalvikvm-ir",
+ "dalvikvm-smali",
+]
+
+[[package]]
+name = "dalvikvm-ir"
+version = "0.2.0-beta.1"
+
+[[package]]
+name = "dalvikvm-smali"
+version = "0.2.0-beta.1"
+dependencies = [
+ "dalvikvm-ir",
 ]
 
 [[package]]

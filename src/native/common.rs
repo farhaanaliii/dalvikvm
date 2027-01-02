@@ -69,11 +69,7 @@ pub fn java_double_bits(v: f64) -> u64 {
     if v.is_nan() { 0x7ff8_0000_0000_0000 } else { v.to_bits() }
 }
 
-#[inline]
-pub fn clean_class_name(s: &str) -> &str {
-    let s = s.strip_prefix('L').unwrap_or(s);
-    s.strip_suffix(';').unwrap_or(s)
-}
+pub use dalvikvm_ir::clean_class_name;
 
 // JDK FileNotFoundException message: path plus the OS reason in
 // parentheses, without Rust's trailing os error code.
