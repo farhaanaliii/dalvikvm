@@ -7,7 +7,8 @@
 //! All four crates version in lockstep and none is published
 //! to crates.io. The supported embedding API is the narrow
 //! facade re-exported at the crate root (`Vm::builder`,
-//! `Vm::run_main`, `Vm::call_static`, sandbox limits on the
+//! `Vm::run_main`, `Vm::call_static` through the narrow
+//! `Value` type, sandbox limits on the
 //! builder), plus `dex` and `ir`:
 //! parse a dex, build a `Vm`, execute methods, or construct an
 //! `ir::Program` directly from its public structs (`ClassDef`,
@@ -96,7 +97,7 @@ pub mod opcode {
 }
 
 mod facade;
-pub use facade::VmBuilder;
+pub use facade::{CallStaticError, Value, ValueError, VmBuilder};
 pub use vm::{ExecuteError, ExecutionBudgetExceeded, SandboxPolicy, SandboxStats, SandboxTrap, SandboxTrapKind, Vm, VmError, VmShutdown, VmTrap};
 #[doc(hidden)]
 pub mod sandbox_process;

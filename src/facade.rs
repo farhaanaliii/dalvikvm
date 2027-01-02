@@ -12,6 +12,147 @@ use crate::vm::{ArrayData, DalvikObject, ExecuteError, SandboxPolicy, Vm, VmErro
 
 const ACC_STATIC: u32 = 0x0008;
 const MAIN_SIGNATURE: &str = "([Ljava/lang/String;)V";
+const STRING_DESC: &str = "Ljava/lang/String;";
+
+/// Narrow host value for `Vm::call_static`: primitives, `String`,
+/// `Null`, and `Void` return. Other guest objects and arrays are
+/// deliberately not exposed as heap ids; passing one is impossible
+/// in this type, and a method returning one fails by name before
+/// it runs. `Null` is accepted for any reference or array argument.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Value {
+    Void,
+    Boolean(bool),
+    Byte(i8),
+    Char(u16),
+    Short(i16),
+    Int(i32),
+    Long(i64),
+    Float(f32),
+    Double(f64),
+    String(String),
+    Null,
+}
+
+impl Value {
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::Void => "Void",
+            Self::Boolean(_) => "Boolean",
+            Self::Byte(_) => "Byte",
+            Self::Char(_) => "Char",
+            Self::Short(_) => "Short",
+            Self::Int(_) => "Int",
+            Self::Long(_) => "Long",
+            Self::Float(_) => "Float",
+            Self::Double(_) => "Double",
+            Self::String(_) => "String",
+            Self::Null => "Null",
+        }
+    }
+}
+
+/// Host-side `Value` conversion failure, named with the method,
+/// argument index where relevant, expected descriptor, and the
+/// value kind received. Raised before class initialization,
+/// argument allocation, or guest execution, so a failed conversion
+/// has no guest side effect and allocates no heap object.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValueError(String);
+
+impl std::fmt::Display for ValueError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl std::error::Error for ValueError {}
+
+/// `Vm::call_static` failure: host `Value` conversion, or the
+/// usual guest/trap execution channels.
+#[derive(Debug)]
+pub enum CallStaticError {
+    Value(ValueError),
+    Execute(ExecuteError),
+}
+
+impl std::fmt::Display for CallStaticError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Value(err) => write!(f, "{err}"),
+            Self::Execute(err) => write!(f, "{err}"),
+        }
+    }
+}
+
+impl std::error::Error for CallStaticError {}
+
+impl From<ExecuteError> for CallStaticError {
+    fn from(err: ExecuteError) -> Self {
+        Self::Execute(err)
+    }
+}
+
+fn value_error(message: String) -> CallStaticError {
+    CallStaticError::Value(ValueError(message))
+}
+
+fn descriptor_end(desc: &str) -> Option<usize> {
+    match desc.as_bytes().first()? {
+        b'V' | b'Z' | b'B' | b'C' | b'S' | b'I' | b'J' | b'F' | b'D' => Some(1),
+        b'L' => desc.find(';').map(|index| index + 1).filter(|end| *end > 2),
+        b'[' if !desc[1..].starts_with('V') => descriptor_end(&desc[1..]).map(|end| end + 1),
+        _ => None,
+    }
+}
+
+fn split_signature(signature: &str) -> Option<(Vec<&str>, &str)> {
+    let (mut rest, ret) = signature.strip_prefix('(')?.split_once(')')?;
+    if descriptor_end(ret)? != ret.len() {
+        return None;
+    }
+    let mut params = Vec::new();
+    while !rest.is_empty() {
+        let end = descriptor_end(rest)?;
+        params.push(&rest[..end]);
+        rest = &rest[end..];
+    }
+    Some((params, ret))
+}
+
+fn supported_return(desc: &str) -> bool {
+    matches!(desc, "V" | "Z" | "B" | "C" | "S" | "I" | "J" | "F" | "D" | STRING_DESC)
+}
+
+/// Validate every argument and plan register words without
+/// allocating: `String` slots stay placeholder 0 with their text
+/// listed for allocation after class initialization succeeds.
+fn plan_args<'a>(identity: &str, params: &[&str], args: &'a [Value]) -> Result<(Vec<u32>, Vec<(usize, &'a str)>), CallStaticError> {
+    if params.len() != args.len() {
+        return Err(value_error(format!("Value conversion failed for {identity}: expected {} arguments, got {}", params.len(), args.len())));
+    }
+    let mut words = Vec::new();
+    let mut strings = Vec::new();
+    for (index, (param, arg)) in params.iter().zip(args).enumerate() {
+        match (*param, arg) {
+            ("Z", Value::Boolean(value)) => words.push(u32::from(*value)),
+            ("B", Value::Byte(value)) => words.push(i32::from(*value) as u32),
+            ("C", Value::Char(value)) => words.push(u32::from(*value)),
+            ("S", Value::Short(value)) => words.push(i32::from(*value) as u32),
+            ("I", Value::Int(value)) => words.push(*value as u32),
+            ("J", Value::Long(value)) => words.extend([*value as u32, (*value >> 32) as u32]),
+            ("F", Value::Float(value)) => words.push(value.to_bits()),
+            ("D", Value::Double(value)) => words.extend([value.to_bits() as u32, (value.to_bits() >> 32) as u32]),
+            (STRING_DESC, Value::String(value)) => {
+                strings.push((words.len(), value.as_str()));
+                words.push(0);
+            }
+            (desc, Value::Null) if desc.starts_with('L') || desc.starts_with('[') => words.push(0),
+            (desc, value) => return Err(value_error(format!("Value conversion failed for {identity}: argument {index} expects {desc}, got {}", value.kind()))),
+        }
+    }
+    Ok((words, strings))
+}
 
 /// Builder for a boxed `Vm`. Boxed on purpose: guest threads hold
 /// the `Vm` address, so the facade hands back a stable address
@@ -202,14 +343,6 @@ impl Vm {
         self.stdout_buffer.as_mut().map(std::mem::take)
     }
 
-    /// Read a guest `String` heap object back as Rust text.
-    pub fn string_value(&self, object_id: u32) -> Option<String> {
-        match self.heap.get(object_id) {
-            Some(DalvikObject::String(value)) => Some(value.clone()),
-            _ => None,
-        }
-    }
-
     fn find_static(&self, class: &str, method: &str, signature: &str) -> Result<(Arc<DexFile>, String, ProtoId, Arc<CodeItem>), ExecuteError> {
         let desc = descriptor(class);
         let mut class_seen = false;
@@ -237,18 +370,56 @@ impl Vm {
         }
     }
 
+    fn return_value(&self, identity: &str, desc: &str, raw: u64) -> Result<Value, CallStaticError> {
+        Ok(match desc {
+            "V" => Value::Void,
+            "Z" => Value::Boolean(raw as u32 != 0),
+            "B" => Value::Byte(raw as u8 as i8),
+            "C" => Value::Char(raw as u16),
+            "S" => Value::Short(raw as u16 as i16),
+            "I" => Value::Int(raw as u32 as i32),
+            "J" => Value::Long(raw as i64),
+            "F" => Value::Float(f32::from_bits(raw as u32)),
+            "D" => Value::Double(f64::from_bits(raw)),
+            STRING_DESC if raw == 0 => Value::Null,
+            STRING_DESC => match self.heap.get(raw as u32) {
+                Some(DalvikObject::String(value)) => Value::String(value.clone()),
+                _ => return Err(value_error(format!("Value conversion failed for {identity}: return expects {STRING_DESC}, got a non-String guest object"))),
+            },
+            _ => return Err(value_error(format!("Value conversion failed for {identity}: return type {desc} is not supported by Value"))),
+        })
+    }
+
     /// Call one static guest method by exact descriptor signature,
-    /// e.g. `call_static("com.example.Main", "add", "(II)I", &[19, 23])`.
-    /// Arguments are register words in declaration order; wide
-    /// values take two words, low first, object references are heap
-    /// ids with 0 as null. The class is initialized first, exactly
-    /// once. Guest failures return `ExecuteError::Guest`, host
-    /// traps `ExecuteError::Trap`; neither panics. First dex on the
-    /// builder wins when several define the class.
-    pub fn call_static(&mut self, class: &str, method: &str, signature: &str, args: &[u32]) -> Result<u64, ExecuteError> {
+    /// e.g. `call_static("com.example.Main", "add", "(II)I",
+    /// &[Value::Int(19), Value::Int(23)])`. Arguments and the
+    /// return convert through the narrow [`Value`] type:
+    /// primitives, `String`, `Null`, and `Void`. `Null` fits any
+    /// reference or array argument; no other guest object or array
+    /// crosses, and no heap id is exposed. Conversion is exact,
+    /// with no widening: a mismatch, wrong argument count, or an
+    /// unsupported return type fails by name as
+    /// `CallStaticError::Value` before class initialization,
+    /// argument allocation, or guest execution. The class is then
+    /// initialized exactly once. Guest failures and host traps
+    /// return as `CallStaticError::Execute`; neither panics. First
+    /// dex on the builder wins when several define the class.
+    pub fn call_static(&mut self, class: &str, method: &str, signature: &str, args: &[Value]) -> Result<Value, CallStaticError> {
         let (dex, desc, proto, code) = self.find_static(class, method, signature)?;
+        let identity = format!("{desc}.{method}{signature}");
+        let Some((params, ret)) = split_signature(signature) else {
+            return Err(value_error(format!("Value conversion failed for {identity}: malformed signature")));
+        };
+        if !supported_return(ret) {
+            return Err(value_error(format!("Value conversion failed for {identity}: return type {ret} is not supported by Value")));
+        }
+        let (mut words, strings) = plan_args(&identity, &params, args)?;
         crate::interp::ensure_class_initialized(self, &desc)?;
-        crate::interp::execute_method(self, &dex, &desc, method, &proto, &code, args)
+        for (slot, text) in strings {
+            words[slot] = self.heap.alloc_string(text);
+        }
+        let raw = crate::interp::execute_method(self, &dex, &desc, method, &proto, &code, &words)?;
+        self.return_value(&identity, ret, raw)
     }
 
     /// Run `public static void main(String[])` on a dotted name or
