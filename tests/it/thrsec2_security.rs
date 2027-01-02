@@ -5,14 +5,11 @@
 //! on one mutex; otherwise parallel tests would contend for the same
 //! GIL and disturb each other's thread ordering.
 
+use crate::common::serial;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-static SERIAL: Mutex<()> = Mutex::new(());
 
-fn serial() -> std::sync::MutexGuard<'static, ()> {
-    SERIAL.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-}
 
 #[test]
 fn thrsec2_blocker_interrupt_wakes_promptly() {

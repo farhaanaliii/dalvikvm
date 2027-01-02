@@ -3,9 +3,8 @@ use std::time::Duration;
 
 use dalvikvm::vm::{ExecuteError, SandboxPolicy, SandboxStats, SandboxTrapKind, Vm, VmTrap};
 
-mod common;
 
-use common::smali_string;
+use crate::common::smali_string;
 
 enum Outcome {
     Done(String),

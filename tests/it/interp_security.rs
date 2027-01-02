@@ -1,6 +1,4 @@
-mod common;
-
-use common::*;
+use crate::common::*;
 use dalvikvm::vm::{ArrayData, DalvikObject, Vm};
 
 fn const16(reg: u16, lit: i32) -> [u16; 2] {

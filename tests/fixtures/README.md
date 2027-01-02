@@ -11,7 +11,7 @@ public Java class with a `main` method:
 
 ## How the tests consume a fixture
 
-`tests/behavior.rs` runs each fixture through one shared helper:
+`crates/dalvikvm-cli/tests/it/behavior.rs` runs each fixture through one shared helper:
 
 ```rust
 fn check(name: &str) {
@@ -56,7 +56,7 @@ Per fixture it runs `javac -d <tmp> <Name>.java`, then
 `classes.dex` to `<Name>.dex`, and runs `java -cp <tmp> <Name>` to capture
 `<Name>.expected`.
 
-After regenerating, run `cargo test --test behavior`: a regenerated fixture
+After regenerating, run `cargo test -p dalvikvm-cli --test it behavior::`: a regenerated fixture
 must still pass against the current VM. If `.expected` changes for an
 unchanged `.java`, the JDK/toolchain changed, not the VM - investigate
 before committing.
@@ -77,11 +77,11 @@ VM bugs, and prefer APIs that exist at API 21 when writing fixtures.
    no unseeded randomness, no host-specific paths). Wrap expected-exception
    cases so the exception class name is printed instead of crashing the
    program.
-2. Add one entry to `tests/behavior.rs`:
+2. Add one entry to `crates/dalvikvm-cli/tests/it/behavior.rs`:
    `#[test] fn <name>_behavior() { check("<Name>Behavior"); }`
 3. Run `scripts/regenerate_fixtures.py <Name>Behavior` with the environment
    above to produce the `.dex` and `.expected`.
-4. Run `cargo test --test behavior`. The fixture must pass as generated.
+4. Run `cargo test -p dalvikvm-cli --test it behavior::`. The fixture must pass as generated.
    If a line diverges, that is a VM bug: do not edit `.expected` and
    do not quietly drop the line - fix the VM until the line passes. If
    the fix is out of scope for the current change, say in the fixture

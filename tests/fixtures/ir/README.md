@@ -35,7 +35,7 @@ coverage to 12 of 13 (Lit64 alone uncovered). The smali frontend
 supports none of those four mnemonics yet; the harness pins the exact
 unsupported-mnemonic error per op as a named gap.
 
-Temporary duplication, required follow-up: `tests/ir_fixtures.rs`
+Temporary duplication, required follow-up: `crates/dalvikvm-cli/tests/it/ir_fixtures.rs`
 carries duplicated `OPS` and `OPERANDS` string lists (35 and 13)
 because `pub(crate) mod ir` blocks importing the real enums. Those
 lists must be replaced by importing the real `Op` and `Operand` enums
@@ -80,7 +80,7 @@ Corpus, in order:
    opcode family the positive set does not already cover through a
    real program (switch payloads, tries, annotations, debug locals,
    filled-new-array range forms).
-3. Hostile dex: reuse `tests/dex_corpus_fuzz.rs` mutations. A mutated
+3. Hostile dex: reuse `tests/it/dex_corpus_fuzz.rs` mutations. A mutated
    dex either fails cleanly in the dex frontend or produces a
    Program that passes `Program::validate`. Never a panic, never an
    out-of-range id.

@@ -1,5 +1,3 @@
-#![cfg(feature = "smali")]
-
 // Phase 4 facade: builder, sandbox limits, run_main, call_static.
 // The wide vm/interp paths stay reachable but doc-hidden; these
 // tests use only the crate-root facade plus dex inspection.

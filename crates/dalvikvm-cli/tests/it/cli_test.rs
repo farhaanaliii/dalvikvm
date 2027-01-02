@@ -234,7 +234,7 @@ fn cli_smali_hello_executes_and_wrong_inputs_fail_by_name() {
     let dir = std::env::temp_dir().join(format!("dalvikvm-cli-smali-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
     let smali = dir.join("Hello.smali");
-    std::fs::write(&smali, include_str!("../../../tests/fixtures/ir/Hello.smali")).expect("write smali");
+    std::fs::write(&smali, include_str!("../../../../tests/fixtures/ir/Hello.smali")).expect("write smali");
     let smali = smali.to_str().expect("smali path").to_string();
 
     let out = run(&["-cp", &smali, "Hello"]);
@@ -265,7 +265,7 @@ fn cli_smali_hello_executes_and_wrong_inputs_fail_by_name() {
 fn cli_directory_loads_smali_and_dex_sorted_top_level() {
     let base = std::env::temp_dir().join(format!("dalvikvm-cli-dir-{}", std::process::id()));
     std::fs::remove_dir_all(&base).ok();
-    let hello = |text: &str| include_str!("../../../tests/fixtures/ir/Hello.smali").replace("\"hello\"", &format!("\"{}\"", text));
+    let hello = |text: &str| include_str!("../../../../tests/fixtures/ir/Hello.smali").replace("\"hello\"", &format!("\"{}\"", text));
 
     // Mixed directory: uppercase extensions load, hidden files load,
     // subdirectories and other extensions are ignored.
@@ -372,7 +372,7 @@ fn cli_load_caps_are_central_before_slurp() {
     let base = std::env::temp_dir().join(format!("dalvikvm-cli-caps-{}", std::process::id()));
     std::fs::remove_dir_all(&base).ok();
     std::fs::create_dir_all(&base).expect("caps dir");
-    let hello = include_str!("../../../tests/fixtures/ir/Hello.smali");
+    let hello = include_str!("../../../../tests/fixtures/ir/Hello.smali");
 
     // Sparse files over the per-entry limit are refused from stat,
     // with the path and exact limit, before any whole-file read.
@@ -442,7 +442,7 @@ fn cli_archive_loads_smali_and_dex_sorted() {
     let base = std::env::temp_dir().join(format!("dalvikvm-cli-archive-{}", std::process::id()));
     std::fs::remove_dir_all(&base).ok();
     std::fs::create_dir_all(&base).expect("archive dir");
-    let hello = |text: &str| include_str!("../../../tests/fixtures/ir/Hello.smali").replace("\"hello\"", &format!("\"{}\"", text));
+    let hello = |text: &str| include_str!("../../../../tests/fixtures/ir/Hello.smali").replace("\"hello\"", &format!("\"{}\"", text));
     let dex = std::fs::read(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/ArrayInstanceofBehavior.dex")).expect("read dex fixture");
 
     // Mixed archive: uppercase extensions load, nested paths load,
@@ -538,7 +538,7 @@ fn cli_multi_class_smali_file_directory_archive() {
     assert!(stdout(&out).is_empty());
 
     // Duplicate class across two files keeps the first sorted file.
-    let hello = |text: &str| include_str!("../../../tests/fixtures/ir/Hello.smali").replace("\"hello\"", &format!("\"{}\"", text));
+    let hello = |text: &str| include_str!("../../../../tests/fixtures/ir/Hello.smali").replace("\"hello\"", &format!("\"{}\"", text));
     let dup_dir = base.join("dup-dir");
     std::fs::create_dir_all(&dup_dir).expect("dup dir");
     std::fs::write(dup_dir.join("z-second.smali"), hello("second")).expect("write second");

@@ -10,9 +10,17 @@ No JDK, no Android toolchain, and no network are needed. If a test needs
 something outside the repo and this machine's Rust toolchain, it is in the
 wrong tier.
 
+Shape: each package has one integration-test binary (`tests/it/main.rs`
+here, `crates/dalvikvm-cli/tests/it/main.rs` for the CLI), with every
+suite a module inside it, so the runtime links once per package instead
+of once per suite. Test names carry the module prefix; filter one suite
+with `cargo test --test it native_fixes::`. Shared helpers live in
+`tests/common/mod.rs`, including the one serial lock for suites that
+need the process-global GIL to themselves.
+
 ## The tiers
 
-### 1. `tests/behavior.rs` - end-to-end behavior fixtures (the gold standard)
+### 1. `crates/dalvikvm-cli/tests/it/behavior.rs` - end-to-end behavior fixtures (the gold standard)
 
 Each test runs the real dalvikvm binary on a checked-in `.dex` program and
 diffs its stdout byte-for-byte against output captured from a real JDK.
@@ -30,7 +38,7 @@ nothing more. A divergence between the VM and the JDK is a bug to fix,
 not a state to document: fix it, restore the fixture lines that expose
 it, and let the suite prove the fix.
 
-### 2. `tests/native_test.rs` and `tests/native_fixes.rs` - direct-call unit tests
+### 2. `tests/it/native_test.rs` and `tests/it/native_fixes.rs` - direct-call unit tests
 
 These build heap objects by hand and call `invoke_native` directly. They
 are fast and narrow, and they are the right tool for pinning one native
@@ -46,13 +54,13 @@ duplicates a behavior fixture should be deleted, not kept alongside it.
 
 ### 3. Security regression suites
 
-`tests/*_security.rs`, `tests/*sec_*.rs`, and `tests/esec_locks.rs`
+`tests/it/*_security.rs`, `tests/it/*sec_*.rs`, and `tests/it/esec_locks.rs`
 pin hostile-input behavior: forged method references, receiver and
 overload spoofing, malformed dex and archives, and resource limits.
 They are direct-call and VM-level tests like tiers 2 and 4, grouped
 by the attack surface they cover.
 
-### 4. `tests/vm_test.rs` and `tests/unimplemented_native_test.rs` - VM pins
+### 4. `tests/it/vm_test.rs` and `tests/it/unimplemented_native_test.rs` - VM pins
 
 Small tests that pin VM-level decisions and bookkeeping: static-field name
 canonicalization, classpath splitting, exception formatting, the rule that

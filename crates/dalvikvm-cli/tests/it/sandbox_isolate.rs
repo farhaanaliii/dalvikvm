@@ -1,14 +1,13 @@
 // Process sandbox proof: disposable worker, broker IPC, OS
 // limits, in-process contract inside the worker. CLI-level on
 // Unix and Windows; isolation fails by name elsewhere.
-#![cfg(any(unix, windows))]
 
 use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-#[path = "../../../tests/common/mod.rs"]
+#[path = "../../../../tests/common/mod.rs"]
 mod common;
 
 use common::smali_string;

@@ -6,6 +6,7 @@
 //! The GIL is process-global, so every test serializes on one mutex,
 //! matching tests/thrsec2_security.rs.
 
+use crate::common::serial;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -13,11 +14,7 @@ use std::time::{Duration, Instant};
 use dalvikvm::native::invoke_native;
 use dalvikvm::vm::{DalvikObject, Vm};
 
-static SERIAL: Mutex<()> = Mutex::new(());
 
-fn serial() -> std::sync::MutexGuard<'static, ()> {
-    SERIAL.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-}
 
 const LOCK: &str = "java/util/concurrent/locks/ReentrantLock";
 const LOCK_IFACE: &str = "java/util/concurrent/locks/Lock";

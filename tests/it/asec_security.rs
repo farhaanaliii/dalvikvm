@@ -3,11 +3,10 @@
 //! in tests/common) because monitor-exit on a non-owner and similar
 //! shapes cannot be produced by a Java compiler.
 
-mod common;
 
 use std::sync::Arc;
 
-use common::*;
+use crate::common::*;
 use dalvikvm::dex::DexFile;
 use dalvikvm::vm::Vm;
 
@@ -15,11 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-static SERIAL: Mutex<()> = Mutex::new(());
 
-fn serial() -> std::sync::MutexGuard<'static, ()> {
-    SERIAL.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-}
 
 fn asec_spawn(vm_ptr: usize, body: impl FnOnce(&mut Vm) + Send + 'static) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {

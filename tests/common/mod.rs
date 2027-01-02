@@ -6,7 +6,7 @@
 //! through execute_method.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use dalvikvm::dex::DexFile;
 use dalvikvm::vm::Vm;
@@ -530,4 +530,13 @@ pub fn run(vm: &mut Vm, dex: &Arc<DexFile>, class: &str, method: &str, args: &[u
 
 pub fn instance(vm: &mut Vm, desc: &str) -> u32 {
     vm.alloc_instance(desc, dalvikvm::vm::InstanceFields::default())
+}
+
+// One serial lock for every suite that needs the process-global
+// GIL to itself. The suites share one test binary now, so a
+// per-suite lock would no longer exclude the other suites.
+static SERIAL: Mutex<()> = Mutex::new(());
+
+pub fn serial() -> MutexGuard<'static, ()> {
+    SERIAL.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
