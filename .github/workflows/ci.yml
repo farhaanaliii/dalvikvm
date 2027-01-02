@@ -13,8 +13,6 @@ on:
       - "build.rs"
       - ".github/workflows/ci.yml"
       - "scripts/check-version.py"
-      - "docs/**"
-      - "README.md"
   pull_request:
     branches: [main, dev]
     paths:
@@ -27,8 +25,6 @@ on:
       - "build.rs"
       - ".github/workflows/ci.yml"
       - "scripts/check-version.py"
-      - "docs/**"
-      - "README.md"
 
 permissions:
   contents: read
@@ -105,3 +101,19 @@ jobs:
       - name: Test
         shell: bash
         run: cargo test --locked --workspace ${{ matrix.profile }} --tests
+      - name: Feature matrix
+        if: matrix.name == 'linux-x64-release'
+        shell: bash
+        run: |
+          cargo check --locked --no-default-features --lib
+          cargo check --locked --no-default-features --features smali --lib
+      - name: Examples
+        if: matrix.name == 'linux-x64-release'
+        shell: bash
+        run: |
+          cargo check --locked --workspace --release --examples
+          for example in smali_hello hello_builder hello_structs hello_raw embed_dex invoke_method; do
+            cargo run --locked --release -q --example "$example"
+          done
+          cargo run --locked --release -q --example inspect_dex -- tests/fixtures/ir/Hello.dex
+          cargo run --locked --release -q --example run_dex -- tests/fixtures/ir/Hello.dex Hello
